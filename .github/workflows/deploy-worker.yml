@@ -11,7 +11,7 @@ on:
         type: boolean
         default: true
       worker_url:
-        description: 'Optional deployed Worker HTTPS URL for smoke tests (e.g. https://nym-board-signaling.<subdomain>.workers.dev)'
+        description: 'Optional deployed Worker HTTPS URL for smoke tests (defaults to https://nym-board-signaling.nym-tech.workers.dev)'
         required: false
         type: string
         default: ''
@@ -70,8 +70,7 @@ jobs:
 
       - name: Wrangler dry-run check (no live deployment)
         if: ${{ inputs.dry_run }}
-        working-directory: worker
-        run: npx --yes wrangler deploy --dry-run
+        run: bun run wrangler deploy --config worker/wrangler.toml --dry-run
 
       - name: Verify required GitHub Secrets are present (values never printed)
         if: ${{ !inputs.dry_run }}
@@ -89,29 +88,26 @@ jobs:
             exit 1
           fi
 
-      - name: Deploy Worker via official cloudflare/wrangler-action@v4
-        id: deploy_worker
+      - name: Deploy Worker via local Wrangler (Bun lockfile)
         if: ${{ !inputs.dry_run }}
-        uses: cloudflare/wrangler-action@v4
-        with:
-          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          workingDirectory: worker
-          command: deploy
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: bun run wrangler deploy --config worker/wrangler.toml
 
       - name: Post-deploy smoke tests (/health, Origin validation & ws welcome handshake)
         if: ${{ !inputs.dry_run }}
         env:
           INPUT_URL: ${{ inputs.worker_url }}
-          OUTPUT_URL: ${{ steps.deploy_worker.outputs.deployment-url }}
+          DEFAULT_WORKER_URL: https://nym-board-signaling.nym-tech.workers.dev
           ALLOWED_ORIGIN: https://nayeem9official.github.io
         run: |
           set -euo pipefail
-          TARGET_URL="${INPUT_URL:-$OUTPUT_URL}"
+          TARGET_URL="${INPUT_URL:-$DEFAULT_WORKER_URL}"
           TARGET_URL="${TARGET_URL%/}"
 
           if [ -z "$TARGET_URL" ]; then
-            echo "::error::No Worker URL was returned or provided. Smoke test cannot run — supply worker_url input."
+            echo "::error::Worker URL is empty. Smoke test cannot run."
             exit 1
           fi
 
