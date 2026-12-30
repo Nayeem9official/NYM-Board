@@ -9,14 +9,14 @@
 
 | Area | Verification Method | Exact Result |
 |---|---|---|
-| Pure-JS syntax lint | `npm run lint` (`node scripts/lint.mjs`) | **Passed** — 49 JavaScript modules checked, 0 syntax errors |
-| Unit & mocked integration tests | `npm test` (Vitest) | **Passed** — 15 test files, 51/51 tests passed (`5.83s`) |
+| Pure-JS syntax lint | `npm run lint` (`node scripts/lint.mjs`) | **Passed** — 50 JavaScript modules checked, 0 syntax errors |
+| Unit & mocked integration tests | `npm test` (Vitest) | **Passed** — 16 test files, 55/55 tests passed (`6.63s`) |
 | Production static build | `npm run build` (Vite, `base: './'`) | **Passed** — clean `dist/` bundle |
 | Dependency audit | `bun audit` | **Passed** — 0 vulnerabilities across 234 packages |
 | Static security scan | `grep` across `src/`, `worker/`, `index.html` | **Passed** — no `innerHTML`, `outerHTML`, `document.write`, `eval`, `new Function`, hardcoded secrets, API keys, or private emails found |
-| Browser E2E (local subpath) | `npm run test:e2e` (Playwright, Headless Chromium) | **Passed** — 11/11 tests against built `dist/` served under `/nym-board/` |
+| Browser E2E (local subpath) | `npm run test:e2e` (Playwright, Headless Chromium) | **Passed** — 11/11 tests against built `dist/` served under `/NYM-Board/` |
 | Same-browser collaboration | Playwright 2-tab test (`BroadcastChannel`) | **Passed** — sync, concurrent edits, undo isolation, disconnect, late-join recovery |
-| Worker config static audit | Manual audit of `worker/wrangler.toml` & `worker/signaling.js` | **Audited** — DO binding `SIGNALING_ROOM`, migration `v1`, validation, size caps, rate limits match code; `[vars] ALLOWED_ORIGINS` is enabled with placeholder (`https://REPLACE_WITH_GITHUB_PAGES_ORIGIN`) plus isolated `[env.dev]`; no TURN endpoint exists yet |
+| Worker config static audit | Manual audit of `worker/wrangler.toml` & `worker/signaling.js` | **Audited** — DO binding `SIGNALING_ROOM`, migration `v1`, validation, size caps, rate limits match code; `[vars] ALLOWED_ORIGINS = "https://nayeem9official.github.io"` configured (exact origin, no subpath/trailing slash) plus isolated `[env.dev]`; no TURN endpoint exists yet |
 | Frontend config static audit | Manual audit of `vite.config.js`, `src/networking/signaling-config.js`, `src/app/main.js`, `.github/workflows/deploy-pages.yml` | **Audited** — `base: './'` subpath-safe; `VITE_SIGNALING_URL` supported; clearing runtime URL toast fixed; Pages workflow prepared using `bun.lock`; `VITE_TURN_URLS` lacks credential support |
 
 ### Measured Local Performance (Headless Chromium, 1280×720, local `dist/`)
@@ -50,7 +50,7 @@
 3. **No formal security certification claimed.**
 
 ### Configuration / Code Findings Status
-1. **`worker/wrangler.toml`:** `[vars] ALLOWED_ORIGINS` is now enabled with placeholder `https://REPLACE_WITH_GITHUB_PAGES_ORIGIN` and isolated `[env.dev]` (`http://localhost:3000`). **Owner must replace placeholder with exact HTTPS origin before deploy.**
+1. **`worker/wrangler.toml`:** `[vars] ALLOWED_ORIGINS = "https://nayeem9official.github.io"` configured (no `/NYM-Board/` subpath or trailing slash) with isolated `[env.dev]` (`http://localhost:3000`). Ready for deploy pending owner approval.
 2. **`worker/signaling.js`:** Uses standard `ws.accept()` instead of DO WebSocket Hibernation API (sockets keep the DO active while connected).
 3. **`worker/signaling.js` & `src/networking/signaling-config.js`:** `VITE_TURN_URLS` attaches URLs without credentials; no automated server-side ephemeral TURN credential endpoint exists yet (see `docs/turn-credential-plan.md`).
 4. **`src/app/main.js` + `src/networking/signaling-config.js`:** Fixed — clearing the runtime signaling URL now reports `"Custom signaling URL cleared — using default signaling server"` when build-time `VITE_SIGNALING_URL` remains active.

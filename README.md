@@ -1,7 +1,8 @@
 # NYM Board
 
 **NYM TECH** — *Think Together. Create Together.*  
-**Version:** `1.0.0` (Controlled Production Release Candidate)
+**Version:** `1.0.0` (Controlled Production Release Candidate)  
+**Target GitHub Pages URL:** `https://nayeem9official.github.io/NYM-Board/` (not yet published from this workspace)
 
 A collaborative real-time whiteboard built with pure HTML5, modern CSS3, Vanilla JavaScript (ES Modules), HTML5 Canvas 2D, and Yjs. Vite is used strictly as a lightweight development server and bundler.
 
@@ -13,7 +14,7 @@ npm run dev      # Start Vite dev server on port 3000
 npm run lint     # Pure-JS syntax check across modules
 npm test         # Vitest unit & mocked integration tests
 npm run build    # Production static bundle in dist/ (base: './')
-npm run test:e2e # Playwright E2E suite against built dist/ under /nym-board/
+npm run test:e2e # Playwright E2E suite against built dist/ under /NYM-Board/
 ```
 
 ## Documentation

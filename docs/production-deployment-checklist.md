@@ -9,11 +9,11 @@ Use this checklist before and during any live production deployment. **Do not pr
   - [ ] GitHub repository push / GitHub Pages publishing
   - [ ] Cloudflare Workers + Durable Objects deployment
   - [ ] Any paid plan or TURN relay billing activation (if applicable)
-- [x] `npm run lint` passed locally (49 JavaScript modules, 0 syntax errors)
-- [x] `npm test` passed locally (15 test files, 51/51 tests passing)
+- [x] `npm run lint` passed locally (50 JavaScript modules, 0 syntax errors)
+- [x] `npm test` passed locally (16 test files, 55/55 tests passing)
 - [x] `npm run build` succeeded locally (`dist/` generated with `base: './'`)
 - [x] `bun audit` passed locally (0 vulnerabilities across 234 packages)
-- [x] `npm run test:e2e` passed locally in headless Chromium (11/11 tests against `/nym-board/`)
+- [x] `npm run test:e2e` passed locally in headless Chromium (11/11 tests against `/NYM-Board/`)
 - [x] Source code scanned: zero hardcoded secrets, API keys, passwords, or private emails
 - [ ] Explicit product sign-off acknowledging known v1.0.0 limitations:
   - Room IDs are **not** user authentication or authorization.
@@ -30,10 +30,11 @@ Use this checklist before and during any live production deployment. **Do not pr
   - [x] `compatibility_date = "2026-01-01"`
   - [x] Durable Object binding `SIGNALING_ROOM` → `SignalingRoom`
   - [x] Migration `tag = "v1"`, `new_sqlite_classes = ["SignalingRoom"]`
-  - [x] `[vars] ALLOWED_ORIGINS` block enabled with explicit placeholder (`https://REPLACE_WITH_GITHUB_PAGES_ORIGIN`) and isolated `[env.dev]` (`http://localhost:3000`)
-  - [ ] **Required:** Replace placeholder with exact production HTTPS frontend origin (no trailing slash, no repo subpath)
-- [ ] Run `cd worker && npx wrangler deploy --dry-run` and confirm binding/migration output
-- [ ] *(Only after approval)* Run `cd worker && npx wrangler login && npx wrangler deploy`
+  - [x] `[vars] ALLOWED_ORIGINS = "https://nayeem9official.github.io"` configured (exact origin, no `/NYM-Board/` subpath or trailing slash) with isolated `[env.dev]` (`http://localhost:3000`)
+- [x] Manual GitHub Actions Worker workflow prepared (`.github/workflows/deploy-worker.yml` using `cloudflare/wrangler-action@v4`, `dry_run` default `true`, guardrails + smoke tests)
+- [ ] Add `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` as GitHub Repository Secrets (never in chat or code)
+- [ ] Run `cd worker && npx wrangler deploy --dry-run` (or GitHub Actions `dry_run: true`) and confirm binding/migration output
+- [ ] *(Only after approval)* Confirm no Worker named `nym-board-signaling` exists, then run `npx wrangler deploy` or GitHub Actions `dry_run: false`
 - [ ] Record live Worker hostname (`wss://<worker-host>`)
 
 ### Live Worker Smoke Tests (Pending Live Deployment)

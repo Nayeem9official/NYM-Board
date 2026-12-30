@@ -4,7 +4,7 @@
 - Ensure `vite.config.js` retains `base: './'`.
 - Publish the contents of `dist/`, not the repository root.
 - Confirm `dist/assets/nym-board-mark-*.svg` exists and is referenced by the built JS bundle.
-- Run `npm run test:e2e` to confirm zero `404` responses under the `/nym-board/` subpath.
+- Run `npm run test:e2e` to confirm zero `404` responses under the `/NYM-Board/` subpath.
 
 ### Changes do not sync between two devices
 - **Default mode (`Cross-tab only`) uses `BroadcastChannel`**, which only syncs tabs in the **same browser profile and origin**. It does **not** sync across different devices, incognito windows, different browsers, or different networks.

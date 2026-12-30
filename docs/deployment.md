@@ -21,7 +21,7 @@ This guide covers audited production configuration and step-by-step deployment i
 | Worker name & entrypoint | `worker/wrangler.toml` | `name = "nym-board-signaling"`, `main = "signaling.js"`, `compatibility_date = "2026-01-01"` | Verify Worker name and Cloudflare account subdomain before deploying |
 | Durable Object binding | `worker/wrangler.toml` & `worker/signaling.js` | `SIGNALING_ROOM` → class `SignalingRoom` (matches `env.SIGNALING_ROOM`) | Ready |
 | DO migration | `worker/wrangler.toml` | `tag = "v1"`, `new_sqlite_classes = ["SignalingRoom"]` | Ready (SQLite-backed DO; do not rename class after first deploy without a migration) |
-| Origin restriction | `worker/wrangler.toml` | `[vars] ALLOWED_ORIGINS` **enabled with placeholder** (`https://REPLACE_WITH_GITHUB_PAGES_ORIGIN`); isolated `[env.dev]` allows `http://localhost:3000` | **Required before deploy:** replace placeholder with exact HTTPS frontend origin (no trailing slash, no repo subpath) |
+| Origin restriction | `worker/wrangler.toml` | `[vars] ALLOWED_ORIGINS = "https://nayeem9official.github.io"` (exact origin, no subpath/trailing slash); isolated `[env.dev]` allows `http://localhost:3000` | Configured (not yet deployed) |
 | Custom route / domain | `worker/wrangler.toml` | Not specified (defaults to `*.workers.dev`) | Optional: configure custom domain or `routes` in Cloudflare dashboard / `wrangler.toml` |
 | DO WebSocket handling | `worker/signaling.js` | Standard `ws.accept()` with in-memory `_sessions` map | Works as-is; note non-hibernated WebSockets keep the DO active while connected (check plan limits/usage) |
 | Worker routes | `worker/signaling.js` | `GET /health` (200 JSON) and `GET /ws?room=<id>&peerId=<id>` (WebSocket upgrade) | All other paths return `404` |
@@ -43,12 +43,12 @@ The signaling server lives independently under `worker/` and is **not** bundled 
 - Node.js + `wrangler` CLI (`npx wrangler` inside `worker/`).
 - No secrets are required in source code.
 
-### Step 1 — Replace `ALLOWED_ORIGINS` Placeholder (Required Before Production Deploy)
-`worker/wrangler.toml` already has `[vars]` enabled with an explicit placeholder (`https://REPLACE_WITH_GITHUB_PAGES_ORIGIN`) plus an isolated `[env.dev]` section (`http://localhost:3000`). Replace the production placeholder with your **exact** HTTPS frontend origin (comma-separated if multiple, **no trailing slash** and **no repo subpath**):
+### Step 1 — Verify `ALLOWED_ORIGINS` (Configured for Production)
+`worker/wrangler.toml` is configured with the exact production GitHub Pages origin (scheme + host only, **no** `/NYM-Board/` subpath and **no** trailing slash) plus an isolated `[env.dev]` section (`http://localhost:3000`):
 
 ```toml
 [vars]
-ALLOWED_ORIGINS = "https://<your-github-username>.github.io"
+ALLOWED_ORIGINS = "https://nayeem9official.github.io"
 ```
 
 For local Worker development without weakening production rules:
@@ -58,7 +58,7 @@ npx wrangler dev --env dev
 ```
 
 Notes:
-- Origin matching is exact and compares the HTTP `Origin` header (`https://<username>.github.io` — browsers omit paths from `Origin`).
+- Origin matching is exact and compares the HTTP `Origin` header (`https://nayeem9official.github.io` — browsers omit the `/NYM-Board/` path from `Origin`).
 - If `ALLOWED_ORIGINS` is set, requests with missing, trailing-slash, subpath, or unlisted `Origin` headers receive HTTP `403`.
 
 ### Step 2 — Optional Custom Route / Domain
@@ -80,6 +80,18 @@ Confirm Wrangler reports:
 - Migration: `v1` (`new_sqlite_classes = ["SignalingRoom"]`)
 
 ### Step 4 — Deploy Worker (Requires Owner Approval)
+
+#### Option A — GitHub Actions (Recommended, Android/Mobile-Friendly — Zero CLI Required)
+A manual-only workflow is prepared at **`.github/workflows/deploy-worker.yml`** using the official **`cloudflare/wrangler-action@v4`**:
+1. Add two Repository **Secrets** in `nayeem9official/NYM-Board` (**Settings → Secrets and variables → Actions → Secrets**):
+   - `CLOUDFLARE_API_TOKEN` (scoped Edit Cloudflare Workers token — never paste in chat or source code)
+   - `CLOUDFLARE_ACCOUNT_ID`
+2. Open **Actions → Deploy NYM Board Signaling Worker → Run workflow**:
+   - First run with `dry_run: true` (default) to validate `worker/wrangler.toml` guardrails, lint, unit tests, and `wrangler deploy --dry-run`.
+   - Confirm in Cloudflare Dashboard that no existing NYM TECH Worker is named `nym-board-signaling`.
+   - Only after approval, run again with `dry_run: false` (and optionally pass `worker_url` to execute live `/health`, `404`, `403`, `400`, `426`, and WebSocket `welcome` handshake checks automatically).
+
+#### Option B — Local CLI
 ```bash
 cd worker
 npx wrangler login
@@ -145,7 +157,7 @@ Verify `dist/` contains:
 - `dist/assets/nym-board-mark-*.svg`
 
 ### Step 2 — Subpath Compatibility Check
-Run the local E2E check against the built `dist/` served under `/nym-board/`:
+Run the local E2E check against the built `dist/` served under `/NYM-Board/`:
 ```bash
 npm run test:e2e
 ```
@@ -164,7 +176,7 @@ Before running it, obtain owner approval to push, set **Settings → Pages → S
 Option B — **Manual publish:** Push the compiled contents of `dist/` to the `gh-pages` branch and configure GitHub repository **Settings → Pages** to serve from that branch.
 
 ### Step 4 — Post-Publish Frontend Check
-Open `https://<your-github-username>.github.io/<repo-name>/` and verify:
+Open `https://nayeem9official.github.io/NYM-Board/` and verify:
 - Zero `404` or mixed-content errors in DevTools Console/Network.
 - Brand logo loads cleanly.
 - `#room=<id>` share link opens the same room ID after reload.

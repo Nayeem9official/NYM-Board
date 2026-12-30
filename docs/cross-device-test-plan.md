@@ -7,7 +7,7 @@
 ## 1. Test Environment Matrix
 
 Prepare before starting:
-- **Live Frontend URL:** `https://<username>.github.io/<repo-name>/` (built with `VITE_SIGNALING_URL`)
+- **Live Frontend URL:** `https://nayeem9official.github.io/NYM-Board/` (built with `VITE_SIGNALING_URL`)
 - **Live Signaling Worker:** `wss://<worker-host>` with `ALLOWED_ORIGINS` enabled
 - **Device A:** Desktop/Laptop (Chromium; repeat key checks on Firefox and Safari/WebKit)
 - **Device B:** Separate Phone, Tablet, or Second Laptop (different OS/browser profile)

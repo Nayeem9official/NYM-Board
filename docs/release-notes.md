@@ -21,10 +21,10 @@
 | Check | Status | Details |
 |---|---|---|
 | Pure-JS Syntax Lint (`npm run lint`) | **Verified** | Passed across all JS/MJS modules (`node --check`). |
-| Unit & Mocked Integration Tests (`npm test`) | **Verified** | Vitest passed (15 files / 51 tests). |
+| Unit & Mocked Integration Tests (`npm test`) | **Verified** | Vitest passed (16 files / 55 tests). |
 | Production Build (`npm run build`) | **Verified** | Vite built `dist/` cleanly with `base: './'`. |
 | Dependency Audit (`bun audit`) | **Verified** | 0 vulnerabilities found across 234 packages. |
-| Playwright E2E — Chromium Headless | **Verified** | 11/11 tests passed against built `dist/` served under `/nym-board/`. |
+| Playwright E2E — Chromium Headless | **Verified** | 11/11 tests passed against built `dist/` served under `/NYM-Board/`. |
 | Two-Tab Collaboration E2E (same browser) | **Verified** | `BroadcastChannel` room sync, concurrent editing, undo isolation, disconnect, and late-join recovery passed in Chromium. |
 | Firefox & WebKit Browser Testing | **Unverified** | Browser binaries are not installed in this environment. |
 | Live Cloudflare Worker Deployment | **Unverified** | Not deployed from this workspace. |

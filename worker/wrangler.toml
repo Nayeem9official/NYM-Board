@@ -11,12 +11,10 @@ bindings = [
 tag = "v1"
 new_sqlite_classes = ["SignalingRoom"]
 
-# REQUIRED BEFORE PRODUCTION DEPLOY:
-# Replace the placeholder below with your exact HTTPS frontend origin(s),
-# comma-separated, with NO trailing slash and NO repository subpath.
-# Example: ALLOWED_ORIGINS = "https://your-username.github.io"
+# Production GitHub Pages origin (scheme + host only: NO /NYM-Board/ subpath, NO trailing slash).
+# Public site URL: https://nayeem9official.github.io/NYM-Board/
 [vars]
-ALLOWED_ORIGINS = "https://REPLACE_WITH_GITHUB_PAGES_ORIGIN"
+ALLOWED_ORIGINS = "https://nayeem9official.github.io"
 
 # Local development environment (run with: npx wrangler dev --env dev)
 [env.dev]

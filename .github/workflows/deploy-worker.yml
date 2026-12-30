@@ -1,0 +1,179 @@
+name: Deploy NYM Board Signaling Worker
+
+# Manual trigger only so pushing to main never unexpectedly deploys or touches Cloudflare.
+# Run safely from GitHub Mobile/Browser: Actions -> Deploy NYM Board Signaling Worker -> Run workflow.
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Dry-run only (validate & bundle worker without deploying)'
+        required: true
+        type: boolean
+        default: true
+      worker_url:
+        description: 'Optional deployed Worker HTTPS URL for smoke tests (e.g. https://nym-board-signaling.<subdomain>.workers.dev)'
+        required: false
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cloudflare-worker-nym-board-signaling
+  cancel-in-progress: false
+
+jobs:
+  validate_and_deploy:
+    name: Validate & Deploy nym-board-signaling
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # Lockfile is bun.lock; keep CI checks deterministic with the repository.
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Setup Node.js (for WebSocket smoke test)
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Guardrail — verify worker/wrangler.toml isolation, DO migration & exact origin
+        run: |
+          set -euo pipefail
+          test -f worker/wrangler.toml
+          test -f worker/signaling.js
+
+          # Enforce separate Worker name (do not overwrite other NYM TECH Workers).
+          grep -qE '^name = "nym-board-signaling"$' worker/wrangler.toml
+
+          # Enforce Durable Object binding and SQLite v1 migration.
+          grep -qE 'name = "SIGNALING_ROOM", class_name = "SignalingRoom"' worker/wrangler.toml
+          grep -qE '^tag = "v1"$' worker/wrangler.toml
+          grep -qE '^new_sqlite_classes = \["SignalingRoom"\]$' worker/wrangler.toml
+
+          # Enforce exact GitHub Pages production origin (no /NYM-Board/ subpath, no trailing slash).
+          grep -qE '^ALLOWED_ORIGINS = "https://nayeem9official\.github\.io"$' worker/wrangler.toml
+
+          echo "worker/wrangler.toml guardrails passed."
+
+      - name: Run JavaScript syntax lint
+        run: bun run lint
+
+      - name: Run unit and integration tests
+        run: bun run test
+
+      - name: Wrangler dry-run check (no live deployment)
+        if: ${{ inputs.dry_run }}
+        working-directory: worker
+        run: npx --yes wrangler deploy --dry-run
+
+      - name: Verify required GitHub Secrets are present (values never printed)
+        if: ${{ !inputs.dry_run }}
+        env:
+          HAS_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN != '' }}
+          HAS_ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID != '' }}
+        run: |
+          set -euo pipefail
+          if [ "$HAS_TOKEN" != "true" ]; then
+            echo "::error::Missing repository secret CLOUDFLARE_API_TOKEN"
+            exit 1
+          fi
+          if [ "$HAS_ACCOUNT" != "true" ]; then
+            echo "::error::Missing repository secret CLOUDFLARE_ACCOUNT_ID"
+            exit 1
+          fi
+
+      - name: Deploy Worker via official cloudflare/wrangler-action@v4
+        id: deploy_worker
+        if: ${{ !inputs.dry_run }}
+        uses: cloudflare/wrangler-action@v4
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          workingDirectory: worker
+          command: deploy
+
+      - name: Post-deploy smoke tests (/health, Origin validation & WebSocket handshake)
+        if: ${{ !inputs.dry_run }}
+        env:
+          INPUT_URL: ${{ inputs.worker_url }}
+          OUTPUT_URL: ${{ steps.deploy_worker.outputs.deployment-url }}
+        run: |
+          set -euo pipefail
+          TARGET_URL="${INPUT_URL:-$OUTPUT_URL}"
+          TARGET_URL="${TARGET_URL%/}"
+
+          if [ -z "$TARGET_URL" ]; then
+            echo "::warning::No Worker URL was returned or provided. Smoke tests were NOT run — re-run with worker_url or run them manually."
+            exit 0
+          fi
+
+          if [[ ! "$TARGET_URL" =~ ^https:// ]]; then
+            echo "::error::Worker URL must start with https://"
+            exit 1
+          fi
+
+          check_status() {
+            local label="$1"
+            local expected="$2"
+            shift 2
+            local actual
+            actual="$(curl -sS -o /tmp/smoke_body.txt -w '%{http_code}' "$@")"
+            echo "$label -> HTTP $actual (expected $expected)"
+            if [ "$actual" != "$expected" ]; then
+              echo "::error::$label failed (got $actual, expected $expected)"
+              cat /tmp/smoke_body.txt || true
+              exit 1
+            fi
+          }
+
+          check_status "GET /health" "200" "$TARGET_URL/health"
+          grep -q '"service":"nym-board-signaling"' /tmp/smoke_body.txt
+
+          check_status "GET /unknown" "404" "$TARGET_URL/unknown"
+          check_status "Disallowed Origin" "403" -H "Origin: https://evil.example" \
+            "$TARGET_URL/ws?room=qa-smoke-01&peerId=peer_smoke_1"
+          check_status "Missing Origin" "403" \
+            "$TARGET_URL/ws?room=qa-smoke-01&peerId=peer_smoke_1"
+          check_status "Subpath Origin rejected" "403" -H "Origin: https://nayeem9official.github.io/NYM-Board/" \
+            "$TARGET_URL/ws?room=qa-smoke-01&peerId=peer_smoke_1"
+          check_status "Invalid room ID" "400" -H "Origin: https://nayeem9official.github.io" \
+            "$TARGET_URL/ws?room=ab&peerId=peer_smoke_1"
+          check_status "Non-WS upgrade check" "426" -H "Origin: https://nayeem9official.github.io" \
+            "$TARGET_URL/ws?room=qa-smoke-01&peerId=peer_smoke_1"
+
+          WS_URL="${TARGET_URL/https:\/\//wss://}/ws?room=qa-smoke-01&peerId=peer_smoke_1"
+          WS_URL="$WS_URL" node --input-type=module -e '
+            const wsUrl = process.env.WS_URL;
+            if (!wsUrl) {
+              console.error("Missing WS_URL");
+              process.exit(1);
+            }
+            const origin = "https://nayeem9official.github.io";
+            const timeout = setTimeout(() => {
+              console.error("WebSocket handshake timed out.");
+              process.exit(1);
+            }, 10000);
+            const ws = new WebSocket(wsUrl, { headers: { Origin: origin } });
+            ws.addEventListener("message", (event) => {
+              clearTimeout(timeout);
+              const data = JSON.parse(String(event.data));
+              console.log("WebSocket welcome:", JSON.stringify(data));
+              if (data.type !== "welcome" || data.peerId !== "peer_smoke_1") {
+                process.exit(1);
+              }
+              ws.close(1000, "Smoke test complete");
+              process.exit(0);
+            });
+            ws.addEventListener("error", (err) => {
+              clearTimeout(timeout);
+              console.error("WebSocket error:", err?.message || err);
+              process.exit(1);
+            });
+          '

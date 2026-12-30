@@ -9,7 +9,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const ROOT = path.resolve(__dirname, '../..');
 const DIST_DIR = path.join(ROOT, 'dist');
-const SUBPATH = '/nym-board/';
+const SUBPATH = '/NYM-Board/';
 
 // Load globally installed playwright without adding heavy deps to package.json.
 const require = createRequire(import.meta.url);
@@ -37,8 +37,8 @@ function startStaticServer() {
       const reqUrl = new URL(req.url || '/', 'http://127.0.0.1');
       let pathname = decodeURIComponent(reqUrl.pathname);
 
-      // Serve under /nym-board/ subpath to mirror GitHub Pages project hosting.
-      if (pathname === '/' || pathname === '/nym-board') {
+      // Serve under /NYM-Board/ subpath to mirror GitHub Pages project hosting.
+      if (pathname === '/' || pathname === '/NYM-Board') {
         res.writeHead(302, { Location: SUBPATH });
         res.end();
         return;
@@ -120,7 +120,7 @@ async function runTests() {
       }
     });
 
-    await record('Application startup & subpath asset loading (/nym-board/)', async () => {
+    await record('Application startup & subpath asset loading (/NYM-Board/)', async () => {
       const t0 = performance.now();
       await page.goto(baseUrl, { waitUntil: 'networkidle' });
       await page.waitForSelector('#board-canvas');
