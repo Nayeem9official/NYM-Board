@@ -125,6 +125,8 @@ describe('worker/signaling', () => {
   it('serves /health and rejects unauthorized, malformed, or non-WebSocket /ws requests', async () => {
     const health = await worker.fetch(new Request('https://signal.example/health'), {});
     expect(health.status).toBe(200);
+    expect(health.headers.get('content-type')).toBe('application/json; charset=utf-8');
+    expect(health.headers.get('cache-control')).toBe('no-store');
     expect(await health.json()).toEqual({ ok: true, service: 'nym-board-signaling' });
 
     const forbidden = await worker.fetch(

@@ -12,26 +12,47 @@ function fail(message) {
 
 async function checkHttpStatus(label, url, expectedStatus, headers = {}, expectJson = null) {
   const response = await fetch(url, { headers });
+  const contentType = response.headers.get('content-type') || '';
   const body = await response.text();
   console.log(`${response.status === expectedStatus ? 'PASS' : 'FAIL'}  ${label} -> HTTP ${response.status} (expected ${expectedStatus})`);
 
   if (response.status !== expectedStatus) {
-    console.error(`Body: ${body.slice(0, 300)}`);
+    console.error(`Content-Type: ${contentType || '(missing)'}`);
+    console.error(`Body (first 500 chars): ${body.slice(0, 500)}`);
     fail(`${label} returned HTTP ${response.status}, expected ${expectedStatus}`);
   }
 
   if (expectJson) {
+    if (!contentType.toLowerCase().includes('application/json')) {
+      console.error(`Content-Type: ${contentType || '(missing)'}`);
+      console.error(`Body (first 500 chars): ${body.slice(0, 500)}`);
+      fail(`${label} returned unexpected Content-Type: ${contentType || '(missing)'}`);
+    }
+
     let parsed;
     try {
       parsed = JSON.parse(body);
     } catch {
+      console.error(`Content-Type: ${contentType || '(missing)'}`);
+      console.error(`Body (first 500 chars): ${body.slice(0, 500)}`);
       fail(`${label} did not return valid JSON.`);
     }
+
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      console.error(`Content-Type: ${contentType || '(missing)'}`);
+      console.error(`Body (first 500 chars): ${body.slice(0, 500)}`);
+      fail(`${label} did not return a JSON object.`);
+    }
+
     for (const [key, value] of Object.entries(expectJson)) {
       if (parsed[key] !== value) {
+        console.error(`Content-Type: ${contentType || '(missing)'}`);
+        console.error(`Body (first 500 chars): ${body.slice(0, 500)}`);
         fail(`${label} expected JSON ${key}=${JSON.stringify(value)}, got ${JSON.stringify(parsed[key])}`);
       }
     }
+
+    console.log(`PASS  ${label} Content-Type & JSON -> ${contentType} | ${JSON.stringify(parsed)}`);
   }
 }
 
