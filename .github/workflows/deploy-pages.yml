@@ -1,9 +1,7 @@
 name: Deploy NYM Board to GitHub Pages
 
+# Manual trigger only so pushing to main does not publish GitHub Pages automatically.
 on:
-  push:
-    branches:
-      - main
   workflow_dispatch:
 
 permissions:
