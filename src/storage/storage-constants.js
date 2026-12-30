@@ -7,4 +7,5 @@ export const STORAGE_CONFIG = Object.freeze({
     meta: 'meta',
   }),
   autosaveDebounceMs: 350,
+  maxSnapshotsPerBoard: 3,
 });

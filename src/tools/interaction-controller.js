@@ -78,6 +78,13 @@ export class InteractionController {
     this.canvas.addEventListener('wheel', this._onWheel, { passive: false });
   }
 
+  setDocStore(nextDocStore) {
+    this._cancelActiveGesture();
+    this._hoveredId = null;
+    this.docStore = nextDocStore;
+    this.syncSelectionOverlay();
+  }
+
   setSpacePressed(pressed) {
     this._spacePressed = Boolean(pressed);
     if (this._spacePressed) {

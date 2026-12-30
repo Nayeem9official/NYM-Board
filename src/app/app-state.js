@@ -22,6 +22,11 @@ export class AppState extends EventTarget {
       inspectorOpen: false,
       exportMenuOpen: false,
       roomModalOpen: false,
+      boardsModalOpen: false,
+      boards: [],
+      saveStatus: 'idle',
+      saveError: null,
+      lastSavedAt: null,
       connectionMode: signalingConfigured ? 'signaling-configured' : 'local-only',
     };
   }

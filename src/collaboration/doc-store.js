@@ -20,8 +20,8 @@ export class DocStore {
     });
     this._listeners = new Set();
 
-    this._handleUpdate = () => {
-      this._emit();
+    this._handleUpdate = (_update, origin) => {
+      this._emit(origin);
     };
     this.doc.on('update', this._handleUpdate);
   }
@@ -31,9 +31,9 @@ export class DocStore {
     return () => this._listeners.delete(listener);
   }
 
-  _emit() {
+  _emit(origin = null) {
     for (const listener of this._listeners) {
-      listener();
+      listener(origin);
     }
   }
 
@@ -262,6 +262,49 @@ export class DocStore {
     if (this.canRedo()) {
       this.undoManager.redo();
     }
+  }
+
+  hydrateFromPersistence({ title, objects = [], yjsState = null }) {
+    let appliedYjs = false;
+    if (yjsState instanceof Uint8Array && yjsState.byteLength > 0) {
+      try {
+        Y.applyUpdate(this.doc, yjsState, 'hydrate');
+        appliedYjs = true;
+      } catch {
+        // Fallback to validated object array below if binary snapshot is incompatible.
+        appliedYjs = false;
+      }
+    }
+
+    if (!appliedYjs) {
+      this.doc.transact(() => {
+        for (const existingId of Array.from(this.objects.keys())) {
+          this.objects.delete(existingId);
+        }
+        if (this.order.length > 0) {
+          this.order.delete(0, this.order.length);
+        }
+        for (const obj of objects) {
+          const check = validateBoardObject(obj);
+          if (check.valid) {
+            this.objects.set(obj.id, structuredClone(obj));
+          }
+        }
+        const ids = Array.from(this.objects.keys());
+        if (ids.length > 0) {
+          this.order.push(ids);
+        }
+        if (typeof title === 'string' && title.trim()) {
+          this.meta.set('title', title.trim());
+        }
+      }, 'hydrate');
+    } else if (typeof title === 'string' && title.trim() && this.meta.get('title') !== title.trim()) {
+      this.doc.transact(() => {
+        this.meta.set('title', title.trim());
+      }, 'hydrate');
+    }
+
+    this.undoManager.clear();
   }
 
   encodeState() {

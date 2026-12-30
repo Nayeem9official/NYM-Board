@@ -25,6 +25,8 @@ export class WorkspaceShell {
     this._toolButtons = new Map();
     this._strokeSwatches = new Map();
     this._fillSwatches = new Map();
+    this._confirmDeleteBoardId = null;
+    this._renamingBoardId = null;
 
     this._build();
     this._bindState();
@@ -57,6 +59,45 @@ export class WorkspaceShell {
         },
       },
     });
+
+    this.boardsBtn = el(
+      'button',
+      {
+        className: 'btn btn--ghost btn--icon',
+        attrs: {
+          type: 'button',
+          title: 'Manage local boards',
+          'aria-label': 'Manage local boards',
+        },
+        events: { click: () => this.callbacks.onOpenBoardsModal() },
+      },
+      [createIcon('folder')],
+    );
+
+    this.saveStatusLabel = el('span', { className: 'save-status__label', text: 'Saved locally' });
+    this.saveStatusBtn = el(
+      'button',
+      {
+        className: 'save-status',
+        attrs: {
+          type: 'button',
+          'aria-label': 'Local save status',
+          title: 'Saved locally in this browser (IndexedDB)',
+        },
+        dataset: { status: 'saved' },
+        events: {
+          click: () => {
+            const status = this.appState.get('saveStatus');
+            if (status === 'error' || status === 'unavailable') {
+              this.callbacks.onRetrySave();
+            } else {
+              this.callbacks.onOpenBoardsModal();
+            }
+          },
+        },
+      },
+      [el('span', { className: 'save-status__dot', attrs: { 'aria-hidden': 'true' } }), this.saveStatusLabel],
+    );
 
     this.roomBadgeLabel = el('span', { className: 'room-badge__label' });
     this.roomBadge = el(
@@ -185,12 +226,14 @@ export class WorkspaceShell {
           ]),
         ]),
         el('div', { className: 'topbar-divider', attrs: { 'aria-hidden': 'true' } }),
+        this.boardsBtn,
         this.titleInput,
       ]),
       el('div', { className: 'topbar__center' }, [
         el('span', { className: 'tagline-caption', text: TAGLINE }),
       ]),
       el('div', { className: 'topbar__right' }, [
+        this.saveStatusBtn,
         this.roomBadge,
         this.inspectorToggleBtn,
         el('div', { className: 'menu-anchor' }, [this.exportMenuBtn, this.exportMenu, this.fileImportInput]),
@@ -356,6 +399,9 @@ export class WorkspaceShell {
       attrs: { role: 'status', 'aria-live': 'polite' },
     });
 
+    // Boards Manager Modal
+    this.boardsModalBackdrop = this._buildBoardsModal();
+
     this.root.append(
       topbar,
       this.canvasStage,
@@ -364,6 +410,7 @@ export class WorkspaceShell {
       bottomLeft,
       bottomRight,
       this.roomModalBackdrop,
+      this.boardsModalBackdrop,
       this.toastRegion,
     );
   }
@@ -550,15 +597,20 @@ export class WorkspaceShell {
             ]),
             el('p', {
               className: 'modal__note',
-              text: 'Multi-device WebRTC DataChannel sync and Cloudflare Worker (Durable Objects) signaling are scheduled for Phase 5. IndexedDB persistence is scheduled for Phase 3.',
+              text: 'Boards are saved locally in this browser via IndexedDB. Multi-device WebRTC DataChannel sync and Cloudflare Worker (Durable Objects) signaling are scheduled for Phase 5.',
             }),
           ]),
           el('div', { className: 'modal__footer' }, [
             el('button', {
               className: 'btn btn--secondary',
               attrs: { type: 'button' },
-              text: 'New Room',
-              events: { click: () => this.callbacks.onCreateNewRoom() },
+              text: 'Manage Boards',
+              events: {
+                click: () => {
+                  this.callbacks.onToggleRoomModal(false);
+                  this.callbacks.onOpenBoardsModal();
+                },
+              },
             }),
             el('button', {
               className: 'btn btn--primary',
@@ -574,10 +626,292 @@ export class WorkspaceShell {
     return backdrop;
   }
 
+  _buildBoardsModal() {
+    this.boardsErrorBanner = el('div', {
+      className: 'save-error-banner',
+      attrs: { hidden: true, role: 'alert' },
+    });
+    this.boardsErrorText = el('span');
+    const retryBtn = el('button', {
+      className: 'btn btn--secondary',
+      attrs: { type: 'button' },
+      text: 'Retry save',
+      events: { click: () => this.callbacks.onRetrySave() },
+    });
+    this.boardsErrorBanner.append(this.boardsErrorText, retryBtn);
+
+    this.boardsListContainer = el('div', { className: 'boards-list', attrs: { role: 'list' } });
+
+    const backdrop = el(
+      'div',
+      {
+        className: 'modal-backdrop',
+        attrs: { hidden: true, role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'boards-modal-title' },
+        events: {
+          click: (event) => {
+            if (event.target === backdrop) {
+              this._confirmDeleteBoardId = null;
+              this._renamingBoardId = null;
+              this.callbacks.onToggleBoardsModal(false);
+            }
+          },
+        },
+      },
+      [
+        el('div', { className: 'modal modal--wide' }, [
+          el('div', { className: 'modal__header' }, [
+            el('h2', { className: 'modal__title', id: 'boards-modal-title', text: 'Local Boards' }),
+            el(
+              'button',
+              {
+                className: 'btn btn--ghost btn--icon',
+                attrs: { type: 'button', 'aria-label': 'Close boards dialog' },
+                events: {
+                  click: () => {
+                    this._confirmDeleteBoardId = null;
+                    this._renamingBoardId = null;
+                    this.callbacks.onToggleBoardsModal(false);
+                  },
+                },
+              },
+              [createIcon('close')],
+            ),
+          ]),
+          el('div', { className: 'modal__body' }, [
+            this.boardsErrorBanner,
+            el('div', { className: 'boards-toolbar' }, [
+              el('span', { className: 'modal__label', text: 'Saved in this browser (IndexedDB)' }),
+              el(
+                'button',
+                {
+                  className: 'btn btn--primary',
+                  attrs: { type: 'button' },
+                  events: { click: () => this.callbacks.onCreateNewBoard() },
+                },
+                [createIcon('plus'), el('span', { text: 'New Board' })],
+              ),
+            ]),
+            this.boardsListContainer,
+            el('p', {
+              className: 'modal__note',
+              text: 'Storage is local to this browser profile only — it is not cloud backup or cross-device sync. Export important boards to JSON for external backup.',
+            }),
+          ]),
+        ]),
+      ],
+    );
+
+    return backdrop;
+  }
+
+  _formatTimestamp(ts) {
+    if (!ts) return 'Unknown date';
+    try {
+      return new Intl.DateTimeFormat(undefined, {
+        month: 'short',
+        day: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+      }).format(new Date(ts));
+    } catch {
+      return new Date(ts).toLocaleString();
+    }
+  }
+
+  _renderBoardsList(state) {
+    clearChildren(this.boardsListContainer);
+    const boards = state.boards || [];
+
+    if (boards.length === 0) {
+      this.boardsListContainer.append(
+        el('div', {
+          className: 'boards-empty',
+          text: 'No saved local boards yet. Changes save automatically once storage is available.',
+        }),
+      );
+      return;
+    }
+
+    for (const board of boards) {
+      const isActive = board.id === state.roomId;
+      const isConfirmingDelete = this._confirmDeleteBoardId === board.id;
+      const isRenaming = this._renamingBoardId === board.id;
+
+      let mainContent;
+      if (isRenaming) {
+        const input = el('input', {
+          className: 'text-input',
+          attrs: {
+            type: 'text',
+            value: board.title,
+            maxlength: '80',
+            'aria-label': `Rename ${board.title}`,
+          },
+          events: {
+            keydown: (event) => {
+              if (event.key === 'Enter') {
+                event.preventDefault();
+                this._renamingBoardId = null;
+                this.callbacks.onRenameBoardById(board.id, sanitizeBoardTitle(input.value, board.title));
+              } else if (event.key === 'Escape') {
+                event.preventDefault();
+                this._renamingBoardId = null;
+                this._renderBoardsList(this.appState.getSnapshot());
+              }
+            },
+          },
+        });
+        mainContent = el('div', { className: 'board-row__main' }, [input]);
+        window.requestAnimationFrame(() => {
+          input.focus();
+          input.select();
+        });
+      } else {
+        const countLabel = `${board.objectCount} object${board.objectCount === 1 ? '' : 's'}`;
+        const metaText = `${isActive ? 'Active · ' : ''}${countLabel} · Updated ${this._formatTimestamp(board.updatedAt)}`;
+        mainContent = el('div', { className: 'board-row__main' }, [
+          el('button', {
+            className: 'board-row__title-btn',
+            attrs: { type: 'button', title: `Open ${board.title}` },
+            text: board.title,
+            events: {
+              click: () => {
+                if (!isActive) {
+                  this._confirmDeleteBoardId = null;
+                  this._renamingBoardId = null;
+                  this.callbacks.onOpenBoard(board.id);
+                } else {
+                  this.callbacks.onToggleBoardsModal(false);
+                }
+              },
+            },
+          }),
+          el('span', { className: 'board-row__meta', text: metaText }),
+        ]);
+      }
+
+      const actions = [];
+      if (isConfirmingDelete) {
+        actions.push(
+          el('button', {
+            className: 'btn btn--danger',
+            attrs: { type: 'button', 'aria-label': `Confirm delete ${board.title}` },
+            text: 'Confirm',
+            events: {
+              click: () => {
+                this._confirmDeleteBoardId = null;
+                this.callbacks.onDeleteBoard(board.id);
+              },
+            },
+          }),
+          el('button', {
+            className: 'btn btn--ghost',
+            attrs: { type: 'button' },
+            text: 'Cancel',
+            events: {
+              click: () => {
+                this._confirmDeleteBoardId = null;
+                this._renderBoardsList(this.appState.getSnapshot());
+              },
+            },
+          }),
+        );
+      } else if (isRenaming) {
+        actions.push(
+          el(
+            'button',
+            {
+              className: 'btn btn--secondary btn--icon',
+              attrs: { type: 'button', 'aria-label': 'Save board name' },
+              events: {
+                click: (event) => {
+                  const row = event.currentTarget.closest('.board-row');
+                  const input = row?.querySelector('input');
+                  const nextTitle = sanitizeBoardTitle(input?.value || board.title, board.title);
+                  this._renamingBoardId = null;
+                  this.callbacks.onRenameBoardById(board.id, nextTitle);
+                },
+              },
+            },
+            [createIcon('check')],
+          ),
+          el(
+            'button',
+            {
+              className: 'btn btn--ghost btn--icon',
+              attrs: { type: 'button', 'aria-label': 'Cancel rename' },
+              events: {
+                click: () => {
+                  this._renamingBoardId = null;
+                  this._renderBoardsList(this.appState.getSnapshot());
+                },
+              },
+            },
+            [createIcon('close')],
+          ),
+        );
+      } else {
+        actions.push(
+          el(
+            'button',
+            {
+              className: 'btn btn--ghost btn--icon',
+              attrs: { type: 'button', title: 'Rename board', 'aria-label': `Rename ${board.title}` },
+              events: {
+                click: () => {
+                  this._confirmDeleteBoardId = null;
+                  this._renamingBoardId = board.id;
+                  this._renderBoardsList(this.appState.getSnapshot());
+                },
+              },
+            },
+            [createIcon('edit')],
+          ),
+          el(
+            'button',
+            {
+              className: 'btn btn--ghost btn--icon',
+              attrs: { type: 'button', title: 'Delete board', 'aria-label': `Delete ${board.title}` },
+              events: {
+                click: () => {
+                  this._renamingBoardId = null;
+                  this._confirmDeleteBoardId = board.id;
+                  this._renderBoardsList(this.appState.getSnapshot());
+                },
+              },
+            },
+            [createIcon('trash')],
+          ),
+        );
+      }
+
+      this.boardsListContainer.append(
+        el(
+          'div',
+          {
+            className: 'board-row',
+            attrs: { role: 'listitem' },
+            dataset: { active: String(isActive) },
+          },
+          [mainContent, el('div', { className: 'board-row__actions' }, actions)],
+        ),
+      );
+    }
+  }
+
   _bindState() {
     this._onStateChange = () => this.sync();
     this.appState.addEventListener('change', this._onStateChange);
     this._unsubDoc = this.docStore.subscribe(() => this.syncHistory());
+  }
+
+  setDocStore(nextDocStore) {
+    if (this._unsubDoc) {
+      this._unsubDoc();
+    }
+    this.docStore = nextDocStore;
+    this._unsubDoc = this.docStore.subscribe(() => this.syncHistory());
+    this.syncHistory();
   }
 
   sync() {
@@ -627,9 +961,34 @@ export class WorkspaceShell {
           : `${selectedCount} objects`;
     this.deleteSelectedBtn.disabled = selectedCount === 0;
 
+    const saveStatus = state.saveStatus || 'idle';
+    this.saveStatusBtn.dataset.status = saveStatus;
+    const statusMap = {
+      idle: 'Local',
+      unsaved: 'Unsaved',
+      saving: 'Saving…',
+      saved: 'Saved locally',
+      error: 'Save failed — retry',
+      unavailable: 'Storage unavailable',
+    };
+    this.saveStatusLabel.textContent = statusMap[saveStatus] || 'Local';
+    this.saveStatusBtn.title = state.saveError
+      ? `${statusMap[saveStatus]}: ${state.saveError}`
+      : state.lastSavedAt
+        ? `Last saved locally at ${this._formatTimestamp(state.lastSavedAt)}`
+        : 'Saved locally in this browser (IndexedDB)';
+
+    this.boardsErrorBanner.hidden = !(state.saveStatus === 'error' || state.saveStatus === 'unavailable');
+    this.boardsErrorText.textContent = state.saveError || 'Unable to save to local browser storage.';
+
     this.roomModalBackdrop.hidden = !state.roomModalOpen;
     this.roomIdInput.value = state.roomId;
     this.roomLinkInput.value = `${window.location.origin}${window.location.pathname}#room=${state.roomId}`;
+
+    this.boardsModalBackdrop.hidden = !state.boardsModalOpen;
+    if (state.boardsModalOpen) {
+      this._renderBoardsList(state);
+    }
 
     this.syncHistory();
   }

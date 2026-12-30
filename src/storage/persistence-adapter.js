@@ -1,0 +1,452 @@
+import { DEFAULT_BOARD_TITLE } from '../app/config.js';
+import { createRoomId } from '../utils/ids.js';
+import { normalizeRoomId, sanitizeBoardTitle } from '../utils/validation.js';
+import { STORAGE_CONFIG } from './storage-constants.js';
+import { IndexedDBService, normalizeStorageError } from './indexeddb-service.js';
+import {
+  serializeBoardDocument,
+  validateStoredRecord,
+  summarizeStoredRecord,
+} from './document-record.js';
+
+const LAST_ACTIVE_BOARD_KEY = 'lastActiveBoardId';
+
+/**
+ * Decoupled persistence adapter connecting Yjs DocStore to IndexedDB.
+ * Keeps CRDT state and storage responsibilities strictly separated so future
+ * remote synchronization (Phase 5) can attach alongside local persistence.
+ */
+export class PersistenceAdapter {
+  constructor({
+    dbService = new IndexedDBService(),
+    debounceMs = STORAGE_CONFIG.autosaveDebounceMs,
+    maxSnapshotsPerBoard = STORAGE_CONFIG.maxSnapshotsPerBoard,
+    onStatusChange = () => {},
+  } = {}) {
+    this.db = dbService;
+    this.debounceMs = debounceMs;
+    this.maxSnapshotsPerBoard = maxSnapshotsPerBoard;
+    this._onStatusChange = onStatusChange;
+
+    this._docStore = null;
+    this._unsubscribe = null;
+    this._debounceTimer = null;
+    this._saveInFlight = false;
+    this._saveQueuePromise = Promise.resolve();
+
+    this._boardCreatedAt = Date.now();
+    this._revision = 0;
+    this._savedRevision = 0;
+    this._status = 'idle'; // 'idle' | 'unsaved' | 'saving' | 'saved' | 'error' | 'unavailable'
+    this._lastError = null;
+    this._lastSavedAt = null;
+  }
+
+  getStatus() {
+    return {
+      status: this._status,
+      error: this._lastError,
+      lastSavedAt: this._lastSavedAt,
+      revision: this._revision,
+      savedRevision: this._savedRevision,
+    };
+  }
+
+  _setStatus(status, extra = {}) {
+    this._status = status;
+    if ('error' in extra) {
+      this._lastError = extra.error;
+    }
+    if ('lastSavedAt' in extra) {
+      this._lastSavedAt = extra.lastSavedAt;
+    }
+    this._onStatusChange(this.getStatus());
+  }
+
+  async initialize() {
+    if (!this.db.isSupported()) {
+      this._setStatus('unavailable', {
+        error: 'Local IndexedDB storage is unavailable in this browser.',
+      });
+      return false;
+    }
+
+    try {
+      await this.db.open();
+      this._setStatus('saved', { error: null });
+      return true;
+    } catch (error) {
+      const normalized = normalizeStorageError(error);
+      this._setStatus('unavailable', { error: normalized.message });
+      return false;
+    }
+  }
+
+  attachDocStore(docStore, metadata = {}) {
+    this.detachDocStore();
+    this._docStore = docStore;
+    this._boardCreatedAt = metadata.createdAt ?? Date.now();
+    this._revision = metadata.revision ?? 0;
+    this._savedRevision = this._revision;
+    this._lastSavedAt = metadata.updatedAt ?? null;
+
+    this._unsubscribe = docStore.subscribe((origin) => {
+      if (origin === 'hydrate' || origin === 'init') {
+        return;
+      }
+      this.markDirty();
+    });
+  }
+
+  detachDocStore() {
+    this._clearDebounceTimer();
+    if (this._unsubscribe) {
+      this._unsubscribe();
+      this._unsubscribe = null;
+    }
+    this._docStore = null;
+  }
+
+  _clearDebounceTimer() {
+    if (this._debounceTimer !== null) {
+      clearTimeout(this._debounceTimer);
+      this._debounceTimer = null;
+    }
+  }
+
+  markDirty() {
+    if (!this._docStore) {
+      return;
+    }
+    this._revision += 1;
+    if (this._status === 'unavailable') {
+      return;
+    }
+    this._setStatus('unsaved', { error: null });
+    this._clearDebounceTimer();
+    this._debounceTimer = setTimeout(() => {
+      this._debounceTimer = null;
+      this.flush().catch(() => {
+        // Error state is already reported via _setStatus('error').
+      });
+    }, this.debounceMs);
+  }
+
+  /**
+   * Serializes saves and guarantees stale async snapshots never overwrite newer revisions.
+   */
+  flush() {
+    this._clearDebounceTimer();
+    if (!this._docStore) {
+      return Promise.resolve({ skipped: true });
+    }
+    if (this._status === 'unavailable') {
+      return Promise.resolve({ skipped: true, unavailable: true });
+    }
+    if (this._revision === this._savedRevision && this._status === 'saved') {
+      return Promise.resolve({ skipped: true });
+    }
+
+    const targetRevision = this._revision;
+    const storeSnapshot = this._captureSnapshot(this._docStore, targetRevision);
+
+    this._saveQueuePromise = this._saveQueuePromise
+      .catch(() => {})
+      .then(() => this._writeIfLatest(storeSnapshot));
+
+    return this._saveQueuePromise;
+  }
+
+  _captureSnapshot(docStore, revision) {
+    const now = Date.now();
+    return serializeBoardDocument({
+      id: docStore.roomId,
+      title: docStore.getTitle(DEFAULT_BOARD_TITLE),
+      objects: docStore.getAllObjects(),
+      yjsState: docStore.encodeState(),
+      revision: Math.max(1, revision),
+      createdAt: this._boardCreatedAt,
+      updatedAt: now,
+    });
+  }
+
+  async _writeIfLatest(record) {
+    // Drop stale snapshot if a newer revision has already been written.
+    if (record.revision < this._savedRevision) {
+      return { skipped: true, stale: true };
+    }
+    // Also skip writing an older snapshot if newer edits are already queued ahead of us.
+    if (record.revision < this._revision) {
+      return { skipped: true, superseded: true };
+    }
+
+    this._saveInFlight = true;
+    this._setStatus('saving', { error: null });
+
+    try {
+      await this.db.put(STORAGE_CONFIG.stores.documents, record);
+      await this.setLastActiveBoardId(record.id);
+      await this._storeRecoverySnapshot(record);
+
+      if (record.revision >= this._savedRevision) {
+        this._savedRevision = record.revision;
+      }
+
+      if (this._savedRevision >= this._revision) {
+        this._setStatus('saved', { error: null, lastSavedAt: record.updatedAt });
+      } else {
+        this._setStatus('unsaved', { error: null, lastSavedAt: record.updatedAt });
+      }
+
+      return { saved: true, revision: record.revision, updatedAt: record.updatedAt };
+    } catch (error) {
+      const normalized = normalizeStorageError(error);
+      this._setStatus('error', { error: normalized.message });
+      throw normalized;
+    } finally {
+      this._saveInFlight = false;
+    }
+  }
+
+  async _storeRecoverySnapshot(record) {
+    const snapshotRecord = {
+      ...record,
+      snapshotId: `${record.id}:${record.revision}:${record.updatedAt}`,
+      boardId: record.id,
+    };
+
+    try {
+      await this.db.put(STORAGE_CONFIG.stores.snapshots, snapshotRecord);
+      const existing = await this.db.getAllByIndex(
+        STORAGE_CONFIG.stores.snapshots,
+        'boardId',
+        record.id,
+      );
+      if (existing.length > this.maxSnapshotsPerBoard) {
+        existing.sort((a, b) => (b.revision - a.revision) || (b.updatedAt - a.updatedAt));
+        const obsoleteKeys = existing
+          .slice(this.maxSnapshotsPerBoard)
+          .map((item) => item.snapshotId);
+        await this.db.deleteMany(STORAGE_CONFIG.stores.snapshots, obsoleteKeys);
+      }
+    } catch {
+      // Snapshot pruning failures must not mark an already committed primary save as failed.
+    }
+  }
+
+  async retrySave() {
+    if (!this._docStore) {
+      return { skipped: true };
+    }
+    if (this._status === 'unavailable') {
+      const ready = await this.initialize();
+      if (!ready) {
+        return { skipped: true, unavailable: true };
+      }
+    }
+    if (this._revision <= this._savedRevision) {
+      this._revision += 1;
+    }
+    return this.flush();
+  }
+
+  async getLastActiveBoardId() {
+    if (!this.db.isSupported()) {
+      return null;
+    }
+    try {
+      const entry = await this.db.get(STORAGE_CONFIG.stores.meta, LAST_ACTIVE_BOARD_KEY);
+      return normalizeRoomId(entry?.value);
+    } catch {
+      return null;
+    }
+  }
+
+  async setLastActiveBoardId(boardId) {
+    const safeId = normalizeRoomId(boardId);
+    if (!safeId || !this.db.isSupported()) {
+      return;
+    }
+    await this.db.put(STORAGE_CONFIG.stores.meta, {
+      key: LAST_ACTIVE_BOARD_KEY,
+      value: safeId,
+      updatedAt: Date.now(),
+    });
+  }
+
+  async loadBoard(boardId) {
+    const safeId = normalizeRoomId(boardId);
+    if (!safeId) {
+      return { found: false, corrupted: false, error: 'Invalid board identifier.' };
+    }
+
+    if (this._status === 'unavailable') {
+      return { found: false, corrupted: false, unavailable: true };
+    }
+
+    let primaryInvalidReason = null;
+    try {
+      const raw = await this.db.get(STORAGE_CONFIG.stores.documents, safeId);
+      if (raw !== undefined) {
+        const validation = validateStoredRecord(raw);
+        if (validation.valid) {
+          return {
+            found: true,
+            recovered: false,
+            record: validation.record,
+          };
+        }
+        primaryInvalidReason = validation.reason;
+      }
+    } catch (error) {
+      const normalized = normalizeStorageError(error);
+      return { found: false, corrupted: false, error: normalized.message };
+    }
+
+    // Attempt recovery from the newest valid backup snapshot.
+    try {
+      const snapshots = await this.db.getAllByIndex(
+        STORAGE_CONFIG.stores.snapshots,
+        'boardId',
+        safeId,
+      );
+      snapshots.sort((a, b) => (b.revision - a.revision) || (b.updatedAt - a.updatedAt));
+
+      for (const candidate of snapshots) {
+        const validation = validateStoredRecord(candidate);
+        if (validation.valid) {
+          return {
+            found: true,
+            recovered: true,
+            reason: primaryInvalidReason || 'Recovered from last valid backup snapshot.',
+            record: validation.record,
+          };
+        }
+      }
+    } catch {
+      // Ignore snapshot query errors and report primary outcome.
+    }
+
+    return {
+      found: false,
+      corrupted: Boolean(primaryInvalidReason),
+      reason: primaryInvalidReason,
+    };
+  }
+
+  async listBoards() {
+    if (this._status === 'unavailable') {
+      return { boards: [], skippedCorrupted: 0 };
+    }
+
+    try {
+      const rawRecords = await this.db.getAll(STORAGE_CONFIG.stores.documents);
+      const boards = [];
+      let skippedCorrupted = 0;
+
+      for (const raw of rawRecords) {
+        const validation = validateStoredRecord(raw);
+        if (!validation.valid) {
+          skippedCorrupted += 1;
+          continue;
+        }
+        boards.push(summarizeStoredRecord(validation.record));
+      }
+
+      boards.sort((a, b) => b.updatedAt - a.updatedAt);
+      return { boards, skippedCorrupted };
+    } catch (error) {
+      const normalized = normalizeStorageError(error);
+      this._setStatus('error', { error: normalized.message });
+      return { boards: [], skippedCorrupted: 0, error: normalized.message };
+    }
+  }
+
+  async createBoard({ id = createRoomId(), title = DEFAULT_BOARD_TITLE } = {}) {
+    const safeId = normalizeRoomId(id) || createRoomId();
+    const now = Date.now();
+    const record = serializeBoardDocument({
+      id: safeId,
+      title: sanitizeBoardTitle(title, DEFAULT_BOARD_TITLE),
+      objects: [],
+      yjsState: null,
+      revision: 1,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    if (this._status !== 'unavailable') {
+      await this.db.put(STORAGE_CONFIG.stores.documents, record);
+      await this.setLastActiveBoardId(safeId);
+      await this._storeRecoverySnapshot(record);
+    }
+
+    return record;
+  }
+
+  async renameBoard(boardId, title) {
+    const safeId = normalizeRoomId(boardId);
+    const cleanTitle = sanitizeBoardTitle(title, DEFAULT_BOARD_TITLE);
+    if (!safeId) {
+      throw new Error('Invalid board identifier.');
+    }
+
+    // If renaming the currently attached board, update DocStore so Yjs stays authoritative.
+    if (this._docStore && this._docStore.roomId === safeId) {
+      this._docStore.setTitle(cleanTitle);
+      await this.flush();
+      return { id: safeId, title: cleanTitle };
+    }
+
+    const loaded = await this.loadBoard(safeId);
+    if (!loaded.found) {
+      throw new Error('Board not found or corrupted.');
+    }
+
+    const updated = serializeBoardDocument({
+      ...loaded.record,
+      title: cleanTitle,
+      revision: loaded.record.revision + 1,
+      updatedAt: Date.now(),
+    });
+    await this.db.put(STORAGE_CONFIG.stores.documents, updated);
+    await this._storeRecoverySnapshot(updated);
+    return summarizeStoredRecord(updated);
+  }
+
+  async deleteBoard(boardId) {
+    const safeId = normalizeRoomId(boardId);
+    if (!safeId) {
+      throw new Error('Invalid board identifier.');
+    }
+
+    if (this._docStore && this._docStore.roomId === safeId) {
+      this._clearDebounceTimer();
+    }
+
+    await this.db.delete(STORAGE_CONFIG.stores.documents, safeId);
+    try {
+      const snapshots = await this.db.getAllByIndex(
+        STORAGE_CONFIG.stores.snapshots,
+        'boardId',
+        safeId,
+      );
+      await this.db.deleteMany(
+        STORAGE_CONFIG.stores.snapshots,
+        snapshots.map((item) => item.snapshotId),
+      );
+    } catch {
+      // Ignore snapshot cleanup error after primary deletion succeeds.
+    }
+
+    const lastActive = await this.getLastActiveBoardId();
+    if (lastActive === safeId) {
+      await this.db.delete(STORAGE_CONFIG.stores.meta, LAST_ACTIVE_BOARD_KEY);
+    }
+  }
+
+  destroy() {
+    this.detachDocStore();
+    this.db.close();
+  }
+}

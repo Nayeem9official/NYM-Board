@@ -12,37 +12,32 @@ import {
 } from '../canvas/exporter.js';
 import { DocStore } from '../collaboration/doc-store.js';
 import { getSignalingConfig } from '../networking/signaling-config.js';
+import { PersistenceAdapter } from '../storage/persistence-adapter.js';
 import { InteractionController } from '../tools/interaction-controller.js';
 import { SHORTCUT_TO_TOOL, TOOLS } from '../tools/tool-constants.js';
 import { WorkspaceShell } from '../ui/workspace-shell.js';
 import { createRoomId } from '../utils/ids.js';
 import { normalizeRoomId, sanitizeBoardTitle } from '../utils/validation.js';
 
-function resolveRoomId() {
+function getRoomIdFromHash() {
   const hashMatch = window.location.hash.match(/room=([^&]+)/i);
-  const fromHash = hashMatch ? normalizeRoomId(decodeURIComponent(hashMatch[1])) : null;
-  if (fromHash) {
-    return fromHash;
-  }
-
-  try {
-    const stored = normalizeRoomId(window.localStorage.getItem(LOCAL_ROOM_STORAGE_KEY));
-    if (stored) {
-      return stored;
-    }
-  } catch {
-    // Ignore storage access errors in restricted browser contexts.
-  }
-
-  return createRoomId();
+  return hashMatch ? normalizeRoomId(decodeURIComponent(hashMatch[1])) : null;
 }
 
-function persistRoomId(roomId) {
+function getRoomIdFromLocalStorage() {
+  try {
+    return normalizeRoomId(window.localStorage.getItem(LOCAL_ROOM_STORAGE_KEY));
+  } catch {
+    return null;
+  }
+}
+
+function persistRoomPointer(roomId) {
   window.history.replaceState(null, '', `#room=${roomId}`);
   try {
     window.localStorage.setItem(LOCAL_ROOM_STORAGE_KEY, roomId);
   } catch {
-    // Ignore storage access errors.
+    // Ignore storage access errors in restricted contexts.
   }
 }
 
@@ -52,23 +47,131 @@ function bootstrap() {
     throw new Error('NYM Board root element (#app) was not found.');
   }
 
-  const roomId = resolveRoomId();
-  persistRoomId(roomId);
+  const initialRoomId = getRoomIdFromHash() || getRoomIdFromLocalStorage() || createRoomId();
+  persistRoomPointer(initialRoomId);
 
   const signalingConfig = getSignalingConfig();
   const appState = new AppState({
-    roomId,
+    roomId: initialRoomId,
     signalingConfigured: signalingConfig.isWorkerConfigured,
   });
-  const docStore = new DocStore(roomId);
+
+  let docStore = new DocStore(initialRoomId);
   docStore.setTitle(DEFAULT_BOARD_TITLE, 'init');
+  let unsubDocRender = null;
+
+  const persistence = new PersistenceAdapter({
+    onStatusChange(statusInfo) {
+      appState.update({
+        saveStatus: statusInfo.status,
+        saveError: statusInfo.error,
+        lastSavedAt: statusInfo.lastSavedAt,
+      });
+    },
+  });
 
   const viewport = new Viewport();
 
   let renderer;
   let interactions;
+  let shell;
   let editingIsNew = false;
   let editingInitialText = '';
+
+  function attachRenderSubscription(store) {
+    if (unsubDocRender) {
+      unsubDocRender();
+    }
+    unsubDocRender = store.subscribe(() => {
+      renderer?.requestRender();
+    });
+  }
+
+  async function refreshBoardsList() {
+    const result = await persistence.listBoards();
+    appState.update({ boards: result.boards });
+    return result;
+  }
+
+  async function activateBoard(boardId, { flushCurrent = true, createIfMissing = false } = {}) {
+    if (appState.get('editingObjectId')) {
+      commitTextEdit();
+    }
+
+    if (flushCurrent && docStore) {
+      await persistence.flush().catch(() => {});
+    }
+
+    const loaded = await persistence.loadBoard(boardId);
+    let record = null;
+
+    if (loaded.found) {
+      record = loaded.record;
+    } else if (loaded.corrupted) {
+      // Never silently overwrite corrupted storage — open a clean in-memory board and alert user.
+      shell.showToast('Stored board data was corrupted; opened a safe blank recovery board');
+    } else if (createIfMissing) {
+      try {
+        record = await persistence.createBoard({ id: boardId, title: DEFAULT_BOARD_TITLE });
+      } catch {
+        record = null;
+      }
+    }
+
+    // Create a fresh isolated DocStore per board so CRDT & undo histories never mix.
+    const previousStore = docStore;
+    const nextStore = new DocStore(boardId);
+
+    if (record) {
+      nextStore.hydrateFromPersistence(record);
+    } else {
+      nextStore.setTitle(DEFAULT_BOARD_TITLE, 'init');
+    }
+
+    docStore = nextStore;
+    persistRoomPointer(boardId);
+
+    renderer.setDocStore(docStore);
+    renderer.setOverlay({
+      selectedIds: [],
+      hoveredObject: null,
+      draftObject: null,
+      previewOverrides: null,
+      hiddenObjectId: null,
+      marquee: null,
+    });
+    interactions.setDocStore(docStore);
+    shell.setDocStore(docStore);
+    attachRenderSubscription(docStore);
+
+    persistence.attachDocStore(docStore, {
+      createdAt: record?.createdAt ?? Date.now(),
+      updatedAt: record?.updatedAt ?? null,
+      revision: record?.revision ?? 0,
+    });
+    if (persistence.getStatus().status !== 'unavailable' && !loaded.corrupted) {
+      await persistence.setLastActiveBoardId(boardId).catch(() => {});
+    }
+
+    viewport.reset(renderer.width, renderer.height);
+    appState.update({
+      roomId: boardId,
+      boardTitle: docStore.getTitle(DEFAULT_BOARD_TITLE),
+      selectedIds: [],
+      editingObjectId: null,
+      zoom: viewport.zoom,
+    });
+
+    previousStore.destroy();
+
+    if (loaded.recovered) {
+      shell.showToast('Recovered board from last valid backup snapshot');
+    }
+
+    if (appState.get('boardsModalOpen')) {
+      await refreshBoardsList();
+    }
+  }
 
   function positionInlineEditor() {
     const editingId = appState.get('editingObjectId');
@@ -208,7 +311,7 @@ function bootstrap() {
     }
   }
 
-  const shell = new WorkspaceShell({
+  shell = new WorkspaceShell({
     root,
     appState,
     docStore,
@@ -227,6 +330,19 @@ function bootstrap() {
         const title = sanitizeBoardTitle(nextTitle, DEFAULT_BOARD_TITLE);
         docStore.setTitle(title);
         appState.update({ boardTitle: title });
+      },
+      async onRenameBoardById(boardId, nextTitle) {
+        const cleanTitle = sanitizeBoardTitle(nextTitle, DEFAULT_BOARD_TITLE);
+        try {
+          await persistence.renameBoard(boardId, cleanTitle);
+          if (boardId === docStore.roomId) {
+            appState.update({ boardTitle: cleanTitle });
+          }
+          await refreshBoardsList();
+          shell.showToast('Board renamed');
+        } catch {
+          shell.showToast('Failed to rename board');
+        }
       },
       onStyleChange(patch) {
         applyStylePatch(patch);
@@ -276,6 +392,59 @@ function bootstrap() {
       onToggleRoomModal(open) {
         appState.update({ roomModalOpen: Boolean(open), exportMenuOpen: false });
       },
+      async onOpenBoardsModal() {
+        appState.update({ boardsModalOpen: true, exportMenuOpen: false, roomModalOpen: false });
+        const result = await refreshBoardsList();
+        if (result.skippedCorrupted > 0) {
+          shell.showToast(`Skipped ${result.skippedCorrupted} corrupted local record(s)`);
+        }
+      },
+      onToggleBoardsModal(open) {
+        appState.update({ boardsModalOpen: Boolean(open) });
+      },
+      async onCreateNewBoard() {
+        try {
+          const newId = createRoomId();
+          await persistence.flush().catch(() => {});
+          await persistence.createBoard({ id: newId, title: DEFAULT_BOARD_TITLE });
+          await activateBoard(newId, { flushCurrent: false, createIfMissing: false });
+          appState.update({ boardsModalOpen: false });
+          shell.showToast('Created new local board');
+        } catch {
+          shell.showToast('Could not create board in local storage');
+        }
+      },
+      async onOpenBoard(boardId) {
+        await activateBoard(boardId, { flushCurrent: true, createIfMissing: false });
+        appState.update({ boardsModalOpen: false });
+      },
+      async onDeleteBoard(boardId) {
+        try {
+          const wasActive = boardId === docStore.roomId;
+          await persistence.deleteBoard(boardId);
+          const { boards } = await refreshBoardsList();
+          if (wasActive) {
+            if (boards.length > 0) {
+              await activateBoard(boards[0].id, { flushCurrent: false, createIfMissing: false });
+            } else {
+              await activateBoard(createRoomId(), { flushCurrent: false, createIfMissing: true });
+              await refreshBoardsList();
+            }
+          }
+          shell.showToast('Board deleted');
+        } catch {
+          shell.showToast('Failed to delete board');
+        }
+      },
+      async onRetrySave() {
+        try {
+          await persistence.retrySave();
+          await refreshBoardsList();
+          shell.showToast('Saved locally');
+        } catch {
+          shell.showToast(appState.get('saveError') || 'Save failed — export JSON to back up');
+        }
+      },
       onCopyRoomLink() {
         const url = `${window.location.origin}${window.location.pathname}#room=${appState.get('roomId')}`;
         if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
@@ -286,12 +455,6 @@ function bootstrap() {
         } else {
           shell.showToast('Select and copy the room link manually');
         }
-      },
-      onCreateNewRoom() {
-        const nextRoomId = createRoomId();
-        persistRoomId(nextRoomId);
-        appState.update({ roomId: nextRoomId });
-        shell.showToast(`Switched to room ${nextRoomId}`);
       },
       onCommitTextEdit() {
         commitTextEdit();
@@ -365,13 +528,39 @@ function bootstrap() {
     },
   });
 
-  // Close export popover when clicking elsewhere in document
+  attachRenderSubscription(docStore);
+
+  // Initialize IndexedDB persistence & recover last valid board
+  persistence.initialize().then(async (ready) => {
+    if (!ready) {
+      persistence.attachDocStore(docStore);
+      return;
+    }
+
+    const preferredId =
+      getRoomIdFromHash() || (await persistence.getLastActiveBoardId()) || initialRoomId;
+    await activateBoard(preferredId, { flushCurrent: false, createIfMissing: true });
+    await refreshBoardsList();
+  });
+
   const handleGlobalClick = () => {
     if (appState.get('exportMenuOpen')) {
       appState.update({ exportMenuOpen: false });
     }
   };
   window.addEventListener('click', handleGlobalClick);
+
+  const handleVisibilityChange = () => {
+    if (document.visibilityState === 'hidden') {
+      persistence.flush().catch(() => {});
+    }
+  };
+  document.addEventListener('visibilitychange', handleVisibilityChange);
+
+  const handlePageHide = () => {
+    persistence.flush().catch(() => {});
+  };
+  window.addEventListener('pagehide', handlePageHide);
 
   function isEditableTarget(target) {
     if (!target || !(target instanceof HTMLElement)) {
@@ -385,6 +574,10 @@ function bootstrap() {
     if (event.key === 'Escape') {
       if (appState.get('exportMenuOpen')) {
         appState.update({ exportMenuOpen: false });
+        return;
+      }
+      if (appState.get('boardsModalOpen')) {
+        appState.update({ boardsModalOpen: false });
         return;
       }
       if (appState.get('roomModalOpen')) {
@@ -476,12 +669,15 @@ function bootstrap() {
     }
   });
 
-  docStore.subscribe(() => {
-    renderer.requestRender();
-  });
-
   window.addEventListener('beforeunload', () => {
+    persistence.flush().catch(() => {});
     window.removeEventListener('click', handleGlobalClick);
+    document.removeEventListener('visibilitychange', handleVisibilityChange);
+    window.removeEventListener('pagehide', handlePageHide);
+    if (unsubDocRender) {
+      unsubDocRender();
+    }
+    persistence.destroy();
     interactions.destroy();
     renderer.destroy();
     shell.destroy();

@@ -38,6 +38,11 @@ export class CanvasRenderer {
     this.requestRender();
   }
 
+  setDocStore(nextDocStore) {
+    this.docStore = nextDocStore;
+    this.requestRender();
+  }
+
   setOverlay(patch) {
     this._overlay = { ...this._overlay, ...patch };
     this.requestRender();
