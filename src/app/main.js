@@ -16,7 +16,7 @@ import { PersistenceAdapter } from '../storage/persistence-adapter.js';
 import { InteractionController } from '../tools/interaction-controller.js';
 import { SHORTCUT_TO_TOOL, TOOLS } from '../tools/tool-constants.js';
 import { WorkspaceShell } from '../ui/workspace-shell.js';
-import { createRoomId } from '../utils/ids.js';
+import { createRoomId, createId } from '../utils/ids.js';
 import { normalizeRoomId, sanitizeBoardTitle } from '../utils/validation.js';
 
 function getRoomIdFromHash() {
@@ -83,14 +83,24 @@ function bootstrap() {
       unsubDocRender();
     }
     unsubDocRender = store.subscribe(() => {
+      appState.update({ objectCount: store.getObjectCount() });
       renderer?.requestRender();
     });
+    appState.update({ objectCount: store.getObjectCount() });
   }
 
-  async function refreshBoardsList() {
-    const result = await persistence.listBoards();
-    appState.update({ boards: result.boards });
-    return result;
+  async function refreshBoardsList({ showLoading = false } = {}) {
+    if (showLoading) {
+      appState.update({ boardsLoading: true });
+    }
+    try {
+      const result = await persistence.listBoards();
+      appState.update({ boards: result.boards, boardsLoading: false });
+      return result;
+    } catch {
+      appState.update({ boardsLoading: false });
+      return { boards: [], skippedCorrupted: 0 };
+    }
   }
 
   async function activateBoard(boardId, { flushCurrent = true, createIfMissing = false } = {}) {
@@ -159,6 +169,7 @@ function bootstrap() {
       boardTitle: docStore.getTitle(DEFAULT_BOARD_TITLE),
       selectedIds: [],
       editingObjectId: null,
+      objectCount: docStore.getObjectCount(),
       zoom: viewport.zoom,
     });
 
@@ -311,6 +322,39 @@ function bootstrap() {
     }
   }
 
+  function duplicateSelectedObjects() {
+    const selectedIds = appState.get('selectedIds') || [];
+    if (selectedIds.length === 0) {
+      return;
+    }
+    const clones = [];
+    const offset = 20;
+    for (const id of selectedIds) {
+      const orig = docStore.getObject(id);
+      if (!orig) continue;
+      const copy = {
+        ...structuredClone(orig),
+        id: createId(orig.type),
+        x: orig.x + offset,
+        y: orig.y + offset,
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      };
+      if (orig.type === 'line' || orig.type === 'arrow') {
+        copy.x2 = orig.x2 + offset;
+        copy.y2 = orig.y2 + offset;
+      }
+      clones.push(copy);
+    }
+    if (clones.length > 0) {
+      docStore.addObjects(clones);
+      const nextIds = clones.map((obj) => obj.id);
+      appState.update({ selectedIds: nextIds, activeTool: TOOLS.SELECT });
+      renderer.setOverlay({ selectedIds: nextIds });
+      shell.showToast(`Duplicated ${clones.length} object${clones.length === 1 ? '' : 's'}`);
+    }
+  }
+
   shell = new WorkspaceShell({
     root,
     appState,
@@ -349,6 +393,24 @@ function bootstrap() {
       },
       onDeleteSelected() {
         deleteSelectedObjects();
+      },
+      onDuplicateSelected() {
+        duplicateSelectedObjects();
+      },
+      onMoveLayer(direction) {
+        const selectedIds = appState.get('selectedIds') || [];
+        if (docStore.moveLayer(selectedIds, direction)) {
+          renderer.requestRender();
+          shell.showToast(direction === 'front' ? 'Brought to front' : 'Sent to back');
+        }
+      },
+      onClearBoard() {
+        const count = docStore.clearObjects();
+        if (count > 0) {
+          appState.update({ selectedIds: [] });
+          renderer.setOverlay({ selectedIds: [], hoveredObject: null });
+          shell.showToast(`Cleared ${count} object${count === 1 ? '' : 's'} — undo to restore`);
+        }
       },
       onToggleInspector(forceValue) {
         const next = typeof forceValue === 'boolean' ? forceValue : !appState.get('inspectorOpen');
@@ -390,11 +452,34 @@ function bootstrap() {
           .catch(() => shell.showToast('Could not read JSON file'));
       },
       onToggleRoomModal(open) {
-        appState.update({ roomModalOpen: Boolean(open), exportMenuOpen: false });
+        appState.update({
+          roomModalOpen: Boolean(open),
+          boardsModalOpen: open ? false : appState.get('boardsModalOpen'),
+          shortcutsModalOpen: open ? false : appState.get('shortcutsModalOpen'),
+          exportMenuOpen: false,
+        });
+      },
+      onToggleShortcutsModal(open) {
+        const next = typeof open === 'boolean' ? open : !appState.get('shortcutsModalOpen');
+        appState.update({
+          shortcutsModalOpen: next,
+          boardsModalOpen: next ? false : appState.get('boardsModalOpen'),
+          roomModalOpen: next ? false : appState.get('roomModalOpen'),
+          exportMenuOpen: false,
+        });
+      },
+      onBoardsSearchChange(value) {
+        appState.update({ boardsSearch: String(value || '') });
       },
       async onOpenBoardsModal() {
-        appState.update({ boardsModalOpen: true, exportMenuOpen: false, roomModalOpen: false });
-        const result = await refreshBoardsList();
+        appState.update({
+          boardsModalOpen: true,
+          boardsSearch: '',
+          exportMenuOpen: false,
+          roomModalOpen: false,
+          shortcutsModalOpen: false,
+        });
+        const result = await refreshBoardsList({ showLoading: true });
         if (result.skippedCorrupted > 0) {
           shell.showToast(`Skipped ${result.skippedCorrupted} corrupted local record(s)`);
         }
@@ -580,6 +665,10 @@ function bootstrap() {
         appState.update({ boardsModalOpen: false });
         return;
       }
+      if (appState.get('shortcutsModalOpen')) {
+        appState.update({ shortcutsModalOpen: false });
+        return;
+      }
       if (appState.get('roomModalOpen')) {
         appState.update({ roomModalOpen: false });
         return;
@@ -612,6 +701,12 @@ function bootstrap() {
 
     const lowerKey = event.key.toLowerCase();
 
+    if ((event.ctrlKey || event.metaKey) && lowerKey === 'd') {
+      event.preventDefault();
+      duplicateSelectedObjects();
+      return;
+    }
+
     if ((event.ctrlKey || event.metaKey) && lowerKey === 'a') {
       event.preventDefault();
       const allIds = docStore.getAllObjects().map((obj) => obj.id);
@@ -643,6 +738,11 @@ function bootstrap() {
     }
 
     if (!event.ctrlKey && !event.metaKey && !event.altKey) {
+      if (event.key === '?') {
+        appState.update({ shortcutsModalOpen: !appState.get('shortcutsModalOpen') });
+        return;
+      }
+
       if (lowerKey === '0') {
         viewport.reset(renderer.width, renderer.height);
         appState.update({ zoom: viewport.zoom });

@@ -102,6 +102,49 @@
   z-index: var(--z-hud);
 }
 
+/* Contextual Quick Action Bar (Selection) */
+.selection-bar {
+  position: absolute;
+  top: calc(var(--topbar-height) + var(--space-3));
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 8px;
+  background: var(--color-toolbar-bg);
+  border: 1px solid var(--color-toolbar-border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-toolbar);
+  z-index: var(--z-hud);
+}
+
+.selection-bar[hidden] {
+  display: none;
+}
+
+/* Subtle Empty Canvas Onboarding Overlay (non-blocking) */
+.canvas-empty {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: var(--space-3);
+  padding: var(--space-5);
+  max-width: 360px;
+  width: calc(100% - 48px);
+  pointer-events: none;
+  z-index: 5;
+}
+
+.canvas-empty[hidden] {
+  display: none;
+}
+
 /* Right Collapsible Inspector */
 .inspector {
   position: absolute;
@@ -115,8 +158,6 @@
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-md);
   z-index: var(--z-hud);
-  transition: opacity var(--duration-normal) var(--ease-out),
-    transform var(--duration-normal) var(--ease-out);
 }
 
 .inspector[hidden] {
@@ -134,7 +175,7 @@
   z-index: var(--z-hud);
 }
 
-/* Bottom Right Zoom Controls */
+/* Bottom Right Zoom + Help Controls */
 .hud-bottom-right {
   position: absolute;
   right: var(--space-3);
@@ -154,7 +195,7 @@
 .modal-backdrop {
   position: fixed;
   inset: 0;
-  background: rgba(17, 24, 39, 0.42);
+  background: rgba(17, 24, 39, 0.44);
   backdrop-filter: blur(2px);
   display: flex;
   align-items: center;
@@ -178,12 +219,33 @@
   gap: var(--space-2);
   z-index: var(--z-toast);
   pointer-events: none;
+  max-width: calc(100vw - 32px);
+}
+
+/* Laptop / Tablet */
+@media (max-width: 1120px) {
+  .topbar__center {
+    display: none;
+  }
+}
+
+@media (max-width: 900px) {
+  :root {
+    --inspector-width: 232px;
+  }
+
+  .selection-bar {
+    top: calc(var(--topbar-height) + var(--space-2));
+    max-width: calc(100vw - 140px);
+    overflow-x: auto;
+  }
 }
 
 /* Responsive Mobile Layout */
 @media (max-width: 768px) {
-  .topbar__center {
-    display: none;
+  .topbar {
+    padding: 0 var(--space-2);
+    gap: var(--space-2);
   }
 
   .tool-dock {
@@ -193,14 +255,25 @@
     transform: translateX(-50%);
     flex-direction: row;
     width: auto;
-    max-width: calc(100vw - var(--space-4));
+    max-width: calc(100vw - var(--space-3));
     overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .tool-dock::-webkit-scrollbar {
+    display: none;
   }
 
   .tool-dock .dock-divider {
     width: 1px;
-    height: 22px;
+    height: 24px;
     margin: 0 2px;
+  }
+
+  .selection-bar {
+    top: auto;
+    bottom: calc(74px + env(safe-area-inset-bottom));
+    max-width: calc(100vw - var(--space-3));
   }
 
   .hud-bottom-left {
@@ -221,6 +294,23 @@
     right: var(--space-2);
     left: var(--space-2);
     width: auto;
-    max-height: 45vh;
+    max-height: 46vh;
+  }
+
+  .toast-region {
+    bottom: calc(78px + env(safe-area-inset-bottom));
+  }
+}
+
+/* Comfortable touch target sizing */
+@media (pointer: coarse) {
+  .tool-btn {
+    width: 44px;
+    height: 44px;
+  }
+
+  .btn--icon {
+    width: 36px;
+    height: 36px;
   }
 }

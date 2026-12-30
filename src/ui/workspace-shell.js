@@ -9,6 +9,7 @@ import { TOOL_DEFINITIONS } from '../tools/tool-constants.js';
 import { sanitizeBoardTitle } from '../utils/validation.js';
 import { el, clearChildren } from '../utils/dom.js';
 import { createIcon } from './icons.js';
+import { DialogFocusController } from './dialog-focus.js';
 
 /**
  * Builds and synchronizes the NYM Board hybrid workspace chrome.
@@ -27,6 +28,9 @@ export class WorkspaceShell {
     this._fillSwatches = new Map();
     this._confirmDeleteBoardId = null;
     this._renamingBoardId = null;
+    this._confirmClearBoard = false;
+    this._boardsRenderKey = '';
+    this._focusController = new DialogFocusController();
 
     this._build();
     this._bindState();
@@ -272,7 +276,67 @@ export class WorkspaceShell {
       },
     });
 
-    this.canvasStage = el('main', { className: 'canvas-stage' }, [this.canvas, this.inlineEditor]);
+    this.canvasEmpty = el(
+      'div',
+      {
+        className: 'canvas-empty',
+        attrs: { 'aria-label': 'Empty board quick actions', hidden: true },
+      },
+      [
+        el('p', { className: 'canvas-empty__title', text: 'Think Together. Create Together.' }),
+        el('p', {
+          className: 'canvas-empty__subtitle',
+          text: 'Select a tool on the left dock or start with a quick action below.',
+        }),
+        el('div', { className: 'canvas-empty__hints' }, [
+          el(
+            'button',
+            {
+              className: 'hint-btn',
+              attrs: { type: 'button' },
+              events: { click: () => this.callbacks.onSelectTool('pen') },
+            },
+            [el('span', { text: 'Draw' }), el('kbd', { className: 'kbd', text: 'P' })],
+          ),
+          el(
+            'button',
+            {
+              className: 'hint-btn',
+              attrs: { type: 'button' },
+              events: { click: () => this.callbacks.onSelectTool('sticky') },
+            },
+            [el('span', { text: 'Sticky' }), el('kbd', { className: 'kbd', text: 'S' })],
+          ),
+          el(
+            'button',
+            {
+              className: 'hint-btn',
+              attrs: { type: 'button' },
+              events: { click: () => this.callbacks.onSelectTool('rect') },
+            },
+            [el('span', { text: 'Shape' }), el('kbd', { className: 'kbd', text: 'R' })],
+          ),
+          el(
+            'button',
+            {
+              className: 'hint-btn',
+              attrs: { type: 'button' },
+              events: { click: () => this.callbacks.onToggleShortcutsModal(true) },
+            },
+            [el('span', { text: 'Shortcuts' }), el('kbd', { className: 'kbd', text: '?' })],
+          ),
+        ]),
+      ],
+    );
+
+    this.canvasStage = el('main', { className: 'canvas-stage' }, [
+      this.canvas,
+      this.canvasEmpty,
+      this.inlineEditor,
+    ]);
+
+    // Contextual Dark Selection Bar
+    this.selectionBar = this._buildSelectionBar();
 
     // Dark Floating Tool Dock
     const dockChildren = [];
@@ -289,12 +353,14 @@ export class WorkspaceShell {
           className: 'tool-btn',
           attrs: {
             type: 'button',
-            title: `${tool.label} (${tool.shortcut})`,
             'aria-label': `${tool.label} tool`,
             'aria-keyshortcuts': tool.shortcut,
             'aria-pressed': 'false',
           },
-          dataset: { tool: tool.id },
+          dataset: {
+            tool: tool.id,
+            tooltip: `${tool.label} (${tool.shortcut})`,
+          },
           events: {
             click: () => this.callbacks.onSelectTool(tool.id),
           },
@@ -385,13 +451,25 @@ export class WorkspaceShell {
         },
         [createIcon('plus')],
       ),
+      el('div', { className: 'topbar-divider', attrs: { 'aria-hidden': 'true' } }),
+      el(
+        'button',
+        {
+          className: 'btn btn--ghost btn--icon',
+          attrs: { type: 'button', title: 'Keyboard shortcuts (?)', 'aria-label': 'Keyboard shortcuts' },
+          events: { click: () => this.callbacks.onToggleShortcutsModal(true) },
+        },
+        [createIcon('keyboard')],
+      ),
     ]);
 
     // Right Collapsible Inspector
     this.inspector = this._buildInspector();
 
-    // Room Modal
+    // Modals
     this.roomModalBackdrop = this._buildRoomModal();
+    this.boardsModalBackdrop = this._buildBoardsModal();
+    this.shortcutsModalBackdrop = this._buildShortcutsModal();
 
     // Toast Region
     this.toastRegion = el('div', {
@@ -399,19 +477,86 @@ export class WorkspaceShell {
       attrs: { role: 'status', 'aria-live': 'polite' },
     });
 
-    // Boards Manager Modal
-    this.boardsModalBackdrop = this._buildBoardsModal();
-
     this.root.append(
       topbar,
       this.canvasStage,
+      this.selectionBar,
       toolDock,
       this.inspector,
       bottomLeft,
       bottomRight,
       this.roomModalBackdrop,
       this.boardsModalBackdrop,
+      this.shortcutsModalBackdrop,
       this.toastRegion,
+    );
+  }
+
+  _buildSelectionBar() {
+    this.selBarCount = el('span', { className: 'sel-bar__count', text: '1 selected' });
+
+    const swatchDots = STROKE_PALETTE.slice(0, 5).map((color) =>
+      el('button', {
+        className: 'sel-bar__swatch',
+        attrs: {
+          type: 'button',
+          title: `Set stroke ${color}`,
+          'aria-label': `Set stroke color ${color}`,
+          style: `background-color: ${color};`,
+        },
+        events: { click: () => this.callbacks.onStyleChange({ strokeColor: color }) },
+      }),
+    );
+
+    return el(
+      'div',
+      {
+        className: 'selection-bar',
+        attrs: { role: 'toolbar', 'aria-label': 'Selected object actions', hidden: true },
+      },
+      [
+        this.selBarCount,
+        el('div', { className: 'sel-bar__divider', attrs: { 'aria-hidden': 'true' } }),
+        ...swatchDots,
+        el('div', { className: 'sel-bar__divider', attrs: { 'aria-hidden': 'true' } }),
+        el(
+          'button',
+          {
+            className: 'sel-bar__btn',
+            attrs: { type: 'button', title: 'Duplicate (Ctrl+D)', 'aria-label': 'Duplicate selected' },
+            events: { click: () => this.callbacks.onDuplicateSelected() },
+          },
+          [createIcon('copy')],
+        ),
+        el(
+          'button',
+          {
+            className: 'sel-bar__btn',
+            attrs: { type: 'button', title: 'Bring to front', 'aria-label': 'Bring to front' },
+            events: { click: () => this.callbacks.onMoveLayer('front') },
+          },
+          [createIcon('layersUp')],
+        ),
+        el(
+          'button',
+          {
+            className: 'sel-bar__btn',
+            attrs: { type: 'button', title: 'Send to back', 'aria-label': 'Send to back' },
+            events: { click: () => this.callbacks.onMoveLayer('back') },
+          },
+          [createIcon('layersDown')],
+        ),
+        el('div', { className: 'sel-bar__divider', attrs: { 'aria-hidden': 'true' } }),
+        el(
+          'button',
+          {
+            className: 'sel-bar__btn sel-bar__btn--danger',
+            attrs: { type: 'button', title: 'Delete (Del)', 'aria-label': 'Delete selected' },
+            events: { click: () => this.callbacks.onDeleteSelected() },
+          },
+          [createIcon('trash')],
+        ),
+      ],
     );
   }
 
@@ -509,6 +654,37 @@ export class WorkspaceShell {
 
   _buildSelectionSection() {
     this.selectionCountLabel = el('span', { text: 'No selection' });
+
+    this.duplicateBtn = el(
+      'button',
+      {
+        className: 'btn btn--secondary btn--icon',
+        attrs: { type: 'button', title: 'Duplicate (Ctrl+D)', 'aria-label': 'Duplicate selected', disabled: true },
+        events: { click: () => this.callbacks.onDuplicateSelected() },
+      },
+      [createIcon('copy')],
+    );
+
+    this.bringFrontBtn = el(
+      'button',
+      {
+        className: 'btn btn--secondary btn--icon',
+        attrs: { type: 'button', title: 'Bring to front', 'aria-label': 'Bring to front', disabled: true },
+        events: { click: () => this.callbacks.onMoveLayer('front') },
+      },
+      [createIcon('layersUp')],
+    );
+
+    this.sendBackBtn = el(
+      'button',
+      {
+        className: 'btn btn--secondary btn--icon',
+        attrs: { type: 'button', title: 'Send to back', 'aria-label': 'Send to back', disabled: true },
+        events: { click: () => this.callbacks.onMoveLayer('back') },
+      },
+      [createIcon('layersDown')],
+    );
+
     this.deleteSelectedBtn = el(
       'button',
       {
@@ -519,12 +695,39 @@ export class WorkspaceShell {
       [createIcon('trash'), el('span', { text: 'Delete Selected' })],
     );
 
+    this.clearBoardBtn = el(
+      'button',
+      {
+        className: 'btn btn--ghost btn--full',
+        attrs: { type: 'button', disabled: true, 'aria-label': 'Clear all board objects' },
+        events: {
+          click: () => {
+            if (!this._confirmClearBoard) {
+              this._confirmClearBoard = true;
+              this.sync();
+              return;
+            }
+            this._confirmClearBoard = false;
+            this.callbacks.onClearBoard();
+          },
+        },
+      },
+      [el('span', { text: 'Clear Board' })],
+    );
+
     this.selectionSection = el('div', { className: 'inspector__section' }, [
       el('div', { className: 'selection-meta' }, [
         el('span', { className: 'inspector__label', text: 'Selection' }),
         this.selectionCountLabel,
       ]),
+      el('div', { className: 'inspector__action-grid' }, [
+        this.duplicateBtn,
+        this.bringFrontBtn,
+        this.sendBackBtn,
+      ]),
       this.deleteSelectedBtn,
+      el('div', { className: 'inspector__divider', attrs: { 'aria-hidden': 'true' } }),
+      this.clearBoardBtn,
     ]);
     return this.selectionSection;
   }
@@ -691,10 +894,122 @@ export class WorkspaceShell {
                 [createIcon('plus'), el('span', { text: 'New Board' })],
               ),
             ]),
+            this._buildBoardSearchInput(),
             this.boardsListContainer,
             el('p', {
               className: 'modal__note',
               text: 'Storage is local to this browser profile only — it is not cloud backup or cross-device sync. Export important boards to JSON for external backup.',
+            }),
+          ]),
+        ]),
+      ],
+    );
+
+    return backdrop;
+  }
+
+  _buildBoardSearchInput() {
+    this.boardsSearchInput = el('input', {
+      className: 'text-input',
+      attrs: {
+        type: 'search',
+        placeholder: 'Filter boards by name…',
+        'aria-label': 'Filter saved boards',
+      },
+      events: {
+        input: () => this.callbacks.onBoardsSearchChange(this.boardsSearchInput.value),
+      },
+    });
+    return el('div', { className: 'search-field' }, [createIcon('search'), this.boardsSearchInput]);
+  }
+
+  _buildShortcutsModal() {
+    const groups = [
+      {
+        title: 'Tools',
+        items: [
+          ['Select', ['V']],
+          ['Pan Canvas', ['H']],
+          ['Pen', ['P']],
+          ['Eraser', ['E']],
+          ['Rectangle', ['R']],
+          ['Ellipse', ['O']],
+          ['Line / Arrow', ['L', 'A']],
+          ['Text / Sticky', ['T', 'S']],
+        ],
+      },
+      {
+        title: 'Editing & View',
+        items: [
+          ['Undo', ['Ctrl', 'Z']],
+          ['Redo', ['Ctrl', 'Y']],
+          ['Duplicate', ['Ctrl', 'D']],
+          ['Select All', ['Ctrl', 'A']],
+          ['Delete', ['Del']],
+          ['Temp Pan', ['Space']],
+          ['Zoom', ['Ctrl', 'Scroll']],
+          ['Reset View', ['0']],
+        ],
+      },
+    ];
+
+    const grid = el('div', { className: 'shortcuts-grid' });
+    for (const group of groups) {
+      const list = el('div', { className: 'shortcut-list' });
+      for (const [label, keys] of group.items) {
+        list.append(
+          el('div', { className: 'shortcut-row' }, [
+            el('span', { text: label }),
+            el(
+              'span',
+              { className: 'shortcut-keys' },
+              keys.map((key) => el('kbd', { className: 'kbd', text: key })),
+            ),
+          ]),
+        );
+      }
+      grid.append(
+        el('div', {}, [el('h3', { className: 'shortcut-group__title', text: group.title }), list]),
+      );
+    }
+
+    const backdrop = el(
+      'div',
+      {
+        className: 'modal-backdrop',
+        attrs: {
+          hidden: true,
+          role: 'dialog',
+          'aria-modal': 'true',
+          'aria-labelledby': 'shortcuts-modal-title',
+        },
+        events: {
+          click: (event) => {
+            if (event.target === backdrop) {
+              this.callbacks.onToggleShortcutsModal(false);
+            }
+          },
+        },
+      },
+      [
+        el('div', { className: 'modal modal--wide' }, [
+          el('div', { className: 'modal__header' }, [
+            el('h2', { className: 'modal__title', id: 'shortcuts-modal-title', text: 'Keyboard Shortcuts' }),
+            el(
+              'button',
+              {
+                className: 'btn btn--ghost btn--icon',
+                attrs: { type: 'button', 'aria-label': 'Close shortcuts dialog' },
+                events: { click: () => this.callbacks.onToggleShortcutsModal(false) },
+              },
+              [createIcon('close')],
+            ),
+          ]),
+          el('div', { className: 'modal__body' }, [
+            grid,
+            el('p', {
+              className: 'modal__note',
+              text: 'Hold Shift while drawing shapes to constrain proportions, while resizing to preserve aspect ratio, or while rotating to snap to 15° increments.',
             }),
           ]),
         ]),
@@ -720,13 +1035,35 @@ export class WorkspaceShell {
 
   _renderBoardsList(state) {
     clearChildren(this.boardsListContainer);
-    const boards = state.boards || [];
+
+    if (state.boardsLoading) {
+      this.boardsListContainer.append(
+        el('div', { className: 'boards-empty', text: 'Loading local boards…' }),
+      );
+      return;
+    }
+
+    const query = String(state.boardsSearch || '').trim().toLowerCase();
+    const allBoards = state.boards || [];
+    const boards = query
+      ? allBoards.filter((b) => b.title.toLowerCase().includes(query) || b.id.includes(query))
+      : allBoards;
+
+    if (allBoards.length === 0) {
+      this.boardsListContainer.append(
+        el('div', {
+          className: 'boards-empty',
+          text: 'No saved local boards yet. Changes save automatically once storage is available.',
+        }),
+      );
+      return;
+    }
 
     if (boards.length === 0) {
       this.boardsListContainer.append(
         el('div', {
           className: 'boards-empty',
-          text: 'No saved local boards yet. Changes save automatically once storage is available.',
+          text: `No boards match "${state.boardsSearch}".`,
         }),
       );
       return;
@@ -953,13 +1290,32 @@ export class WorkspaceShell {
     this.exportMenuBtn.setAttribute('aria-expanded', String(state.exportMenuOpen));
 
     const selectedCount = (state.selectedIds || []).length;
+    const hasSelection = selectedCount > 0;
     this.selectionCountLabel.textContent =
       selectedCount === 0
         ? 'No selection'
         : selectedCount === 1
           ? '1 object'
           : `${selectedCount} objects`;
-    this.deleteSelectedBtn.disabled = selectedCount === 0;
+    this.selBarCount.textContent =
+      selectedCount === 1 ? '1 selected' : `${selectedCount} selected`;
+
+    this.deleteSelectedBtn.disabled = !hasSelection;
+    this.duplicateBtn.disabled = !hasSelection;
+    this.bringFrontBtn.disabled = !hasSelection;
+    this.sendBackBtn.disabled = !hasSelection;
+    this.selectionBar.hidden = !hasSelection || Boolean(state.editingObjectId);
+
+    const hasObjects = (state.objectCount || 0) > 0;
+    if (!hasObjects) {
+      this._confirmClearBoard = false;
+    }
+    this.clearBoardBtn.disabled = !hasObjects;
+    this.clearBoardBtn.textContent = this._confirmClearBoard ? 'Confirm Clear Board?' : 'Clear Board';
+    this.clearBoardBtn.classList.toggle('btn--danger', this._confirmClearBoard);
+    this.clearBoardBtn.classList.toggle('btn--ghost', !this._confirmClearBoard);
+
+    this.canvasEmpty.hidden = hasObjects || Boolean(state.editingObjectId);
 
     const saveStatus = state.saveStatus || 'idle';
     this.saveStatusBtn.dataset.status = saveStatus;
@@ -986,8 +1342,30 @@ export class WorkspaceShell {
     this.roomLinkInput.value = `${window.location.origin}${window.location.pathname}#room=${state.roomId}`;
 
     this.boardsModalBackdrop.hidden = !state.boardsModalOpen;
+    this.shortcutsModalBackdrop.hidden = !state.shortcutsModalOpen;
+
     if (state.boardsModalOpen) {
-      this._renderBoardsList(state);
+      const renderKey = `${state.roomId}|${state.boardsLoading}|${state.boardsSearch}|${this._confirmDeleteBoardId}|${this._renamingBoardId}|${(state.boards || []).map((b) => `${b.id}:${b.title}:${b.updatedAt}:${b.objectCount}`).join(',')}`;
+      if (renderKey !== this._boardsRenderKey) {
+        this._boardsRenderKey = renderKey;
+        this._renderBoardsList(state);
+      }
+      if (document.activeElement !== this.boardsSearchInput) {
+        this.boardsSearchInput.value = state.boardsSearch || '';
+      }
+    } else {
+      this._boardsRenderKey = '';
+    }
+
+    // Accessible focus trapping for the currently active modal
+    if (state.boardsModalOpen) {
+      this._focusController.activate(this.boardsModalBackdrop);
+    } else if (state.roomModalOpen) {
+      this._focusController.activate(this.roomModalBackdrop);
+    } else if (state.shortcutsModalOpen) {
+      this._focusController.activate(this.shortcutsModalBackdrop);
+    } else {
+      this._focusController.deactivate();
     }
 
     this.syncHistory();
@@ -1014,6 +1392,7 @@ export class WorkspaceShell {
   }
 
   destroy() {
+    this._focusController.deactivate();
     this.appState.removeEventListener('change', this._onStateChange);
     this._unsubDoc();
     window.clearTimeout(this._toastTimer);

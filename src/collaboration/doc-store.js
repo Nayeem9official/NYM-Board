@@ -215,6 +215,92 @@ export class DocStore {
     }, origin);
   }
 
+  addObjects(objects, origin = LOCAL_ORIGIN) {
+    const validated = [];
+    for (const obj of objects) {
+      const check = validateBoardObject(obj);
+      if (!check.valid) {
+        throw new Error(`Cannot add invalid object: ${check.reason}`);
+      }
+      if (!this.objects.has(obj.id)) {
+        validated.push(structuredClone(obj));
+      }
+    }
+    if (validated.length === 0) {
+      return 0;
+    }
+
+    if (origin === LOCAL_ORIGIN) {
+      this.undoManager.stopCapturing();
+    }
+
+    this.doc.transact(() => {
+      for (const obj of validated) {
+        this.objects.set(obj.id, obj);
+      }
+      this.order.push(validated.map((obj) => obj.id));
+    }, origin);
+    return validated.length;
+  }
+
+  moveLayer(ids, direction = 'front', origin = LOCAL_ORIGIN) {
+    const targetSet = new Set(Array.isArray(ids) ? ids.filter((id) => this.objects.has(id)) : []);
+    if (targetSet.size === 0) {
+      return false;
+    }
+
+    const currentOrder = this.order.toArray();
+    const moving = [];
+    const staying = [];
+    for (const id of currentOrder) {
+      if (targetSet.has(id)) {
+        moving.push(id);
+      } else {
+        staying.push(id);
+      }
+    }
+
+    const nextOrder = direction === 'back' ? [...moving, ...staying] : [...staying, ...moving];
+    const unchanged =
+      nextOrder.length === currentOrder.length &&
+      nextOrder.every((id, index) => id === currentOrder[index]);
+    if (unchanged) {
+      return false;
+    }
+
+    if (origin === LOCAL_ORIGIN) {
+      this.undoManager.stopCapturing();
+    }
+
+    this.doc.transact(() => {
+      if (this.order.length > 0) {
+        this.order.delete(0, this.order.length);
+      }
+      this.order.push(nextOrder);
+    }, origin);
+    return true;
+  }
+
+  clearObjects(origin = LOCAL_ORIGIN) {
+    if (this.objects.size === 0) {
+      return 0;
+    }
+    const count = this.objects.size;
+    if (origin === LOCAL_ORIGIN) {
+      this.undoManager.stopCapturing();
+    }
+    this.doc.transact(() => {
+      for (const id of Array.from(this.objects.keys())) {
+        this.objects.delete(id);
+      }
+      if (this.order.length > 0) {
+        this.order.delete(0, this.order.length);
+      }
+      this.meta.set('updatedAt', Date.now());
+    }, origin);
+    return count;
+  }
+
   getObject(id) {
     return this.objects.get(id) ?? null;
   }

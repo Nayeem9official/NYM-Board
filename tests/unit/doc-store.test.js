@@ -84,4 +84,28 @@ describe('DocStore (Yjs foundation)', () => {
 
     store.destroy();
   });
+
+  it('supports atomic batch addObjects, layer reordering, and clearObjects with undo', () => {
+    const store = new DocStore('layer-room');
+    const first = createBoardObject(OBJECT_TYPES.RECT, { id: 'layer_01', x: 0, y: 0, width: 40, height: 40 });
+    const second = createBoardObject(OBJECT_TYPES.RECT, { id: 'layer_02', x: 10, y: 10, width: 40, height: 40 });
+    const third = createBoardObject(OBJECT_TYPES.RECT, { id: 'layer_03', x: 20, y: 20, width: 40, height: 40 });
+
+    store.addObjects([first, second, third]);
+    expect(store.getAllObjects().map((o) => o.id)).toEqual(['layer_01', 'layer_02', 'layer_03']);
+
+    expect(store.moveLayer(['layer_01'], 'front')).toBe(true);
+    expect(store.getAllObjects().map((o) => o.id)).toEqual(['layer_02', 'layer_03', 'layer_01']);
+
+    expect(store.moveLayer(['layer_01'], 'back')).toBe(true);
+    expect(store.getAllObjects().map((o) => o.id)).toEqual(['layer_01', 'layer_02', 'layer_03']);
+
+    expect(store.clearObjects()).toBe(3);
+    expect(store.getObjectCount()).toBe(0);
+
+    store.undo();
+    expect(store.getObjectCount()).toBe(3);
+
+    store.destroy();
+  });
 });
