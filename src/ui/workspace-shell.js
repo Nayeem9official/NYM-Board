@@ -6,10 +6,11 @@ import {
   FILL_PALETTE,
 } from '../app/config.js';
 import { TOOL_DEFINITIONS } from '../tools/tool-constants.js';
-import { sanitizeBoardTitle } from '../utils/validation.js';
+import { sanitizeBoardTitle, normalizeRoomId, isValidColor } from '../utils/validation.js';
 import { el, clearChildren } from '../utils/dom.js';
 import { createIcon } from './icons.js';
 import { DialogFocusController } from './dialog-focus.js';
+import brandMarkUrl from '../../assets/icons/nym-board-mark.svg';
 
 /**
  * Builds and synchronizes the NYM Board hybrid workspace chrome.
@@ -30,6 +31,7 @@ export class WorkspaceShell {
     this._renamingBoardId = null;
     this._confirmClearBoard = false;
     this._boardsRenderKey = '';
+    this._participantsRenderKey = '';
     this._focusController = new DialogFocusController();
 
     this._build();
@@ -222,7 +224,7 @@ export class WorkspaceShell {
         el('div', { className: 'brand' }, [
           el('img', {
             className: 'brand__mark',
-            attrs: { src: './assets/icons/nym-board-mark.svg', alt: `${APP_NAME} logo` },
+            attrs: { src: brandMarkUrl, alt: `${APP_NAME} logo` },
           }),
           el('div', { className: 'brand__text' }, [
             el('span', { className: 'brand__name', text: APP_NAME }),
@@ -733,12 +735,41 @@ export class WorkspaceShell {
   }
 
   _buildRoomModal() {
+    this.roomStatusCard = el('div', {
+      className: 'room-status-card',
+      dataset: { mode: 'local-only' },
+    });
+    this.roomStatusStateLabel = el('span', { text: 'Local only' });
+    this.roomStatusCount = el('span', { className: 'room-status-card__count', text: '1 participant' });
+    this.roomStatusDetail = el('p', { className: 'room-status-card__detail' });
+    this.roomStatusError = el('p', {
+      className: 'room-status-card__error',
+      attrs: { hidden: true },
+    });
+
+    this.roomStatusCard.append(
+      el('div', { className: 'room-status-card__row' }, [
+        el('span', { className: 'room-status-card__state' }, [
+          el('span', { className: 'room-status-card__dot', attrs: { 'aria-hidden': 'true' } }),
+          this.roomStatusStateLabel,
+        ]),
+        this.roomStatusCount,
+      ]),
+      this.roomStatusDetail,
+      this.roomStatusError,
+    );
+
+    this.roomParticipantsList = el('div', {
+      className: 'participants-list',
+      attrs: { role: 'list', 'aria-label': 'Active participants' },
+    });
+
     this.roomIdInput = el('input', {
       className: 'text-input',
       attrs: {
         type: 'text',
         readonly: true,
-        'aria-label': 'Room identifier',
+        'aria-label': 'Current room identifier',
       },
     });
 
@@ -749,6 +780,51 @@ export class WorkspaceShell {
         readonly: true,
         'aria-label': 'Room share link',
       },
+    });
+
+    this.joinRoomInput = el('input', {
+      className: 'text-input',
+      attrs: {
+        type: 'text',
+        placeholder: 'e.g. abcd-1234-efgh',
+        maxlength: '48',
+        'aria-label': 'Room ID to join',
+        spellcheck: 'false',
+      },
+      events: {
+        keydown: (event) => {
+          if (event.key === 'Enter') {
+            event.preventDefault();
+            this._submitJoinRoom();
+          }
+        },
+        input: () => {
+          this.joinRoomError.hidden = true;
+        },
+      },
+    });
+    this.joinRoomError = el('p', {
+      className: 'room-input-error',
+      attrs: { hidden: true, role: 'alert' },
+    });
+
+    this.signalingUrlInput = el('input', {
+      className: 'text-input',
+      attrs: {
+        type: 'url',
+        placeholder: 'wss://your-worker.workers.dev',
+        'aria-label': 'Signaling server WebSocket URL',
+        spellcheck: 'false',
+      },
+      events: {
+        input: () => {
+          this.signalingUrlError.hidden = true;
+        },
+      },
+    });
+    this.signalingUrlError = el('p', {
+      className: 'room-input-error',
+      attrs: { hidden: true, role: 'alert' },
     });
 
     const backdrop = el(
@@ -765,9 +841,9 @@ export class WorkspaceShell {
         },
       },
       [
-        el('div', { className: 'modal' }, [
+        el('div', { className: 'modal modal--wide' }, [
           el('div', { className: 'modal__header' }, [
-            el('h2', { className: 'modal__title', id: 'room-modal-title', text: 'Board Room' }),
+            el('h2', { className: 'modal__title', id: 'room-modal-title', text: 'Collaboration Room' }),
             el(
               'button',
               {
@@ -779,54 +855,130 @@ export class WorkspaceShell {
             ),
           ]),
           el('div', { className: 'modal__body' }, [
+            this.roomStatusCard,
             el('div', { className: 'modal__field' }, [
-              el('label', { className: 'modal__label', text: 'Room ID' }),
+              el('span', { className: 'modal__label', text: 'Participants' }),
+              this.roomParticipantsList,
+            ]),
+            el('div', { className: 'modal__field' }, [
+              el('label', { className: 'modal__label', text: 'Current Room ID' }),
               this.roomIdInput,
             ]),
             el('div', { className: 'modal__field' }, [
-              el('label', { className: 'modal__label', text: 'Room Link' }),
+              el('label', { className: 'modal__label', text: 'Invite Link' }),
               el('div', { className: 'modal__input-row' }, [
                 this.roomLinkInput,
                 el(
                   'button',
                   {
                     className: 'btn btn--secondary',
-                    attrs: { type: 'button', 'aria-label': 'Copy room link' },
+                    attrs: { type: 'button', 'aria-label': 'Copy room invite link' },
                     events: { click: () => this.callbacks.onCopyRoomLink() },
                   },
                   [createIcon('copy'), el('span', { text: 'Copy' })],
                 ),
               ]),
             ]),
+            el('div', { className: 'room-divider', attrs: { 'aria-hidden': 'true' } }),
+            el('div', { className: 'modal__field' }, [
+              el('label', { className: 'modal__label', text: 'Join Room by ID' }),
+              el('div', { className: 'modal__input-row' }, [
+                this.joinRoomInput,
+                el('button', {
+                  className: 'btn btn--secondary',
+                  attrs: { type: 'button' },
+                  text: 'Join',
+                  events: { click: () => this._submitJoinRoom() },
+                }),
+              ]),
+              this.joinRoomError,
+            ]),
+            el('details', { className: 'room-signaling-details' }, [
+              el('summary', { text: 'Signaling Server (Cross-Device WebRTC)' }),
+              el('div', { className: 'modal__input-row' }, [
+                this.signalingUrlInput,
+                el('button', {
+                  className: 'btn btn--secondary',
+                  attrs: { type: 'button' },
+                  text: 'Apply',
+                  events: {
+                    click: () => {
+                      const err = this.callbacks.onUpdateSignalingUrl(this.signalingUrlInput.value);
+                      if (err) {
+                        this.signalingUrlError.textContent = err;
+                        this.signalingUrlError.hidden = false;
+                      } else {
+                        this.signalingUrlError.hidden = true;
+                      }
+                    },
+                  },
+                }),
+              ]),
+              this.signalingUrlError,
+              el('p', {
+                className: 'modal__hint',
+                text: 'Leave blank to run in local + same-browser cross-tab mode (BroadcastChannel does NOT sync across different devices). Deploy worker/signaling.js on Cloudflare Workers for cross-device WebRTC DataChannel sync.',
+              }),
+            ]),
             el('p', {
-              className: 'modal__note',
-              text: 'Boards are saved locally in this browser via IndexedDB. Multi-device WebRTC DataChannel sync and Cloudflare Worker (Durable Objects) signaling are scheduled for Phase 5.',
+              className: 'modal__note modal__note--compact',
+              text: 'Security note: Room IDs are shareable links without user accounts or server-side access control. Only share invite links with trusted collaborators.',
             }),
           ]),
-          el('div', { className: 'modal__footer' }, [
-            el('button', {
-              className: 'btn btn--secondary',
-              attrs: { type: 'button' },
-              text: 'Manage Boards',
-              events: {
-                click: () => {
-                  this.callbacks.onToggleRoomModal(false);
-                  this.callbacks.onOpenBoardsModal();
+          el('div', { className: 'modal__footer modal__footer--split' }, [
+            el('div', { className: 'modal__footer-group' }, [
+              el('button', {
+                className: 'btn btn--secondary',
+                attrs: { type: 'button' },
+                text: 'New Room',
+                events: { click: () => this.callbacks.onCreateNewRoom() },
+              }),
+              el('button', {
+                className: 'btn btn--danger',
+                attrs: { type: 'button' },
+                text: 'Leave Room',
+                events: { click: () => this.callbacks.onLeaveRoom() },
+              }),
+            ]),
+            el('div', { className: 'modal__footer-group' }, [
+              el('button', {
+                className: 'btn btn--secondary',
+                attrs: { type: 'button' },
+                text: 'Boards',
+                events: {
+                  click: () => {
+                    this.callbacks.onToggleRoomModal(false);
+                    this.callbacks.onOpenBoardsModal();
+                  },
                 },
-              },
-            }),
-            el('button', {
-              className: 'btn btn--primary',
-              attrs: { type: 'button' },
-              text: 'Done',
-              events: { click: () => this.callbacks.onToggleRoomModal(false) },
-            }),
+              }),
+              el('button', {
+                className: 'btn btn--primary',
+                attrs: { type: 'button' },
+                text: 'Done',
+                events: { click: () => this.callbacks.onToggleRoomModal(false) },
+              }),
+            ]),
           ]),
         ]),
       ],
     );
 
     return backdrop;
+  }
+
+  _submitJoinRoom() {
+    const raw = this.joinRoomInput.value;
+    const normalized = normalizeRoomId(raw);
+    if (!normalized) {
+      this.joinRoomError.textContent =
+        'Enter a valid room ID (4–48 characters: letters, numbers, hyphens, underscores).';
+      this.joinRoomError.hidden = false;
+      return;
+    }
+    this.joinRoomError.hidden = true;
+    this.joinRoomInput.value = '';
+    this.callbacks.onJoinRoom(normalized);
   }
 
   _buildBoardsModal() {
@@ -1274,9 +1426,15 @@ export class WorkspaceShell {
     this.zoomReadout.textContent = `${Math.round(state.zoom * 100)}%`;
     this.coordReadout.textContent = `x: ${Math.round(state.pointerWorld.x)}  y: ${Math.round(state.pointerWorld.y)}`;
 
-    const isLocalOnly = state.connectionMode !== 'connected';
-    this.roomBadge.dataset.state = isLocalOnly ? 'local' : 'connected';
-    this.roomBadgeLabel.textContent = isLocalOnly ? 'Local workspace' : 'Connected';
+    const connMode = state.connectionMode || 'local-only';
+    this.roomBadge.dataset.state = connMode;
+    this.roomBadgeLabel.textContent = state.connectionLabel || 'Local only';
+    this.roomBadge.title =
+      connMode === 'broadcast-only'
+        ? 'Syncs tabs in this browser only (BroadcastChannel) — not across devices'
+        : connMode === 'connected'
+          ? 'Connected to collaborative room'
+          : state.collabError || 'Room connection details';
 
     if (document.activeElement !== this.titleInput) {
       this.titleInput.value = state.boardTitle;
@@ -1340,6 +1498,7 @@ export class WorkspaceShell {
     this.roomModalBackdrop.hidden = !state.roomModalOpen;
     this.roomIdInput.value = state.roomId;
     this.roomLinkInput.value = `${window.location.origin}${window.location.pathname}#room=${state.roomId}`;
+    this._syncRoomModalDetails(state);
 
     this.boardsModalBackdrop.hidden = !state.boardsModalOpen;
     this.shortcutsModalBackdrop.hidden = !state.shortcutsModalOpen;
@@ -1369,6 +1528,81 @@ export class WorkspaceShell {
     }
 
     this.syncHistory();
+  }
+
+  _syncRoomModalDetails(state) {
+    const mode = state.connectionMode || 'local-only';
+    this.roomStatusCard.dataset.mode = mode;
+    this.roomStatusStateLabel.textContent = state.connectionLabel || 'Local only';
+
+    const count = state.participantCount || 1;
+    this.roomStatusCount.textContent = `${count} participant${count === 1 ? '' : 's'}`;
+
+    if (mode === 'connected' && state.webrtcPeerCount > 0) {
+      this.roomStatusDetail.textContent = state.hasTurnServer
+        ? 'Live peer-to-peer WebRTC DataChannel active (TURN relay configured).'
+        : 'Live peer-to-peer WebRTC DataChannel active (STUN only — strict firewalls may need TURN).';
+    } else if (mode === 'connected') {
+      this.roomStatusDetail.textContent =
+        'Signaling connected. Open this invite link on another device to establish a WebRTC DataChannel.';
+    } else if (mode === 'connecting' || mode === 'reconnecting') {
+      this.roomStatusDetail.textContent =
+        'Attempting to connect to signaling server. Same-browser tabs still sync via BroadcastChannel.';
+    } else if (mode === 'fallback') {
+      this.roomStatusDetail.textContent =
+        'Signaling server unreachable. Falling back to local storage and same-browser BroadcastChannel only (not cross-device).';
+    } else if (mode === 'broadcast-only') {
+      this.roomStatusDetail.textContent =
+        'Same-browser cross-tab sync active via BroadcastChannel. This does NOT sync across different devices or networks.';
+    } else {
+      this.roomStatusDetail.textContent =
+        'Running offline in local-only mode. BroadcastChannel is unavailable in this environment.';
+    }
+
+    if (state.collabError) {
+      this.roomStatusError.textContent = state.collabError;
+      this.roomStatusError.hidden = false;
+    } else {
+      this.roomStatusError.hidden = true;
+    }
+
+    if (document.activeElement !== this.signalingUrlInput) {
+      this.signalingUrlInput.value = state.signalingUrl || '';
+    }
+
+    if (!state.roomModalOpen) {
+      return;
+    }
+
+    const participants = state.participants || [];
+    const renderKey = participants
+      .map((p) => `${p.peerId}:${p.name}:${p.color}:${p.isLocal ? '1' : '0'}:${p.transport || ''}`)
+      .join('|');
+    if (renderKey === this._participantsRenderKey) {
+      return;
+    }
+    this._participantsRenderKey = renderKey;
+    clearChildren(this.roomParticipantsList);
+
+    for (const peer of participants) {
+      const meta = peer.isLocal
+        ? 'You'
+        : peer.transport === 'webrtc'
+          ? 'WebRTC'
+          : 'Tab';
+      const safeColor =
+        isValidColor(peer.color) && peer.color !== 'transparent' ? peer.color : '#2563eb';
+      this.roomParticipantsList.append(
+        el('span', { className: 'participant-chip', attrs: { role: 'listitem' } }, [
+          el('span', {
+            className: 'participant-chip__dot',
+            attrs: { style: `background-color: ${safeColor};`, 'aria-hidden': 'true' },
+          }),
+          el('span', { text: peer.name }),
+          el('span', { className: 'participant-chip__meta', text: meta }),
+        ]),
+      );
+    }
   }
 
   syncHistory() {

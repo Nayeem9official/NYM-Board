@@ -1,11 +1,16 @@
 import { createDocumentEnvelope } from '../objects/document-schema.js';
 import { getSelectionBounds } from '../objects/object-geometry.js';
 import { renderObject } from './object-renderer.js';
-import { sanitizeBoardTitle, validateBoardObject } from '../utils/validation.js';
+import {
+  sanitizeBoardObject,
+  sanitizeBoardTitle,
+  validateBoardObject,
+} from '../utils/validation.js';
 import { SCHEMA_VERSION } from '../app/config.js';
 
 const MAX_IMPORT_BYTES = 5 * 1024 * 1024;
 const MAX_IMPORT_OBJECTS = 10000;
+const MAX_EXPORT_DIMENSION_PX = 8192;
 const EXPORT_PADDING = 48;
 
 function sanitizeFilename(name) {
@@ -94,7 +99,7 @@ export function parseAndValidateImportJson(rawText) {
       return { valid: false, error: `Duplicate object id found: ${obj.id}` };
     }
     seenIds.add(obj.id);
-    validatedObjects.push(structuredClone(obj));
+    validatedObjects.push(sanitizeBoardObject(obj));
   }
 
   return {
@@ -138,13 +143,19 @@ export function renderBoardToCanvas(docStore, options = {}) {
 
   const logicalWidth = Math.max(120, Math.ceil(bounds.width + padding * 2));
   const logicalHeight = Math.max(120, Math.ceil(bounds.height + padding * 2));
+  const maxScale = Math.min(
+    scale,
+    MAX_EXPORT_DIMENSION_PX / logicalWidth,
+    MAX_EXPORT_DIMENSION_PX / logicalHeight,
+  );
+  const safeScale = Math.max(0.05, maxScale);
 
   const canvas = document.createElement('canvas');
-  canvas.width = Math.ceil(logicalWidth * scale);
-  canvas.height = Math.ceil(logicalHeight * scale);
+  canvas.width = Math.max(1, Math.min(MAX_EXPORT_DIMENSION_PX, Math.ceil(logicalWidth * safeScale)));
+  canvas.height = Math.max(1, Math.min(MAX_EXPORT_DIMENSION_PX, Math.ceil(logicalHeight * safeScale)));
 
   const ctx = canvas.getContext('2d');
-  ctx.scale(scale, scale);
+  ctx.scale(safeScale, safeScale);
 
   if (backgroundColor !== 'transparent') {
     ctx.fillStyle = backgroundColor;

@@ -1,43 +1,59 @@
 # NYM Board
 
-**NYM TECH** — *Think Together. Create Together.*
+**NYM TECH** — *Think Together. Create Together.*  
+**Version:** `1.0.0` (Controlled Production Release Candidate)
 
-A collaborative real-time whiteboard built with pure HTML5, CSS3, Vanilla JavaScript (ES Modules), HTML5 Canvas 2D, and Yjs. Vite is used strictly as a lightweight development server and bundler.
+A collaborative real-time whiteboard built with pure HTML5, modern CSS3, Vanilla JavaScript (ES Modules), HTML5 Canvas 2D, and Yjs. Vite is used strictly as a lightweight development server and bundler.
 
-> **Status:** Phase 1 foundation complete. Multi-device WebRTC sync, Cloudflare Workers (Durable Objects) signaling, IndexedDB persistence, and drawing tools are planned for subsequent phases and are not yet deployed or enabled.
-
-## Scripts
+## Quick Start
 
 ```bash
+npm install
 npm run dev      # Start Vite dev server on port 3000
-npm run build    # Build static dist/ bundle (base: './' for GitHub Pages)
-npm run lint     # Run pure-JS syntax validation across modules
-npm test         # Run Vitest unit tests
+npm run lint     # Pure-JS syntax check across modules
+npm test         # Vitest unit & mocked integration tests
+npm run build    # Production static bundle in dist/ (base: './')
+npm run test:e2e # Playwright E2E suite against built dist/ under /nym-board/
 ```
+
+## Documentation
+
+- [Architecture Overview](./docs/architecture.md)
+- [Collaboration & Sync Protocol](./docs/collaboration.md)
+- [Security Review & Limitations](./docs/security.md)
+- [Deployment Guide (GitHub Pages, Cloudflare Workers, STUN/TURN)](./docs/deployment.md)
+- [Troubleshooting Guide](./docs/troubleshooting.md)
+- [Release Notes & Verification Matrix (v1.0.0)](./docs/release-notes.md)
 
 ## Project Structure
 
 ```text
 ├── index.html
 ├── assets/
-│   ├── css/           # Design tokens, reset, responsive layout, components
-│   └── icons/         # Local SVG brand mark
+│   ├── css/           # Design tokens, base reset, responsive layout, components
+│   └── icons/         # Local SVG brand mark (ES-module imported by Vite)
 ├── src/
 │   ├── app/           # Config, UI state container, ES module bootstrapper
-│   ├── canvas/        # Viewport transforms and high-DPI Canvas 2D renderer
-│   ├── collaboration/ # Yjs DocStore & UndoManager
-│   ├── networking/    # Signaling & STUN/TURN config loader
-│   ├── objects/       # Versioned board object schema & factories
-│   ├── storage/       # IndexedDB schema constants
-│   ├── tools/         # Tool definitions & keyboard shortcut map
-│   ├── ui/            # Safe DOM workspace shell & inline SVG icon builder
-│   └── utils/         # ID generation, strict validation, safe DOM helpers
+│   ├── canvas/        # Viewport transforms, Canvas 2D renderer, PNG/JSON exporter
+│   ├── collaboration/ # Yjs DocStore, AwarenessStore, protocol, CollabSession
+│   ├── networking/    # Signaling config/client, WebRTCManager, BroadcastTransport
+│   ├── objects/       # Versioned board object schema & geometry helpers
+│   ├── storage/       # IndexedDB service, validation, persistence adapter
+│   ├── tools/         # Tool definitions & pointer interaction controller
+│   ├── ui/            # Safe DOM workspace shell, focus controller, SVG icons
+│   └── utils/         # ID generation, strict validation, sanitization, DOM helpers
+├── worker/
+│   ├── signaling.js   # Cloudflare Worker + Durable Object WebSocket signaling
+│   └── wrangler.toml  # Independent Worker deployment configuration
 ├── scripts/           # Pure-JS syntax lint script
-├── tests/unit/        # Vitest unit tests
-└── docs/              # Architecture notes
+├── tests/
+│   ├── unit/          # Vitest unit & mocked integration tests
+│   └── e2e/           # Playwright browser E2E & performance suite
+└── docs/              # Architecture, collaboration, security, deployment & release docs
 ```
 
-## Deployment Notes
+## Important Honest Limitations
 
-- **GitHub Pages:** `vite.config.js` configures `base: './'` and hash-based room routing (`#room=...`), making the static `dist/` output compatible with GitHub Pages project subpaths.
-- **Cloudflare Workers (Phase 5):** Room signaling will be deployed independently via `worker/signaling.js` using Durable Objects. Configure `VITE_SIGNALING_URL` and optional `VITE_TURN_URL` at build time without embedding private secrets in client code.
+- **Same-browser fallback vs. cross-device sync:** Without a deployed Cloudflare Worker URL, NYM Board syncs tabs in the **same browser profile** via `BroadcastChannel`. It does **not** sync across different devices or networks.
+- **Not yet externally verified:** Live Cloudflare Worker deployment, real cross-device/cross-network WebRTC/TURN traversal, Firefox, and WebKit browser runs have **not** been executed from this workspace.
+- **Security:** Room IDs are shareable links — **not** user authentication. Application-layer E2EE is **not** implemented.

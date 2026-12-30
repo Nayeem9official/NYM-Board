@@ -1,7 +1,7 @@
 {
   "name": "nym-board",
   "private": true,
-  "version": "0.1.0",
+  "version": "1.0.0",
   "type": "module",
   "scripts": {
     "dev": "vite --port=3000 --host=0.0.0.0",
@@ -10,7 +10,8 @@
     "clean": "rm -rf dist server.js",
     "lint": "node scripts/lint.mjs",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "test:e2e": "node tests/e2e/run-e2e.mjs"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",

@@ -1,0 +1,17 @@
+name = "nym-board-signaling"
+main = "signaling.js"
+compatibility_date = "2026-01-01"
+
+[durable_objects]
+bindings = [
+  { name = "SIGNALING_ROOM", class_name = "SignalingRoom" }
+]
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["SignalingRoom"]
+
+# Optional: restrict WebSocket upgrades to trusted origins (comma-separated).
+# Example:
+# [vars]
+# ALLOWED_ORIGINS = "https://your-org.github.io,http://localhost:3000"

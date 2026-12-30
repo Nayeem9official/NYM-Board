@@ -1,4 +1,8 @@
-import { renderObject, renderSelectionOverlay } from './object-renderer.js';
+import {
+  renderObject,
+  renderSelectionOverlay,
+  renderRemoteCursors,
+} from './object-renderer.js';
 
 const GRID_BASE_STEP = 24;
 const GRID_MAJOR_MULTIPLIER = 5;
@@ -28,6 +32,7 @@ export class CanvasRenderer {
       hoveredObject: null,
       marquee: null,
       eraserMode: false,
+      remoteCursors: [],
     };
 
     this._resizeObserver = new ResizeObserver(() => this.resize());
@@ -211,6 +216,8 @@ export class CanvasRenderer {
       },
       this.viewport.zoom,
     );
+
+    renderRemoteCursors(ctx, this._overlay.remoteCursors, this.viewport.zoom);
   }
 
   destroy() {

@@ -1,30 +1,156 @@
+export const RUNTIME_SIGNALING_STORAGE_KEY = 'nym-board:signaling-url';
+
 const DEFAULT_ICE_SERVERS = Object.freeze([
   { urls: 'stun:stun.l.google.com:19302' },
   { urls: 'stun:stun1.l.google.com:19302' },
 ]);
 
-/**
- * Reads optional runtime signaling & ICE configuration from Vite public env vars.
- * Never store private TURN secrets or API keys in frontend source code.
- */
-export function getSignalingConfig() {
-  const env = typeof import.meta !== 'undefined' && import.meta.env ? import.meta.env : {};
-  const signalingUrl = typeof env.VITE_SIGNALING_URL === 'string' ? env.VITE_SIGNALING_URL.trim() : '';
+const WS_URL_PATTERN = /^wss?:\/\/[^/\s?#]+(?:\/[^\s?#]*)?$/i;
+const ICE_URL_PATTERN = /^(?:stuns?|turns?):[^\s]+$/i;
 
-  let iceServers = [...DEFAULT_ICE_SERVERS];
-  if (typeof env.VITE_TURN_URL === 'string' && env.VITE_TURN_URL.trim()) {
-    iceServers = [
-      ...DEFAULT_ICE_SERVERS,
-      {
-        urls: env.VITE_TURN_URL.trim(),
-      },
-    ];
+export function validateSignalingUrl(rawUrl) {
+  if (typeof rawUrl !== 'string') {
+    return { valid: false, url: '', reason: 'URL must be a string.' };
   }
+  const trimmed = rawUrl.trim().replace(/\/+$/, '');
+  if (!trimmed) {
+    return { valid: true, url: '' };
+  }
+  if (!WS_URL_PATTERN.test(trimmed)) {
+    return {
+      valid: false,
+      url: '',
+      reason: 'Signaling URL must start with ws:// or wss:// and include a valid host.',
+    };
+  }
+  return { valid: true, url: trimmed };
+}
+
+export function getRuntimeSignalingUrl() {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      const stored = window.localStorage.getItem(RUNTIME_SIGNALING_STORAGE_KEY) || '';
+      const check = validateSignalingUrl(stored);
+      return check.valid ? check.url : '';
+    }
+  } catch {
+    // Ignore storage access errors in private/restricted browser modes.
+  }
+  return '';
+}
+
+export function saveRuntimeSignalingUrl(rawUrl) {
+  const check = validateSignalingUrl(rawUrl);
+  if (!check.valid) {
+    return check;
+  }
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      if (check.url) {
+        window.localStorage.setItem(RUNTIME_SIGNALING_STORAGE_KEY, check.url);
+      } else {
+        window.localStorage.removeItem(RUNTIME_SIGNALING_STORAGE_KEY);
+      }
+    }
+  } catch {
+    // Ignore storage errors; caller can still use the validated URL in-memory.
+  }
+  return check;
+}
+
+function parseIceUrlList(value) {
+  if (typeof value !== 'string' || !value.trim()) {
+    return [];
+  }
+  return value
+    .split(',')
+    .map((entry) => entry.trim())
+    .filter((entry) => ICE_URL_PATTERN.test(entry));
+}
+
+/**
+ * Builds WebRTC iceServers configuration from public env vars.
+ * SECURITY: Never embed private or static TURN credentials in frontend code.
+ * Production deployments should supply ephemeral TURN credentials issued by a
+ * trusted backend endpoint (e.g. Cloudflare Calls TURN API) via runtime config.
+ */
+export function buildIceServers(env = {}, extraIceServers = null) {
+  const customStun = parseIceUrlList(env.VITE_STUN_URLS);
+  const servers =
+    customStun.length > 0
+      ? customStun.map((urls) => ({ urls }))
+      : DEFAULT_ICE_SERVERS.map((entry) => ({ ...entry }));
+
+  const turnUrls = [
+    ...parseIceUrlList(env.VITE_TURN_URLS),
+    ...parseIceUrlList(env.VITE_TURN_URL),
+  ];
+
+  for (const urls of turnUrls) {
+    servers.push({ urls });
+  }
+
+  if (Array.isArray(extraIceServers)) {
+    for (const candidate of extraIceServers) {
+      if (!candidate || typeof candidate !== 'object') {
+        continue;
+      }
+      const urls = Array.isArray(candidate.urls)
+        ? candidate.urls.filter((u) => typeof u === 'string' && ICE_URL_PATTERN.test(u.trim()))
+        : typeof candidate.urls === 'string' && ICE_URL_PATTERN.test(candidate.urls.trim())
+          ? candidate.urls.trim()
+          : null;
+      if (!urls || (Array.isArray(urls) && urls.length === 0)) {
+        continue;
+      }
+      const entry = { urls };
+      if (typeof candidate.username === 'string' && candidate.username) {
+        entry.username = candidate.username;
+      }
+      if (typeof candidate.credential === 'string' && candidate.credential) {
+        entry.credential = candidate.credential;
+      }
+      servers.push(entry);
+    }
+  }
+
+  return servers;
+}
+
+export function buildSignalingWebSocketUrl(baseUrl, roomId, peerId) {
+  const check = validateSignalingUrl(baseUrl);
+  if (!check.valid || !check.url) {
+    throw new Error(check.reason || 'Signaling URL is not configured.');
+  }
+  const normalizedBase = check.url.endsWith('/ws') ? check.url : `${check.url}/ws`;
+  const sep = normalizedBase.includes('?') ? '&' : '?';
+  return `${normalizedBase}${sep}room=${encodeURIComponent(roomId)}&peerId=${encodeURIComponent(peerId)}`;
+}
+
+/**
+ * Reads runtime signaling & ICE configuration from Vite public env vars and
+ * optional user-supplied runtime signaling URL (localStorage).
+ */
+export function getSignalingConfig(overrides = {}) {
+  const env = typeof import.meta !== 'undefined' && import.meta.env ? import.meta.env : {};
+  const envUrl = typeof env.VITE_SIGNALING_URL === 'string' ? env.VITE_SIGNALING_URL.trim() : '';
+  const runtimeUrl =
+    overrides.signalingUrl !== undefined ? overrides.signalingUrl : getRuntimeSignalingUrl();
+  const chosenRaw = runtimeUrl || envUrl;
+  const urlCheck = validateSignalingUrl(chosenRaw);
+  const signalingUrl = urlCheck.valid ? urlCheck.url : '';
+  const iceServers = buildIceServers(env, overrides.iceServers);
+  const hasTurnServer = iceServers.some((server) => {
+    const list = Array.isArray(server.urls) ? server.urls : [server.urls];
+    return list.some((url) => /^turns?:/i.test(url));
+  });
 
   return {
     signalingUrl,
-    isWorkerConfigured: /^wss?:\/\//i.test(signalingUrl),
+    envSignalingUrl: validateSignalingUrl(envUrl).url,
+    isWorkerConfigured: Boolean(signalingUrl),
     fallbackTransport: 'local-and-broadcast',
     iceServers,
+    hasTurnServer,
   };
 }

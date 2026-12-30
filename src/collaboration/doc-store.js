@@ -19,9 +19,11 @@ export class DocStore {
       captureTimeout: 400,
     });
     this._listeners = new Set();
+    this._updateListeners = new Set();
 
-    this._handleUpdate = (_update, origin) => {
+    this._handleUpdate = (update, origin) => {
       this._emit(origin);
+      this._emitUpdate(update, origin);
     };
     this.doc.on('update', this._handleUpdate);
   }
@@ -31,9 +33,24 @@ export class DocStore {
     return () => this._listeners.delete(listener);
   }
 
+  subscribeUpdate(listener) {
+    this._updateListeners.add(listener);
+    return () => this._updateListeners.delete(listener);
+  }
+
+  isLocalOrigin(origin) {
+    return origin === LOCAL_ORIGIN || origin === this.undoManager;
+  }
+
   _emit(origin = null) {
     for (const listener of this._listeners) {
       listener(origin);
+    }
+  }
+
+  _emitUpdate(update, origin = null) {
+    for (const listener of this._updateListeners) {
+      listener(update, origin);
     }
   }
 
@@ -397,6 +414,17 @@ export class DocStore {
     return Y.encodeStateAsUpdate(this.doc);
   }
 
+  encodeStateVector() {
+    return Y.encodeStateVector(this.doc);
+  }
+
+  encodeStateDiff(remoteStateVector) {
+    if (!(remoteStateVector instanceof Uint8Array)) {
+      throw new Error('State vector must be a Uint8Array.');
+    }
+    return Y.encodeStateAsUpdate(this.doc, remoteStateVector);
+  }
+
   applyUpdate(update, origin = 'remote') {
     if (!(update instanceof Uint8Array)) {
       throw new Error('Yjs update must be a Uint8Array.');
@@ -409,5 +437,6 @@ export class DocStore {
     this.undoManager.destroy();
     this.doc.destroy();
     this._listeners.clear();
+    this._updateListeners.clear();
   }
 }

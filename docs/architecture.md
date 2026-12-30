@@ -4,29 +4,24 @@
 **Product:** NYM Board  
 **Tagline:** Think Together. Create Together.
 
-## Phase 1 Foundation Status
+## Current Architecture Status (Phases 1–5)
 
-This document accurately reflects the current Phase 1 repository state.
+### Implemented Modules
+- **Foundation (Phase 1):** Pure HTML5, modern CSS3 design system (`assets/css/`), Vanilla JavaScript (ES Modules), Vite dev/build (`base: './'` for GitHub Pages), dot-grid high-DPI Canvas 2D renderer, `DocStore` (Yjs CRDT + `Y.UndoManager`), pure-JS syntax lint (`scripts/lint.mjs`), Vitest unit tests.
+- **Canvas Engine (Phase 2):** Pen, eraser, rectangle, ellipse, line, arrow, text, sticky notes, multi-select, move, resize, rotate, PNG export, validated JSON export/import.
+- **Persistence & Recovery (Phase 3):** IndexedDB storage (`documents`, `snapshots`, `meta`), debounced autosave, monotonic revision stale-write guard, backup snapshot recovery, independent board CRUD.
+- **UI/UX Polish (Phase 4):** Responsive dark tool dock, contextual selection toolbar, collapsible properties inspector, board search, keyboard shortcuts modal, accessible focus trapping.
+- **Real-Time Collaboration Engine (Phase 5):**
+  - `src/collaboration/awareness.js`: Ephemeral presence & throttled cursor broadcasts.
+  - `src/collaboration/message-protocol.js`: Versioned protocol envelopes, chunking/reassembly, size caps, deduplication.
+  - `src/collaboration/collab-session.js`: Unified orchestrator connecting `DocStore`, `AwarenessStore`, `BroadcastTransport`, `SignalingClient`, and `WebRTCManager`.
+  - `src/networking/broadcast-transport.js`: Same-browser cross-tab fallback (does **not** sync across devices).
+  - `src/networking/signaling-client.js`: Validated WebSocket signaling client with heartbeat, timeouts, and exponential backoff.
+  - `src/networking/webrtc-manager.js`: Reliable ordered `RTCDataChannel` mesh with polite-peer glare handling, ICE buffering, timeout, and reconnect backoff.
+  - `worker/signaling.js` & `worker/wrangler.toml`: Independently deployable Cloudflare Worker + **Durable Objects** (`SignalingRoom`) signaling server.
 
-### Implemented in Phase 1
-- Pure HTML5, modern CSS3 design system (`assets/css/`), and Vanilla JavaScript (ES Modules) architecture.
-- Vite used strictly as a lightweight development server and bundler (`base: './'` for GitHub Pages subpath compatibility).
-- Modular folder structure separating app lifecycle, Canvas 2D rendering, coordinate transforms, document schema, Yjs CRDT store, tool metadata, UI chrome, signaling config, storage constants, and validation helpers.
-- High-DPI HTML5 Canvas 2D engine with `ResizeObserver`, dirty-flag `requestAnimationFrame` scheduling, dot grid, origin guide, pan, and anchor-preserving zoom.
-- Yjs-backed `DocStore` with `Y.Map('objects')`, `Y.Array('order')`, `Y.UndoManager`, and strict schema validation.
-- Pure-JS syntax lint (`scripts/lint.mjs`) and Vitest unit tests covering viewport math, validation, and Yjs synchronization/undo.
+See [collaboration.md](./collaboration.md) and [security.md](./security.md) for architecture, STUN/TURN requirements, deployment, and security limitations.
 
-### Planned (Not Yet Implemented)
-- **Phase 2:** Freehand pen, eraser, shapes, text, sticky notes, selection/transform handles, object rendering, PNG export, and JSON import/export.
-- **Phase 3:** IndexedDB persistence, debounced autosave, versioned loading, and crash/refresh recovery.
-- **Phase 4:** Contextual object inspectors, keyboard accessibility refinements, and full responsive UI polish.
-- **Phase 5:**
-  - `worker/signaling.js`: Cloudflare Worker + **Durable Objects** for stateful WebSocket room coordination and SDP/ICE message relay.
-  - WebRTC DataChannels for peer-to-peer Yjs state/update transport and awareness cursors/presence.
-  - Graceful `BroadcastChannel` same-browser multi-tab fallback when no live signaling URL is configured.
-- **Phase 6:** Playwright E2E test suite, security audit documentation, and deployment runbooks.
-
-## Networking & STUN/TURN Requirements
-
-- Cloudflare Worker **Durable Objects** coordinate room membership and WebSocket signaling only. They do **not** render the canvas or replace Yjs as the document source of truth.
-- Public STUN servers cannot traverse symmetric NATs or strict corporate firewalls. Production multi-device deployments require a TURN relay configured via environment/runtime configuration without embedding private credentials in frontend code.
+### Not Yet Deployed / Verified Externally
+- Live Cloudflare Worker deployment and real cross-network WebRTC/TURN relay testing require external hosting/credentials outside this workspace.
+- Playwright browser end-to-end tests across independent browser sessions are planned for Phase 6.

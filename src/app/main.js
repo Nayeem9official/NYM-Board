@@ -11,7 +11,11 @@ import {
   importJsonIntoDocStore,
 } from '../canvas/exporter.js';
 import { DocStore } from '../collaboration/doc-store.js';
-import { getSignalingConfig } from '../networking/signaling-config.js';
+import { CollabSession } from '../collaboration/collab-session.js';
+import {
+  getSignalingConfig,
+  saveRuntimeSignalingUrl,
+} from '../networking/signaling-config.js';
 import { PersistenceAdapter } from '../storage/persistence-adapter.js';
 import { InteractionController } from '../tools/interaction-controller.js';
 import { SHORTCUT_TO_TOOL, TOOLS } from '../tools/tool-constants.js';
@@ -75,6 +79,7 @@ function bootstrap() {
   let renderer;
   let interactions;
   let shell;
+  let collab;
   let editingIsNew = false;
   let editingInitialText = '';
 
@@ -153,6 +158,7 @@ function bootstrap() {
     interactions.setDocStore(docStore);
     shell.setDocStore(docStore);
     attachRenderSubscription(docStore);
+    collab?.switchDocStore(docStore);
 
     persistence.attachDocStore(docStore, {
       createdAt: record?.createdAt ?? Date.now(),
@@ -535,11 +541,43 @@ function bootstrap() {
         if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
           navigator.clipboard
             .writeText(url)
-            .then(() => shell.showToast('Room link copied'))
+            .then(() => shell.showToast('Room invite link copied'))
             .catch(() => shell.showToast('Select and copy the room link manually'));
         } else {
           shell.showToast('Select and copy the room link manually');
         }
+      },
+      async onJoinRoom(roomId) {
+        if (roomId === docStore.roomId) {
+          shell.showToast('Already in this room');
+          return;
+        }
+        await activateBoard(roomId, { flushCurrent: true, createIfMissing: true });
+        appState.update({ roomModalOpen: false });
+        shell.showToast(`Joined room ${roomId}`);
+      },
+      async onCreateNewRoom() {
+        const nextId = createRoomId();
+        await activateBoard(nextId, { flushCurrent: true, createIfMissing: true });
+        shell.showToast(`Created room ${nextId}`);
+      },
+      async onLeaveRoom() {
+        const nextId = createRoomId();
+        await activateBoard(nextId, { flushCurrent: true, createIfMissing: true });
+        appState.update({ roomModalOpen: false });
+        shell.showToast('Left room and opened a new local board');
+      },
+      onUpdateSignalingUrl(rawUrl) {
+        const result = saveRuntimeSignalingUrl(rawUrl);
+        if (!result.valid) {
+          return result.reason;
+        }
+        const nextConfig = getSignalingConfig({ signalingUrl: result.url });
+        collab?.updateSignalingConfig(nextConfig);
+        shell.showToast(
+          result.url ? 'Signaling URL updated' : 'Cleared signaling URL — cross-tab mode active',
+        );
+        return null;
       },
       onCommitTextEdit() {
         commitTextEdit();
@@ -610,6 +648,45 @@ function bootstrap() {
       onViewportChanged() {
         positionInlineEditor();
       },
+      onPointerWorldMove(worldPt) {
+        collab?.setLocalCursor(worldPt);
+      },
+      onPointerLeave() {
+        collab?.clearLocalCursor();
+      },
+    },
+  });
+
+  collab = new CollabSession({
+    docStore,
+    signalingConfig,
+    onStatusChange(status) {
+      appState.update({
+        connectionMode: status.mode,
+        connectionLabel: status.label,
+        transport: status.transport,
+        signalingConfigured: status.signalingConfigured,
+        signalingUrl: status.signalingUrl,
+        hasTurnServer: status.hasTurnServer,
+        webrtcPeerCount: status.webrtcPeerCount,
+        participantCount: status.participantCount,
+        participants: status.participants,
+        collabError: status.lastError,
+      });
+    },
+    onAwarenessChange(snapshot) {
+      renderer.setOverlay({ remoteCursors: snapshot.remotePeers });
+    },
+    onRemoteSync() {
+      const nextTitle = docStore.getTitle(DEFAULT_BOARD_TITLE);
+      if (nextTitle !== appState.get('boardTitle')) {
+        appState.update({ boardTitle: nextTitle });
+      }
+      const validIds = (appState.get('selectedIds') || []).filter((id) => docStore.getObject(id));
+      if (validIds.length !== (appState.get('selectedIds') || []).length) {
+        appState.update({ selectedIds: validIds });
+        renderer.setOverlay({ selectedIds: validIds, hoveredObject: null });
+      }
     },
   });
 
@@ -646,6 +723,14 @@ function bootstrap() {
     persistence.flush().catch(() => {});
   };
   window.addEventListener('pagehide', handlePageHide);
+
+  const handleHashChange = () => {
+    const hashRoom = getRoomIdFromHash();
+    if (hashRoom && hashRoom !== docStore.roomId) {
+      activateBoard(hashRoom, { flushCurrent: true, createIfMissing: true }).catch(() => {});
+    }
+  };
+  window.addEventListener('hashchange', handleHashChange);
 
   function isEditableTarget(target) {
     if (!target || !(target instanceof HTMLElement)) {
@@ -774,9 +859,11 @@ function bootstrap() {
     window.removeEventListener('click', handleGlobalClick);
     document.removeEventListener('visibilitychange', handleVisibilityChange);
     window.removeEventListener('pagehide', handlePageHide);
+    window.removeEventListener('hashchange', handleHashChange);
     if (unsubDocRender) {
       unsubDocRender();
     }
+    collab?.destroy();
     persistence.destroy();
     interactions.destroy();
     renderer.destroy();

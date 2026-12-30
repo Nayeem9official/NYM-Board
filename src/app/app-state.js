@@ -31,7 +31,16 @@ export class AppState extends EventTarget {
       saveStatus: 'idle',
       saveError: null,
       lastSavedAt: null,
-      connectionMode: signalingConfigured ? 'signaling-configured' : 'local-only',
+      connectionMode: signalingConfigured ? 'connecting' : 'local-only',
+      connectionLabel: signalingConfigured ? 'Connecting…' : 'Local only',
+      transport: 'none',
+      signalingConfigured: Boolean(signalingConfigured),
+      signalingUrl: '',
+      hasTurnServer: false,
+      webrtcPeerCount: 0,
+      participantCount: 1,
+      participants: [],
+      collabError: null,
     };
   }
 

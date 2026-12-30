@@ -1,0 +1,141 @@
+import { describe, expect, it } from 'vitest';
+import worker, {
+  MAX_MESSAGE_BYTES,
+  RateLimiter,
+  SignalingRoom,
+  isOriginAllowed,
+  isValidRoomId,
+  validateClientSignalingMessage,
+} from '../../worker/signaling.js';
+
+class MockWorkerSocket {
+  constructor() {
+    this.accepted = false;
+    this.sent = [];
+    this.closed = false;
+    this._listeners = new Map();
+  }
+
+  accept() {
+    this.accepted = true;
+  }
+
+  addEventListener(type, fn) {
+    if (!this._listeners.has(type)) this._listeners.set(type, new Set());
+    this._listeners.get(type).add(fn);
+  }
+
+  send(data) {
+    if (this.closed) throw new Error('Closed');
+    this.sent.push(JSON.parse(data));
+  }
+
+  close() {
+    if (this.closed) return;
+    this.closed = true;
+    for (const fn of this._listeners.get('close') || []) {
+      fn();
+    }
+  }
+
+  emitMessage(data) {
+    for (const fn of this._listeners.get('message') || []) {
+      fn({ data });
+    }
+  }
+}
+
+describe('worker/signaling', () => {
+  it('validates room IDs and optional Origin allow-lists', () => {
+    expect(isValidRoomId('abcd-1234-efgh')).toBe(true);
+    expect(isValidRoomId('ab')).toBe(false);
+    expect(isValidRoomId('../evil')).toBe(false);
+
+    expect(isOriginAllowed('https://example.com', '')).toBe(true);
+    expect(isOriginAllowed('https://app.example', 'https://app.example,http://localhost:3000')).toBe(true);
+    expect(isOriginAllowed('https://evil.example', 'https://app.example')).toBe(false);
+  });
+
+  it('validates client signaling message schemas and enforces 64 KB limit', () => {
+    expect(validateClientSignalingMessage(JSON.stringify({ type: 'ping' })).valid).toBe(true);
+    expect(
+      validateClientSignalingMessage(
+        JSON.stringify({
+          type: 'signal',
+          targetId: 'peer_abc1',
+          signal: { type: 'offer', sdp: { type: 'offer', sdp: 'v=0' } },
+        }),
+      ).valid,
+    ).toBe(true);
+
+    expect(validateClientSignalingMessage('not json').valid).toBe(false);
+    expect(validateClientSignalingMessage(JSON.stringify({ type: 'unknown' })).valid).toBe(false);
+    expect(
+      validateClientSignalingMessage(
+        JSON.stringify({ type: 'signal', targetId: 'x', signal: { type: 'offer', sdp: { sdp: 'v=0' } } }),
+      ).valid,
+    ).toBe(false);
+    expect(validateClientSignalingMessage('x'.repeat(MAX_MESSAGE_BYTES + 1)).valid).toBe(false);
+  });
+
+  it('enforces sliding-window rate limiting', () => {
+    const limiter = new RateLimiter(3, 1000);
+    expect(limiter.allow(100)).toBe(true);
+    expect(limiter.allow(200)).toBe(true);
+    expect(limiter.allow(300)).toBe(true);
+    expect(limiter.allow(400)).toBe(false);
+    expect(limiter.allow(1200)).toBe(true);
+  });
+
+  it('coordinates room discovery, relays SDP point-to-point with server-stamped fromId, and cleans up disconnects', () => {
+    const room = new SignalingRoom({}, {});
+    const wsA = new MockWorkerSocket();
+    const wsB = new MockWorkerSocket();
+
+    room.attachSocket('peer_alpha1', wsA);
+    expect(wsA.sent[0]).toMatchObject({ type: 'welcome', peerId: 'peer_alpha1', peers: [] });
+
+    room.attachSocket('peer_beta2', wsB);
+    expect(wsB.sent[0]).toMatchObject({ type: 'welcome', peerId: 'peer_beta2', peers: ['peer_alpha1'] });
+    expect(wsA.sent[1]).toMatchObject({ type: 'peer-joined', peerId: 'peer_beta2' });
+
+    // Relay signal and verify spoofed fromId is ignored
+    wsA.emitMessage(
+      JSON.stringify({
+        type: 'signal',
+        fromId: 'peer_spoofed',
+        targetId: 'peer_beta2',
+        signal: { type: 'offer', sdp: { type: 'offer', sdp: 'v=0-offer' } },
+      }),
+    );
+
+    expect(wsB.sent[1]).toMatchObject({
+      type: 'signal',
+      fromId: 'peer_alpha1',
+      signal: { type: 'offer' },
+    });
+
+    wsB.close();
+    expect(wsA.sent[2]).toMatchObject({ type: 'peer-left', peerId: 'peer_beta2' });
+  });
+
+  it('serves /health and rejects unauthorized or malformed /ws requests', async () => {
+    const health = await worker.fetch(new Request('https://signal.example/health'), {});
+    expect(health.status).toBe(200);
+    expect(await health.json()).toEqual({ ok: true, service: 'nym-board-signaling' });
+
+    const forbidden = await worker.fetch(
+      new Request('https://signal.example/ws?room=room-1234&peerId=peer_a111', {
+        headers: { Origin: 'https://evil.example', Upgrade: 'websocket' },
+      }),
+      { ALLOWED_ORIGINS: 'https://trusted.example' },
+    );
+    expect(forbidden.status).toBe(403);
+
+    const badRoom = await worker.fetch(
+      new Request('https://signal.example/ws?room=bad&peerId=peer_a111'),
+      {},
+    );
+    expect(badRoom.status).toBe(400);
+  });
+});

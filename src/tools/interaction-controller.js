@@ -69,11 +69,15 @@ export class InteractionController {
     this._onPointerUp = this._handlePointerUp.bind(this);
     this._onDoubleClick = this._handleDoubleClick.bind(this);
     this._onWheel = this._handleWheel.bind(this);
+    this._onPointerLeave = () => {
+      this.callbacks.onPointerLeave?.();
+    };
 
     this.canvas.addEventListener('pointerdown', this._onPointerDown);
     this.canvas.addEventListener('pointermove', this._onPointerMove);
     this.canvas.addEventListener('pointerup', this._onPointerUp);
     this.canvas.addEventListener('pointercancel', this._onPointerUp);
+    this.canvas.addEventListener('pointerleave', this._onPointerLeave);
     this.canvas.addEventListener('dblclick', this._onDoubleClick);
     this.canvas.addEventListener('wheel', this._onWheel, { passive: false });
   }
@@ -355,6 +359,7 @@ export class InteractionController {
     }
 
     this.appState.update({ pointerWorld: worldPt });
+    this.callbacks.onPointerWorldMove?.(worldPt);
 
     if (!this._mode) {
       this._updateHover(worldPt);
@@ -720,6 +725,7 @@ export class InteractionController {
     this.canvas.removeEventListener('pointermove', this._onPointerMove);
     this.canvas.removeEventListener('pointerup', this._onPointerUp);
     this.canvas.removeEventListener('pointercancel', this._onPointerUp);
+    this.canvas.removeEventListener('pointerleave', this._onPointerLeave);
     this.canvas.removeEventListener('dblclick', this._onDoubleClick);
     this.canvas.removeEventListener('wheel', this._onWheel);
   }

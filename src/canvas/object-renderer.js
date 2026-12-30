@@ -372,3 +372,62 @@ export function renderSelectionOverlay(ctx, overlay, zoom = 1) {
     ctx.restore();
   }
 }
+
+export function renderRemoteCursors(ctx, remotePeers = [], zoom = 1) {
+  if (!Array.isArray(remotePeers) || remotePeers.length === 0) {
+    return;
+  }
+  const safeZoom = Math.max(0.1, zoom);
+  const invScale = 1 / safeZoom;
+
+  for (const peer of remotePeers) {
+    if (!peer || !peer.cursor) {
+      continue;
+    }
+    const { x, y } = peer.cursor;
+    if (!Number.isFinite(x) || !Number.isFinite(y)) {
+      continue;
+    }
+
+    const color = peer.color || '#2563eb';
+    const label = String(peer.name || 'Guest').slice(0, 24);
+
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.scale(invScale, invScale);
+
+    // Crisp pointer arrow
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(0, 15);
+    ctx.lineTo(4.2, 11.4);
+    ctx.lineTo(9.8, 11.8);
+    ctx.closePath();
+    ctx.fillStyle = color;
+    ctx.fill();
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 1.4;
+    ctx.stroke();
+
+    // Name tag beside cursor
+    ctx.font = `600 11px ${FONT_STACK}`;
+    const textWidth = ctx.measureText(label).width;
+    const padX = 7;
+    const pillW = textWidth + padX * 2;
+    const pillH = 20;
+    const pillX = 11;
+    const pillY = 13;
+
+    drawRoundedRectPath(ctx, pillX, pillY, pillW, pillH, 6);
+    ctx.fillStyle = color;
+    ctx.fill();
+
+    ctx.fillStyle = '#ffffff';
+    ctx.textBaseline = 'middle';
+    ctx.textAlign = 'left';
+    ctx.fillText(label, pillX + padX, pillY + pillH / 2 + 0.5);
+
+    ctx.restore();
+  }
+}
+

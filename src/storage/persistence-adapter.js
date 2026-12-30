@@ -40,6 +40,7 @@ export class PersistenceAdapter {
     this._status = 'idle'; // 'idle' | 'unsaved' | 'saving' | 'saved' | 'error' | 'unavailable'
     this._lastError = null;
     this._lastSavedAt = null;
+    this._lastChangeOrigin = 'local';
   }
 
   getStatus() {
@@ -49,6 +50,7 @@ export class PersistenceAdapter {
       lastSavedAt: this._lastSavedAt,
       revision: this._revision,
       savedRevision: this._savedRevision,
+      lastChangeOrigin: this._lastChangeOrigin,
     };
   }
 
@@ -94,7 +96,7 @@ export class PersistenceAdapter {
       if (origin === 'hydrate' || origin === 'init') {
         return;
       }
-      this.markDirty();
+      this.markDirty(origin === 'remote' ? 'remote' : 'local');
     });
   }
 
@@ -114,10 +116,11 @@ export class PersistenceAdapter {
     }
   }
 
-  markDirty() {
+  markDirty(origin = 'local') {
     if (!this._docStore) {
       return;
     }
+    this._lastChangeOrigin = origin;
     this._revision += 1;
     if (this._status === 'unavailable') {
       return;
