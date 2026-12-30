@@ -1,0 +1,719 @@
+import { TOOLS } from './tool-constants.js';
+import { createBoardObject, OBJECT_TYPES } from '../objects/document-schema.js';
+import {
+  getObjectLocalBounds,
+  getSelectionBounds,
+  hitTestHandle,
+  hitTestTopObject,
+  doesObjectIntersectMarquee,
+  translateObjectPatch,
+  computeResizedBounds,
+  resizeObjectPatch,
+  getCursorForHandle,
+  normalizeBounds,
+} from '../objects/object-geometry.js';
+
+const MIN_DRAW_DISTANCE = 3;
+const MIN_PEN_SAMPLE_DISTANCE_PX = 1.5;
+const ROTATE_SNAP_RAD = Math.PI / 12; // 15 degrees
+
+function constrainShapePoint(start, end, tool) {
+  const dx = end.x - start.x;
+  const dy = end.y - start.y;
+
+  if (tool === TOOLS.RECT || tool === TOOLS.ELLIPSE || tool === TOOLS.STICKY) {
+    const side = Math.max(Math.abs(dx), Math.abs(dy));
+    return {
+      x: start.x + (dx < 0 ? -side : side),
+      y: start.y + (dy < 0 ? -side : side),
+    };
+  }
+
+  if (tool === TOOLS.LINE || tool === TOOLS.ARROW) {
+    const angle = Math.atan2(dy, dx);
+    const snapped = Math.round(angle / (Math.PI / 4)) * (Math.PI / 4);
+    const dist = Math.hypot(dx, dy);
+    return {
+      x: start.x + Math.cos(snapped) * dist,
+      y: start.y + Math.sin(snapped) * dist,
+    };
+  }
+
+  return end;
+}
+
+/**
+ * Decoupled pointer interaction engine for NYM Board.
+ * Handles mouse, touch, and stylus gestures while keeping DocStore as the
+ * single source of truth for committed document state.
+ */
+export class InteractionController {
+  constructor({ canvas, viewport, renderer, docStore, appState, callbacks }) {
+    this.canvas = canvas;
+    this.viewport = viewport;
+    this.renderer = renderer;
+    this.docStore = docStore;
+    this.appState = appState;
+    this.callbacks = callbacks;
+
+    this._mode = null; // 'pan' | 'draw' | 'erase' | 'move' | 'resize' | 'rotate' | 'marquee'
+    this._spacePressed = false;
+    this._activePointers = new Map();
+    this._pinchState = null;
+
+    this._gesture = null;
+    this._hoveredId = null;
+
+    this._onPointerDown = this._handlePointerDown.bind(this);
+    this._onPointerMove = this._handlePointerMove.bind(this);
+    this._onPointerUp = this._handlePointerUp.bind(this);
+    this._onDoubleClick = this._handleDoubleClick.bind(this);
+    this._onWheel = this._handleWheel.bind(this);
+
+    this.canvas.addEventListener('pointerdown', this._onPointerDown);
+    this.canvas.addEventListener('pointermove', this._onPointerMove);
+    this.canvas.addEventListener('pointerup', this._onPointerUp);
+    this.canvas.addEventListener('pointercancel', this._onPointerUp);
+    this.canvas.addEventListener('dblclick', this._onDoubleClick);
+    this.canvas.addEventListener('wheel', this._onWheel, { passive: false });
+  }
+
+  setSpacePressed(pressed) {
+    this._spacePressed = Boolean(pressed);
+    if (this._spacePressed) {
+      this.canvas.style.cursor = 'grab';
+    } else if (!this._mode) {
+      this.canvas.style.cursor = '';
+    }
+  }
+
+  syncSelectionOverlay() {
+    this.renderer.setOverlay({
+      selectedIds: this.appState.get('selectedIds'),
+      eraserMode: this.appState.get('activeTool') === TOOLS.ERASER,
+    });
+  }
+
+  _getScreenPoint(event) {
+    const rect = this.canvas.getBoundingClientRect();
+    return {
+      x: event.clientX - rect.left,
+      y: event.clientY - rect.top,
+    };
+  }
+
+  _getSelectedObjects() {
+    const ids = this.appState.get('selectedIds') || [];
+    const list = [];
+    for (const id of ids) {
+      const obj = this.docStore.getObject(id);
+      if (obj) list.push(obj);
+    }
+    return list;
+  }
+
+  _startPinchIfReady() {
+    if (this._activePointers.size !== 2) {
+      return false;
+    }
+    this._cancelActiveGesture();
+
+    const pts = Array.from(this._activePointers.values());
+    const midX = (pts[0].x + pts[1].x) / 2;
+    const midY = (pts[0].y + pts[1].y) / 2;
+    const dist = Math.max(1, Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y));
+    this._pinchState = { midX, midY, dist, startZoom: this.viewport.zoom };
+    return true;
+  }
+
+  _handlePinchMove() {
+    if (!this._pinchState || this._activePointers.size < 2) {
+      return;
+    }
+    const pts = Array.from(this._activePointers.values());
+    const midX = (pts[0].x + pts[1].x) / 2;
+    const midY = (pts[0].y + pts[1].y) / 2;
+    const dist = Math.max(1, Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y));
+
+    this.viewport.panBy(midX - this._pinchState.midX, midY - this._pinchState.midY);
+    const scaleRatio = dist / this._pinchState.dist;
+    this.viewport.zoomAt(midX, midY, this._pinchState.startZoom * scaleRatio);
+
+    this._pinchState.midX = midX;
+    this._pinchState.midY = midY;
+    this.appState.update({ zoom: this.viewport.zoom });
+    this.renderer.requestRender();
+  }
+
+  _handlePointerDown(event) {
+    // Ignore secondary button except middle-click pan.
+    if (event.button === 2) {
+      return;
+    }
+
+    // Commit any active inline text editor before starting a new canvas gesture.
+    if (this.appState.get('editingObjectId')) {
+      this.callbacks.onCommitTextEdit();
+    }
+
+    const screenPt = this._getScreenPoint(event);
+    this._activePointers.set(event.pointerId, screenPt);
+
+    if (this._activePointers.size === 2 && event.pointerType === 'touch') {
+      this._startPinchIfReady();
+      return;
+    }
+
+    if (this._activePointers.size > 2) {
+      return;
+    }
+
+    try {
+      this.canvas.setPointerCapture(event.pointerId);
+    } catch {
+      // Ignore synthetic events without active pointer capture.
+    }
+
+    const worldPt = this.viewport.screenToWorld(screenPt.x, screenPt.y);
+    const activeTool = this.appState.get('activeTool');
+
+    if (event.button === 1 || this._spacePressed || activeTool === TOOLS.HAND) {
+      this._mode = 'pan';
+      this._gesture = { lastScreen: screenPt };
+      this.callbacks.onSetPanning(true);
+      this.canvas.style.cursor = 'grabbing';
+      return;
+    }
+
+    if (activeTool === TOOLS.SELECT) {
+      this._beginSelectGesture(event, worldPt);
+      return;
+    }
+
+    if (activeTool === TOOLS.ERASER) {
+      this._mode = 'erase';
+      this._gesture = { erasedIds: new Set() };
+      this._eraseAt(worldPt);
+      return;
+    }
+
+    if (activeTool === TOOLS.PEN) {
+      this._mode = 'draw';
+      const draft = createBoardObject(OBJECT_TYPES.PEN, {
+        x: worldPt.x,
+        y: worldPt.y,
+        points: [{ x: 0, y: 0 }],
+        strokeColor: this.appState.get('strokeColor'),
+        fillColor: 'transparent',
+        strokeWidth: this.appState.get('strokeWidth'),
+      });
+      this._gesture = { tool: TOOLS.PEN, startWorld: worldPt, draft };
+      this.appState.update({ selectedIds: [] });
+      this.renderer.setOverlay({ draftObject: draft, hoveredObject: null });
+      return;
+    }
+
+    if (
+      activeTool === TOOLS.RECT ||
+      activeTool === TOOLS.ELLIPSE ||
+      activeTool === TOOLS.LINE ||
+      activeTool === TOOLS.ARROW
+    ) {
+      this._mode = 'draw';
+      this._gesture = { tool: activeTool, startWorld: worldPt, draft: null };
+      this.appState.update({ selectedIds: [] });
+      this.renderer.setOverlay({ hoveredObject: null });
+      return;
+    }
+
+    if (activeTool === TOOLS.TEXT) {
+      const textObj = createBoardObject(OBJECT_TYPES.TEXT, {
+        x: worldPt.x,
+        y: worldPt.y,
+        text: '',
+        strokeColor: this.appState.get('strokeColor'),
+        fontSize: Math.max(16, Math.min(36, 14 + this.appState.get('strokeWidth') * 2)),
+      });
+      this.docStore.addObject(textObj);
+      this.appState.update({ selectedIds: [textObj.id], activeTool: TOOLS.SELECT });
+      this.callbacks.onBeginTextEdit(textObj.id, true);
+      return;
+    }
+
+    if (activeTool === TOOLS.STICKY) {
+      this._mode = 'draw';
+      this._gesture = { tool: TOOLS.STICKY, startWorld: worldPt, draft: null };
+      this.appState.update({ selectedIds: [] });
+      this.renderer.setOverlay({ hoveredObject: null });
+    }
+  }
+
+  _beginSelectGesture(event, worldPt) {
+    const selectedObjects = this._getSelectedObjects();
+    const hitHandle = hitTestHandle(worldPt, selectedObjects, this.viewport.zoom);
+
+    if (hitHandle === 'rotate' && selectedObjects.length === 1) {
+      const target = selectedObjects[0];
+      const bounds = getObjectLocalBounds(target);
+      this._mode = 'rotate';
+      this._gesture = {
+        targetId: target.id,
+        original: structuredClone(target),
+        cx: bounds.cx,
+        cy: bounds.cy,
+        startAngle: Math.atan2(worldPt.y - bounds.cy, worldPt.x - bounds.cx),
+        baseRotation: target.rotation || 0,
+        preview: null,
+      };
+      this.canvas.style.cursor = 'grabbing';
+      return;
+    }
+
+    if (hitHandle) {
+      const startBounds = getSelectionBounds(selectedObjects);
+      this._mode = 'resize';
+      this._gesture = {
+        handle: hitHandle,
+        startWorld: worldPt,
+        startBounds,
+        originals: selectedObjects.map((obj) => structuredClone(obj)),
+        previews: null,
+      };
+      this.canvas.style.cursor = getCursorForHandle(hitHandle) || 'default';
+      return;
+    }
+
+    const hitObj = hitTestTopObject(worldPt, this.docStore.getAllObjects(), this.viewport.zoom);
+    if (hitObj) {
+      const currentIds = this.appState.get('selectedIds') || [];
+      let nextIds = currentIds;
+
+      if (event.shiftKey) {
+        if (currentIds.includes(hitObj.id)) {
+          nextIds = currentIds.filter((id) => id !== hitObj.id);
+        } else {
+          nextIds = [...currentIds, hitObj.id];
+        }
+        this.appState.update({ selectedIds: nextIds });
+        this.syncSelectionOverlay();
+        return;
+      }
+
+      if (!currentIds.includes(hitObj.id)) {
+        nextIds = [hitObj.id];
+        this.appState.update({ selectedIds: nextIds });
+        this.syncSelectionOverlay();
+      }
+
+      const moveOriginals = nextIds
+        .map((id) => this.docStore.getObject(id))
+        .filter(Boolean)
+        .map((obj) => structuredClone(obj));
+
+      this._mode = 'move';
+      this._gesture = {
+        startWorld: worldPt,
+        originals: moveOriginals,
+        previews: null,
+      };
+      this.canvas.style.cursor = 'move';
+      return;
+    }
+
+    // Clicked empty canvas -> clear or start marquee multi-selection
+    if (!event.shiftKey) {
+      this.appState.update({ selectedIds: [] });
+    }
+    this._mode = 'marquee';
+    this._gesture = {
+      startWorld: worldPt,
+      baseSelectedIds: event.shiftKey ? [...(this.appState.get('selectedIds') || [])] : [],
+      marquee: null,
+    };
+    this.syncSelectionOverlay();
+  }
+
+  _handlePointerMove(event) {
+    const screenPt = this._getScreenPoint(event);
+    const worldPt = this.viewport.screenToWorld(screenPt.x, screenPt.y);
+
+    if (this._activePointers.has(event.pointerId)) {
+      this._activePointers.set(event.pointerId, screenPt);
+    }
+
+    if (this._activePointers.size === 2 && this._pinchState) {
+      this._handlePinchMove();
+      this.appState.update({ pointerWorld: worldPt });
+      return;
+    }
+
+    this.appState.update({ pointerWorld: worldPt });
+
+    if (!this._mode) {
+      this._updateHover(worldPt);
+      return;
+    }
+
+    if (this._mode === 'pan') {
+      const dx = screenPt.x - this._gesture.lastScreen.x;
+      const dy = screenPt.y - this._gesture.lastScreen.y;
+      this.viewport.panBy(dx, dy);
+      this._gesture.lastScreen = screenPt;
+      this.renderer.requestRender();
+      return;
+    }
+
+    if (this._mode === 'erase') {
+      this._eraseAt(worldPt);
+      return;
+    }
+
+    if (this._mode === 'draw') {
+      this._updateDrawGesture(event, worldPt);
+      return;
+    }
+
+    if (this._mode === 'move') {
+      const dx = worldPt.x - this._gesture.startWorld.x;
+      const dy = worldPt.y - this._gesture.startWorld.y;
+      const previews = new Map();
+      const entries = [];
+      for (const orig of this._gesture.originals) {
+        const patch = translateObjectPatch(orig, dx, dy);
+        if (!patch) continue;
+        previews.set(orig.id, { ...orig, ...patch });
+        entries.push({ id: orig.id, patch });
+      }
+      this._gesture.previews = entries;
+      this.renderer.setOverlay({ previewOverrides: previews });
+      return;
+    }
+
+    if (this._mode === 'resize') {
+      const dx = worldPt.x - this._gesture.startWorld.x;
+      const dy = worldPt.y - this._gesture.startWorld.y;
+      const nextBounds = computeResizedBounds(
+        this._gesture.startBounds,
+        this._gesture.handle,
+        dx,
+        dy,
+        event.shiftKey,
+      );
+      const previews = new Map();
+      const entries = [];
+      for (const orig of this._gesture.originals) {
+        const patch = resizeObjectPatch(orig, this._gesture.startBounds, nextBounds);
+        if (!patch) continue;
+        previews.set(orig.id, { ...orig, ...patch });
+        entries.push({ id: orig.id, patch });
+      }
+      this._gesture.previews = entries;
+      this.renderer.setOverlay({ previewOverrides: previews });
+      return;
+    }
+
+    if (this._mode === 'rotate') {
+      const currentAngle = Math.atan2(worldPt.y - this._gesture.cy, worldPt.x - this._gesture.cx);
+      let nextRotation = this._gesture.baseRotation + (currentAngle - this._gesture.startAngle);
+      if (event.shiftKey) {
+        nextRotation = Math.round(nextRotation / ROTATE_SNAP_RAD) * ROTATE_SNAP_RAD;
+      }
+      const previews = new Map();
+      previews.set(this._gesture.targetId, { ...this._gesture.original, rotation: nextRotation });
+      this._gesture.preview = nextRotation;
+      this.renderer.setOverlay({ previewOverrides: previews });
+      return;
+    }
+
+    if (this._mode === 'marquee') {
+      const { startWorld } = this._gesture;
+      const marquee = normalizeBounds({
+        minX: Math.min(startWorld.x, worldPt.x),
+        minY: Math.min(startWorld.y, worldPt.y),
+        maxX: Math.max(startWorld.x, worldPt.x),
+        maxY: Math.max(startWorld.y, worldPt.y),
+      });
+      this._gesture.marquee = marquee;
+      const hits = this.docStore
+        .getAllObjects()
+        .filter((obj) => doesObjectIntersectMarquee(obj, marquee))
+        .map((obj) => obj.id);
+      const merged = Array.from(new Set([...this._gesture.baseSelectedIds, ...hits]));
+      this.appState.update({ selectedIds: merged });
+      this.renderer.setOverlay({ marquee, selectedIds: merged });
+    }
+  }
+
+  _updateDrawGesture(event, worldPt) {
+    const { tool, startWorld } = this._gesture;
+    const strokeColor = this.appState.get('strokeColor');
+    const fillColor = this.appState.get('fillColor');
+    const strokeWidth = this.appState.get('strokeWidth');
+
+    if (tool === TOOLS.PEN) {
+      const draft = this._gesture.draft;
+      const relX = worldPt.x - draft.x;
+      const relY = worldPt.y - draft.y;
+      const last = draft.points[draft.points.length - 1];
+      const minDist = MIN_PEN_SAMPLE_DISTANCE_PX / Math.max(0.25, this.viewport.zoom);
+      if (Math.hypot(relX - last.x, relY - last.y) >= minDist) {
+        draft.points.push({ x: relX, y: relY });
+        this.renderer.setOverlay({ draftObject: draft });
+      }
+      return;
+    }
+
+    const endPt = event.shiftKey ? constrainShapePoint(startWorld, worldPt, tool) : worldPt;
+
+    if (tool === TOOLS.RECT || tool === TOOLS.ELLIPSE) {
+      const draft = createBoardObject(tool, {
+        x: Math.min(startWorld.x, endPt.x),
+        y: Math.min(startWorld.y, endPt.y),
+        width: Math.abs(endPt.x - startWorld.x),
+        height: Math.abs(endPt.y - startWorld.y),
+        strokeColor,
+        fillColor,
+        strokeWidth,
+      });
+      this._gesture.draft = draft;
+      this.renderer.setOverlay({ draftObject: draft });
+      return;
+    }
+
+    if (tool === TOOLS.LINE || tool === TOOLS.ARROW) {
+      const draft = createBoardObject(tool, {
+        x: startWorld.x,
+        y: startWorld.y,
+        x2: endPt.x,
+        y2: endPt.y,
+        strokeColor,
+        fillColor: 'transparent',
+        strokeWidth,
+      });
+      this._gesture.draft = draft;
+      this.renderer.setOverlay({ draftObject: draft });
+      return;
+    }
+
+    if (tool === TOOLS.STICKY) {
+      const width = Math.max(120, Math.abs(endPt.x - startWorld.x));
+      const height = Math.max(96, Math.abs(endPt.y - startWorld.y));
+      const draft = createBoardObject(OBJECT_TYPES.STICKY, {
+        x: endPt.x < startWorld.x ? startWorld.x - width : startWorld.x,
+        y: endPt.y < startWorld.y ? startWorld.y - height : startWorld.y,
+        width,
+        height,
+        fillColor: fillColor && fillColor !== 'transparent' ? fillColor : '#fef3c7',
+        strokeColor,
+        text: '',
+      });
+      this._gesture.draft = draft;
+      this.renderer.setOverlay({ draftObject: draft });
+    }
+  }
+
+  _eraseAt(worldPt) {
+    const hit = hitTestTopObject(worldPt, this.docStore.getAllObjects(), this.viewport.zoom);
+    if (hit && !this._gesture.erasedIds.has(hit.id)) {
+      this._gesture.erasedIds.add(hit.id);
+      if (this._gesture.erasedIds.size === 1) {
+        this.docStore.stopCapturing();
+      }
+      this.docStore.doc.transact(() => {
+        this.docStore.objects.delete(hit.id);
+        const ids = this.docStore.order.toArray();
+        const index = ids.indexOf(hit.id);
+        if (index !== -1) {
+          this.docStore.order.delete(index, 1);
+        }
+      }, 'local');
+
+      const nextSelected = (this.appState.get('selectedIds') || []).filter((id) => id !== hit.id);
+      this.appState.update({ selectedIds: nextSelected });
+      this.renderer.setOverlay({ hoveredObject: null, selectedIds: nextSelected });
+    }
+  }
+
+  _updateHover(worldPt) {
+    const activeTool = this.appState.get('activeTool');
+    if (activeTool === TOOLS.HAND || this._spacePressed) {
+      this.canvas.style.cursor = 'grab';
+      return;
+    }
+
+    if (activeTool === TOOLS.SELECT) {
+      const selectedObjects = this._getSelectedObjects();
+      const handle = hitTestHandle(worldPt, selectedObjects, this.viewport.zoom);
+      if (handle) {
+        this.canvas.style.cursor = getCursorForHandle(handle) || 'default';
+        this.renderer.setOverlay({ hoveredObject: null });
+        this._hoveredId = null;
+        return;
+      }
+
+      const hit = hitTestTopObject(worldPt, this.docStore.getAllObjects(), this.viewport.zoom);
+      const nextHoverId = hit ? hit.id : null;
+      this.canvas.style.cursor = hit ? 'move' : 'default';
+      if (nextHoverId !== this._hoveredId) {
+        this._hoveredId = nextHoverId;
+        const isSelected = hit && (this.appState.get('selectedIds') || []).includes(hit.id);
+        this.renderer.setOverlay({ hoveredObject: isSelected ? null : hit, eraserMode: false });
+      }
+      return;
+    }
+
+    if (activeTool === TOOLS.ERASER) {
+      const hit = hitTestTopObject(worldPt, this.docStore.getAllObjects(), this.viewport.zoom);
+      const nextHoverId = hit ? hit.id : null;
+      this.canvas.style.cursor = hit ? 'crosshair' : 'default';
+      if (nextHoverId !== this._hoveredId) {
+        this._hoveredId = nextHoverId;
+        this.renderer.setOverlay({ hoveredObject: hit, eraserMode: true });
+      }
+      return;
+    }
+
+    if (this._hoveredId !== null) {
+      this._hoveredId = null;
+      this.renderer.setOverlay({ hoveredObject: null, eraserMode: false });
+    }
+    this.canvas.style.cursor = activeTool === TOOLS.TEXT ? 'text' : 'crosshair';
+  }
+
+  _handlePointerUp(event) {
+    this._activePointers.delete(event.pointerId);
+    try {
+      if (this.canvas.hasPointerCapture(event.pointerId)) {
+        this.canvas.releasePointerCapture(event.pointerId);
+      }
+    } catch {
+      // Ignore synthetic events.
+    }
+
+    if (this._pinchState && this._activePointers.size < 2) {
+      this._pinchState = null;
+      return;
+    }
+
+    if (!this._mode) {
+      return;
+    }
+
+    const mode = this._mode;
+    const gesture = this._gesture;
+    this._mode = null;
+    this._gesture = null;
+
+    if (mode === 'pan') {
+      this.callbacks.onSetPanning(false);
+      this.canvas.style.cursor = this._spacePressed ? 'grab' : '';
+      return;
+    }
+
+    if (mode === 'draw' && gesture) {
+      const draft = gesture.draft;
+      this.renderer.setOverlay({ draftObject: null });
+
+      if (gesture.tool === TOOLS.STICKY) {
+        const fillColor = this.appState.get('fillColor');
+        const sticky =
+          draft ||
+          createBoardObject(OBJECT_TYPES.STICKY, {
+            x: gesture.startWorld.x - 90,
+            y: gesture.startWorld.y - 70,
+            width: 180,
+            height: 140,
+            fillColor: fillColor && fillColor !== 'transparent' ? fillColor : '#fef3c7',
+            strokeColor: this.appState.get('strokeColor'),
+            text: '',
+          });
+        this.docStore.addObject(sticky);
+        this.appState.update({ selectedIds: [sticky.id], activeTool: TOOLS.SELECT });
+        this.callbacks.onBeginTextEdit(sticky.id, true);
+        return;
+      }
+
+      if (draft) {
+        const isLargeEnough =
+          gesture.tool === TOOLS.PEN ||
+          (gesture.tool === TOOLS.RECT || gesture.tool === TOOLS.ELLIPSE
+            ? draft.width >= MIN_DRAW_DISTANCE || draft.height >= MIN_DRAW_DISTANCE
+            : Math.hypot(draft.x2 - draft.x, draft.y2 - draft.y) >= MIN_DRAW_DISTANCE);
+
+        if (isLargeEnough) {
+          this.docStore.addObject(draft);
+        }
+      }
+      return;
+    }
+
+    if ((mode === 'move' || mode === 'resize') && gesture?.previews?.length) {
+      this.docStore.updateObjects(gesture.previews);
+      this.renderer.setOverlay({ previewOverrides: null });
+      this.canvas.style.cursor = '';
+      return;
+    }
+
+    if (mode === 'rotate' && gesture && gesture.preview !== null) {
+      this.docStore.updateObjects([
+        { id: gesture.targetId, patch: { rotation: gesture.preview } },
+      ]);
+      this.renderer.setOverlay({ previewOverrides: null });
+      this.canvas.style.cursor = '';
+      return;
+    }
+
+    if (mode === 'marquee') {
+      this.renderer.setOverlay({ marquee: null });
+      return;
+    }
+
+    this.renderer.setOverlay({ previewOverrides: null, draftObject: null, marquee: null });
+    this.canvas.style.cursor = '';
+  }
+
+  _handleDoubleClick(event) {
+    if (this.appState.get('activeTool') !== TOOLS.SELECT) {
+      return;
+    }
+    const screenPt = this._getScreenPoint(event);
+    const worldPt = this.viewport.screenToWorld(screenPt.x, screenPt.y);
+    const hit = hitTestTopObject(worldPt, this.docStore.getAllObjects(), this.viewport.zoom);
+    if (hit && (hit.type === 'text' || hit.type === 'sticky')) {
+      this.appState.update({ selectedIds: [hit.id] });
+      this.callbacks.onBeginTextEdit(hit.id, false);
+    }
+  }
+
+  _handleWheel(event) {
+    event.preventDefault();
+    const screenPt = this._getScreenPoint(event);
+    if (event.ctrlKey || event.metaKey) {
+      const factor = event.deltaY < 0 ? 1.08 : 1 / 1.08;
+      if (this.viewport.zoomAt(screenPt.x, screenPt.y, this.viewport.zoom * factor)) {
+        this.appState.update({ zoom: this.viewport.zoom });
+        this.renderer.requestRender();
+      }
+    } else {
+      this.viewport.panBy(-event.deltaX, -event.deltaY);
+      this.renderer.requestRender();
+    }
+    this.appState.update({ pointerWorld: this.viewport.screenToWorld(screenPt.x, screenPt.y) });
+    this.callbacks.onViewportChanged();
+  }
+
+  _cancelActiveGesture() {
+    this._mode = null;
+    this._gesture = null;
+    this.renderer.setOverlay({ draftObject: null, previewOverrides: null, marquee: null });
+  }
+
+  destroy() {
+    this.canvas.removeEventListener('pointerdown', this._onPointerDown);
+    this.canvas.removeEventListener('pointermove', this._onPointerMove);
+    this.canvas.removeEventListener('pointerup', this._onPointerUp);
+    this.canvas.removeEventListener('pointercancel', this._onPointerUp);
+    this.canvas.removeEventListener('dblclick', this._onDoubleClick);
+    this.canvas.removeEventListener('wheel', this._onWheel);
+  }
+}

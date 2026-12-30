@@ -1,10 +1,12 @@
+import { renderObject, renderSelectionOverlay } from './object-renderer.js';
+
 const GRID_BASE_STEP = 24;
 const GRID_MAJOR_MULTIPLIER = 5;
 
 /**
  * High-DPI HTML5 Canvas 2D renderer using dirty-flag requestAnimationFrame scheduling.
- * Phase 1 renders the infinite transformed workspace grid and origin guide.
- * Phase 2 will plug document object rendering into renderObjects().
+ * Document geometry is read strictly from DocStore; ephemeral drag/draft previews live
+ * in overlayState so interactions stay smooth without spamming CRDT updates.
  */
 export class CanvasRenderer {
   constructor({ canvas, viewport, docStore }) {
@@ -18,6 +20,15 @@ export class CanvasRenderer {
     this._dirty = true;
     this._rafId = null;
     this._destroyed = false;
+    this._overlay = {
+      draftObject: null,
+      previewOverrides: null,
+      hiddenObjectId: null,
+      selectedIds: [],
+      hoveredObject: null,
+      marquee: null,
+      eraserMode: false,
+    };
 
     this._resizeObserver = new ResizeObserver(() => this.resize());
     this._resizeObserver.observe(this.canvas.parentElement || this.canvas);
@@ -25,6 +36,20 @@ export class CanvasRenderer {
     this.resize();
     this.viewport.reset(this.width, this.height);
     this.requestRender();
+  }
+
+  setOverlay(patch) {
+    this._overlay = { ...this._overlay, ...patch };
+    this.requestRender();
+  }
+
+  getRenderedObjects() {
+    const overrides = this._overlay.previewOverrides;
+    const base = this.docStore.getAllObjects();
+    if (!overrides || overrides.size === 0) {
+      return base;
+    }
+    return base.map((obj) => overrides.get(obj.id) || obj);
   }
 
   resize() {
@@ -76,11 +101,10 @@ export class CanvasRenderer {
     this._renderDotGrid(ctx);
     this._renderOriginCrosshair(ctx);
 
-    // Document rendering hook (populated in Phase 2)
     ctx.save();
     ctx.translate(this.viewport.offsetX, this.viewport.offsetY);
     ctx.scale(this.viewport.zoom, this.viewport.zoom);
-    this._renderObjectsPlaceholder(ctx);
+    this._renderObjectsAndOverlays(ctx);
     ctx.restore();
 
     ctx.restore();
@@ -153,8 +177,35 @@ export class CanvasRenderer {
     ctx.stroke();
   }
 
-  _renderObjectsPlaceholder(_ctx) {
-    // Phase 2 will iterate this.docStore.getAllObjects() and render vector geometry here.
+  _renderObjectsAndOverlays(ctx) {
+    const objects = this.getRenderedObjects();
+    const hiddenId = this._overlay.hiddenObjectId;
+    const selectedSet = new Set(this._overlay.selectedIds || []);
+    const selectedObjects = [];
+
+    for (const obj of objects) {
+      if (obj.id !== hiddenId) {
+        renderObject(ctx, obj);
+      }
+      if (selectedSet.has(obj.id)) {
+        selectedObjects.push(obj);
+      }
+    }
+
+    if (this._overlay.draftObject) {
+      renderObject(ctx, this._overlay.draftObject);
+    }
+
+    renderSelectionOverlay(
+      ctx,
+      {
+        selectedObjects,
+        hoveredObject: this._overlay.hoveredObject,
+        marquee: this._overlay.marquee,
+        eraserMode: this._overlay.eraserMode,
+      },
+      this.viewport.zoom,
+    );
   }
 
   destroy() {

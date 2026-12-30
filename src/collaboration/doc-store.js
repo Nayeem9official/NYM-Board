@@ -116,6 +116,105 @@ export class DocStore {
     return true;
   }
 
+  updateObjects(entries, origin = LOCAL_ORIGIN) {
+    if (!Array.isArray(entries) || entries.length === 0) {
+      return 0;
+    }
+
+    const prepared = [];
+    for (const { id, patch } of entries) {
+      const existing = this.objects.get(id);
+      if (!existing) {
+        continue;
+      }
+      const updated = {
+        ...existing,
+        ...patch,
+        id: existing.id,
+        type: existing.type,
+        updatedAt: Date.now(),
+      };
+      const check = validateBoardObject(updated);
+      if (!check.valid) {
+        throw new Error(`Cannot update object ${id}: ${check.reason}`);
+      }
+      prepared.push([id, structuredClone(updated)]);
+    }
+
+    if (prepared.length === 0) {
+      return 0;
+    }
+
+    if (origin === LOCAL_ORIGIN) {
+      this.undoManager.stopCapturing();
+    }
+
+    this.doc.transact(() => {
+      for (const [id, next] of prepared) {
+        this.objects.set(id, next);
+      }
+    }, origin);
+    return prepared.length;
+  }
+
+  deleteObjects(ids, origin = LOCAL_ORIGIN) {
+    const idSet = new Set(Array.isArray(ids) ? ids.filter((id) => this.objects.has(id)) : []);
+    if (idSet.size === 0) {
+      return 0;
+    }
+
+    if (origin === LOCAL_ORIGIN) {
+      this.undoManager.stopCapturing();
+    }
+
+    this.doc.transact(() => {
+      for (const id of idSet) {
+        this.objects.delete(id);
+      }
+      const currentOrder = this.order.toArray();
+      for (let i = currentOrder.length - 1; i >= 0; i -= 1) {
+        if (idSet.has(currentOrder[i])) {
+          this.order.delete(i, 1);
+        }
+      }
+    }, origin);
+    return idSet.size;
+  }
+
+  replaceAll({ title, objects }, origin = LOCAL_ORIGIN) {
+    const validated = [];
+    for (const obj of objects) {
+      const check = validateBoardObject(obj);
+      if (!check.valid) {
+        throw new Error(`Cannot import invalid object: ${check.reason}`);
+      }
+      validated.push(structuredClone(obj));
+    }
+
+    if (origin === LOCAL_ORIGIN) {
+      this.undoManager.stopCapturing();
+    }
+
+    this.doc.transact(() => {
+      for (const existingId of Array.from(this.objects.keys())) {
+        this.objects.delete(existingId);
+      }
+      if (this.order.length > 0) {
+        this.order.delete(0, this.order.length);
+      }
+      for (const obj of validated) {
+        this.objects.set(obj.id, obj);
+      }
+      if (validated.length > 0) {
+        this.order.push(validated.map((obj) => obj.id));
+      }
+      if (typeof title === 'string' && title.trim()) {
+        this.meta.set('title', title.trim());
+      }
+      this.meta.set('updatedAt', Date.now());
+    }, origin);
+  }
+
   getObject(id) {
     return this.objects.get(id) ?? null;
   }

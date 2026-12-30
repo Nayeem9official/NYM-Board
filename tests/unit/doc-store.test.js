@@ -57,4 +57,31 @@ describe('DocStore (Yjs foundation)', () => {
     peerA.destroy();
     peerB.destroy();
   });
+
+  it('batches multi-object updates and deletes into single undo steps', () => {
+    const store = new DocStore('batch-room');
+    const a = createBoardObject(OBJECT_TYPES.RECT, { id: 'rect_a', x: 0, y: 0, width: 50, height: 50 });
+    const b = createBoardObject(OBJECT_TYPES.RECT, { id: 'rect_b', x: 80, y: 0, width: 50, height: 50 });
+    store.addObject(a);
+    store.addObject(b);
+
+    store.updateObjects([
+      { id: a.id, patch: { x: 20 } },
+      { id: b.id, patch: { x: 100 } },
+    ]);
+    expect(store.getObject(a.id)?.x).toBe(20);
+    expect(store.getObject(b.id)?.x).toBe(100);
+
+    store.undo();
+    expect(store.getObject(a.id)?.x).toBe(0);
+    expect(store.getObject(b.id)?.x).toBe(80);
+
+    store.deleteObjects([a.id, b.id]);
+    expect(store.getObjectCount()).toBe(0);
+
+    store.undo();
+    expect(store.getObjectCount()).toBe(2);
+
+    store.destroy();
+  });
 });

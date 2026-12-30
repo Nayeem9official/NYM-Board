@@ -84,6 +84,84 @@ export class WorkspaceShell {
       [createIcon('sliders')],
     );
 
+    this.exportMenuBtn = el(
+      'button',
+      {
+        className: 'btn btn--secondary',
+        attrs: {
+          type: 'button',
+          title: 'Export or import board',
+          'aria-label': 'Export or import board',
+          'aria-haspopup': 'menu',
+          'aria-expanded': 'false',
+        },
+        events: {
+          click: (event) => {
+            event.stopPropagation();
+            this.callbacks.onToggleExportMenu();
+          },
+        },
+      },
+      [createIcon('download'), el('span', { className: 'export-btn__label', text: 'Export' })],
+    );
+
+    this.exportMenu = el(
+      'div',
+      {
+        className: 'dropdown-menu',
+        attrs: { role: 'menu', hidden: true },
+        events: { click: (event) => event.stopPropagation() },
+      },
+      [
+        el(
+          'button',
+          {
+            className: 'dropdown-item',
+            attrs: { type: 'button', role: 'menuitem' },
+            events: { click: () => this.callbacks.onExportPng() },
+          },
+          [createIcon('image'), el('span', { text: 'Export as PNG' })],
+        ),
+        el(
+          'button',
+          {
+            className: 'dropdown-item',
+            attrs: { type: 'button', role: 'menuitem' },
+            events: { click: () => this.callbacks.onExportJson() },
+          },
+          [createIcon('fileJson'), el('span', { text: 'Export JSON' })],
+        ),
+        el('div', { className: 'dropdown-sep', attrs: { role: 'separator' } }),
+        el(
+          'button',
+          {
+            className: 'dropdown-item',
+            attrs: { type: 'button', role: 'menuitem' },
+            events: { click: () => this.fileImportInput.click() },
+          },
+          [createIcon('upload'), el('span', { text: 'Import JSON…' })],
+        ),
+      ],
+    );
+
+    this.fileImportInput = el('input', {
+      className: 'sr-only',
+      attrs: {
+        type: 'file',
+        accept: '.json,application/json',
+        'aria-label': 'Import board JSON file',
+      },
+      events: {
+        change: () => {
+          const file = this.fileImportInput.files?.[0];
+          this.fileImportInput.value = '';
+          if (file) {
+            this.callbacks.onImportJsonFile(file);
+          }
+        },
+      },
+    });
+
     const shareBtn = el(
       'button',
       {
@@ -115,11 +193,12 @@ export class WorkspaceShell {
       el('div', { className: 'topbar__right' }, [
         this.roomBadge,
         this.inspectorToggleBtn,
+        el('div', { className: 'menu-anchor' }, [this.exportMenuBtn, this.exportMenu, this.fileImportInput]),
         shareBtn,
       ]),
     ]);
 
-    // Canvas Stage
+    // Canvas Stage + Inline Text Editor Overlay
     this.canvas = el('canvas', {
       className: 'canvas-stage__surface',
       attrs: {
@@ -127,7 +206,30 @@ export class WorkspaceShell {
         'aria-label': 'Interactive whiteboard canvas',
       },
     });
-    this.canvasStage = el('main', { className: 'canvas-stage' }, [this.canvas]);
+
+    this.inlineEditor = el('textarea', {
+      className: 'inline-editor',
+      attrs: {
+        hidden: true,
+        'aria-label': 'Edit board text',
+        spellcheck: 'true',
+      },
+      events: {
+        blur: () => this.callbacks.onCommitTextEdit(),
+        keydown: (event) => {
+          if (event.key === 'Escape') {
+            event.preventDefault();
+            this.callbacks.onCancelTextEdit();
+          } else if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
+            event.preventDefault();
+            this.callbacks.onCommitTextEdit();
+          }
+        },
+        pointerdown: (event) => event.stopPropagation(),
+      },
+    });
+
+    this.canvasStage = el('main', { className: 'canvas-stage' }, [this.canvas, this.inlineEditor]);
 
     // Dark Floating Tool Dock
     const dockChildren = [];
@@ -353,14 +455,31 @@ export class WorkspaceShell {
           el('span', { className: 'inspector__label', text: 'Stroke Width' }),
           el('div', { className: 'range-row' }, [this.strokeWidthInput, this.strokeWidthValue]),
         ]),
-        el('div', { className: 'inspector__section' }, [
-          el('p', {
-            className: 'phase-note',
-            text: 'Phase 1 foundation active. Drawing tools, object selection, and exports attach to this inspector in Phase 2.',
-          }),
-        ]),
+        this._buildSelectionSection(),
       ],
     );
+  }
+
+  _buildSelectionSection() {
+    this.selectionCountLabel = el('span', { text: 'No selection' });
+    this.deleteSelectedBtn = el(
+      'button',
+      {
+        className: 'btn btn--danger btn--full',
+        attrs: { type: 'button', disabled: true, 'aria-label': 'Delete selected objects' },
+        events: { click: () => this.callbacks.onDeleteSelected() },
+      },
+      [createIcon('trash'), el('span', { text: 'Delete Selected' })],
+    );
+
+    this.selectionSection = el('div', { className: 'inspector__section' }, [
+      el('div', { className: 'selection-meta' }, [
+        el('span', { className: 'inspector__label', text: 'Selection' }),
+        this.selectionCountLabel,
+      ]),
+      this.deleteSelectedBtn,
+    ]);
+    return this.selectionSection;
   }
 
   _buildRoomModal() {
@@ -431,7 +550,7 @@ export class WorkspaceShell {
             ]),
             el('p', {
               className: 'modal__note',
-              text: 'Multi-device WebRTC DataChannel sync and Cloudflare Worker (Durable Objects) signaling are scheduled for Phase 5. This Phase 1 workspace runs locally with a Yjs document engine ready for synchronization.',
+              text: 'Multi-device WebRTC DataChannel sync and Cloudflare Worker (Durable Objects) signaling are scheduled for Phase 5. IndexedDB persistence is scheduled for Phase 3.',
             }),
           ]),
           el('div', { className: 'modal__footer' }, [
@@ -495,6 +614,18 @@ export class WorkspaceShell {
     this.inspector.hidden = !state.inspectorOpen;
     this.inspectorToggleBtn.setAttribute('aria-pressed', String(state.inspectorOpen));
     this.inspectorToggleBtn.classList.toggle('btn--active', state.inspectorOpen);
+
+    this.exportMenu.hidden = !state.exportMenuOpen;
+    this.exportMenuBtn.setAttribute('aria-expanded', String(state.exportMenuOpen));
+
+    const selectedCount = (state.selectedIds || []).length;
+    this.selectionCountLabel.textContent =
+      selectedCount === 0
+        ? 'No selection'
+        : selectedCount === 1
+          ? '1 object'
+          : `${selectedCount} objects`;
+    this.deleteSelectedBtn.disabled = selectedCount === 0;
 
     this.roomModalBackdrop.hidden = !state.roomModalOpen;
     this.roomIdInput.value = state.roomId;

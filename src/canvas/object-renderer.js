@@ -1,0 +1,374 @@
+import {
+  getObjectLocalBounds,
+  getSelectionBounds,
+  getTransformHandles,
+  canRotateObject,
+  getStickyTextInset,
+} from '../objects/object-geometry.js';
+
+const FONT_STACK = "'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
+const SELECTION_COLOR = '#2563eb';
+const HOVER_COLOR = 'rgba(37, 99, 235, 0.55)';
+const ERASER_HIGHLIGHT_COLOR = '#dc2626';
+
+function wrapTextLines(ctx, text, maxWidth) {
+  const paragraphs = String(text || '').split('\n');
+  const lines = [];
+
+  for (const para of paragraphs) {
+    if (!maxWidth || maxWidth <= 0) {
+      lines.push(para);
+      continue;
+    }
+
+    const words = para.split(' ');
+    let current = '';
+    for (const word of words) {
+      const candidate = current ? `${current} ${word}` : word;
+      if (ctx.measureText(candidate).width <= maxWidth || !current) {
+        current = candidate;
+      } else {
+        lines.push(current);
+        current = word;
+      }
+    }
+    lines.push(current);
+  }
+
+  return lines;
+}
+
+function drawRoundedRectPath(ctx, x, y, width, height, radius) {
+  const r = Math.max(0, Math.min(radius, width / 2, height / 2));
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + width, y, x + width, y + height, r);
+  ctx.arcTo(x + width, y + height, x, y + height, r);
+  ctx.arcTo(x, y + height, x, y, r);
+  ctx.arcTo(x, y, x + width, y, r);
+  ctx.closePath();
+}
+
+function renderPen(ctx, obj) {
+  const pts = obj.points || [];
+  if (pts.length === 0) {
+    return;
+  }
+
+  ctx.strokeStyle = obj.strokeColor || '#111827';
+  ctx.fillStyle = obj.strokeColor || '#111827';
+  ctx.lineWidth = Math.max(1, obj.strokeWidth || 2);
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+
+  if (pts.length === 1) {
+    ctx.beginPath();
+    ctx.arc(obj.x + pts[0].x, obj.y + pts[0].y, ctx.lineWidth / 2, 0, Math.PI * 2);
+    ctx.fill();
+    return;
+  }
+
+  ctx.beginPath();
+  ctx.moveTo(obj.x + pts[0].x, obj.y + pts[0].y);
+  for (let i = 1; i < pts.length - 1; i += 1) {
+    const midX = (pts[i].x + pts[i + 1].x) / 2;
+    const midY = (pts[i].y + pts[i + 1].y) / 2;
+    ctx.quadraticCurveTo(obj.x + pts[i].x, obj.y + pts[i].y, obj.x + midX, obj.y + midY);
+  }
+  const last = pts[pts.length - 1];
+  ctx.lineTo(obj.x + last.x, obj.y + last.y);
+  ctx.stroke();
+}
+
+function renderRect(ctx, obj) {
+  const b = getObjectLocalBounds(obj);
+  drawRoundedRectPath(ctx, b.minX, b.minY, b.width, b.height, 4);
+
+  if (obj.fillColor && obj.fillColor !== 'transparent') {
+    ctx.fillStyle = obj.fillColor;
+    ctx.fill();
+  }
+  if ((obj.strokeWidth ?? 2) > 0 && obj.strokeColor !== 'transparent') {
+    ctx.strokeStyle = obj.strokeColor || '#111827';
+    ctx.lineWidth = obj.strokeWidth ?? 2;
+    ctx.stroke();
+  }
+}
+
+function renderEllipse(ctx, obj) {
+  const b = getObjectLocalBounds(obj);
+  ctx.beginPath();
+  ctx.ellipse(b.cx, b.cy, Math.max(0.5, b.width / 2), Math.max(0.5, b.height / 2), 0, 0, Math.PI * 2);
+
+  if (obj.fillColor && obj.fillColor !== 'transparent') {
+    ctx.fillStyle = obj.fillColor;
+    ctx.fill();
+  }
+  if ((obj.strokeWidth ?? 2) > 0 && obj.strokeColor !== 'transparent') {
+    ctx.strokeStyle = obj.strokeColor || '#111827';
+    ctx.lineWidth = obj.strokeWidth ?? 2;
+    ctx.stroke();
+  }
+}
+
+function renderLine(ctx, obj, withArrowHead = false) {
+  const width = Math.max(1, obj.strokeWidth ?? 2);
+  ctx.strokeStyle = obj.strokeColor || '#111827';
+  ctx.fillStyle = obj.strokeColor || '#111827';
+  ctx.lineWidth = width;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+
+  ctx.beginPath();
+  ctx.moveTo(obj.x, obj.y);
+  ctx.lineTo(obj.x2, obj.y2);
+  ctx.stroke();
+
+  if (withArrowHead) {
+    const angle = Math.atan2(obj.y2 - obj.y, obj.x2 - obj.x);
+    const headLen = Math.max(10, width * 3.8);
+    ctx.beginPath();
+    ctx.moveTo(obj.x2, obj.y2);
+    ctx.lineTo(
+      obj.x2 - headLen * Math.cos(angle - Math.PI / 6),
+      obj.y2 - headLen * Math.sin(angle - Math.PI / 6),
+    );
+    ctx.lineTo(
+      obj.x2 - headLen * Math.cos(angle + Math.PI / 6),
+      obj.y2 - headLen * Math.sin(angle + Math.PI / 6),
+    );
+    ctx.closePath();
+    ctx.fill();
+  }
+}
+
+function renderText(ctx, obj) {
+  const fontSize = obj.fontSize || 18;
+  const lineHeight = fontSize * 1.35;
+  ctx.font = `500 ${fontSize}px ${FONT_STACK}`;
+  ctx.fillStyle = obj.strokeColor || '#111827';
+  ctx.textBaseline = 'top';
+  ctx.textAlign = 'left';
+
+  const lines = String(obj.text || '').split('\n');
+  lines.forEach((line, index) => {
+    ctx.fillText(line, obj.x, obj.y + index * lineHeight);
+  });
+}
+
+function renderSticky(ctx, obj) {
+  const b = getObjectLocalBounds(obj);
+  const pad = getStickyTextInset();
+
+  // Subtle card elevation shadow
+  ctx.save();
+  ctx.shadowColor = 'rgba(17, 24, 39, 0.12)';
+  ctx.shadowBlur = 12;
+  ctx.shadowOffsetX = 0;
+  ctx.shadowOffsetY = 4;
+
+  drawRoundedRectPath(ctx, b.minX, b.minY, b.width, b.height, 6);
+  ctx.fillStyle = obj.fillColor && obj.fillColor !== 'transparent' ? obj.fillColor : '#fef3c7';
+  ctx.fill();
+  ctx.restore();
+
+  // Subtle hairline border
+  drawRoundedRectPath(ctx, b.minX, b.minY, b.width, b.height, 6);
+  ctx.strokeStyle = 'rgba(17, 24, 39, 0.12)';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+
+  // Subtle corner fold accent
+  const fold = Math.min(14, b.width * 0.12, b.height * 0.12);
+  ctx.beginPath();
+  ctx.moveTo(b.maxX - fold, b.maxY);
+  ctx.lineTo(b.maxX, b.maxY - fold);
+  ctx.lineTo(b.maxX - fold, b.maxY - fold);
+  ctx.closePath();
+  ctx.fillStyle = 'rgba(17, 24, 39, 0.08)';
+  ctx.fill();
+
+  // Wrapped text
+  const fontSize = obj.fontSize || 15;
+  const lineHeight = fontSize * 1.38;
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(b.minX + pad, b.minY + pad, Math.max(0, b.width - pad * 2), Math.max(0, b.height - pad * 2));
+  ctx.clip();
+
+  ctx.font = `500 ${fontSize}px ${FONT_STACK}`;
+  ctx.fillStyle = '#1f2937';
+  ctx.textBaseline = 'top';
+  ctx.textAlign = 'left';
+
+  const lines = wrapTextLines(ctx, obj.text || '', Math.max(10, b.width - pad * 2));
+  lines.forEach((line, index) => {
+    ctx.fillText(line, b.minX + pad, b.minY + pad + index * lineHeight);
+  });
+  ctx.restore();
+}
+
+export function renderObject(ctx, obj, options = {}) {
+  if (!obj) {
+    return;
+  }
+
+  ctx.save();
+  ctx.globalAlpha = options.opacity ?? obj.opacity ?? 1;
+
+  const rotation = obj.rotation || 0;
+  if (rotation) {
+    const b = getObjectLocalBounds(obj);
+    ctx.translate(b.cx, b.cy);
+    ctx.rotate(rotation);
+    ctx.translate(-b.cx, -b.cy);
+  }
+
+  switch (obj.type) {
+    case 'pen':
+      renderPen(ctx, obj);
+      break;
+    case 'rect':
+      renderRect(ctx, obj);
+      break;
+    case 'ellipse':
+      renderEllipse(ctx, obj);
+      break;
+    case 'line':
+      renderLine(ctx, obj, false);
+      break;
+    case 'arrow':
+      renderLine(ctx, obj, true);
+      break;
+    case 'text':
+      renderText(ctx, obj);
+      break;
+    case 'sticky':
+      renderSticky(ctx, obj);
+      break;
+    default:
+      break;
+  }
+
+  ctx.restore();
+}
+
+function drawBoundingOutline(ctx, bounds, zoom, color, lineDash = []) {
+  ctx.save();
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 1.5 / zoom;
+  ctx.setLineDash(lineDash);
+  ctx.strokeRect(bounds.minX, bounds.minY, bounds.width, bounds.height);
+  ctx.restore();
+}
+
+function drawHandleBox(ctx, x, y, zoom, circular = false) {
+  const half = 4.2 / zoom;
+  ctx.save();
+  ctx.fillStyle = '#ffffff';
+  ctx.strokeStyle = SELECTION_COLOR;
+  ctx.lineWidth = 1.5 / zoom;
+  if (circular) {
+    ctx.beginPath();
+    ctx.arc(x, y, half * 1.15, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+  } else {
+    ctx.fillRect(x - half, y - half, half * 2, half * 2);
+    ctx.strokeRect(x - half, y - half, half * 2, half * 2);
+  }
+  ctx.restore();
+}
+
+export function renderSelectionOverlay(ctx, overlay, zoom = 1) {
+  const safeZoom = Math.max(0.1, zoom);
+
+  // Hovered outline (subtle cue for select or red cue for eraser)
+  if (overlay.hoveredObject) {
+    const obj = overlay.hoveredObject;
+    const isEraser = Boolean(overlay.eraserMode);
+    ctx.save();
+    if (obj.rotation) {
+      const b = getObjectLocalBounds(obj);
+      ctx.translate(b.cx, b.cy);
+      ctx.rotate(obj.rotation);
+      ctx.translate(-b.cx, -b.cy);
+    }
+    const b = getObjectLocalBounds(obj);
+    drawBoundingOutline(
+      ctx,
+      b,
+      safeZoom,
+      isEraser ? ERASER_HIGHLIGHT_COLOR : HOVER_COLOR,
+      isEraser ? [4 / safeZoom, 3 / safeZoom] : [],
+    );
+    ctx.restore();
+  }
+
+  // Selected objects outline + transform handles
+  const selected = overlay.selectedObjects || [];
+  if (selected.length === 1) {
+    const obj = selected[0];
+    const b = getObjectLocalBounds(obj);
+    const includeRotate = canRotateObject(obj);
+    const handles = getTransformHandles(b, safeZoom, includeRotate);
+
+    ctx.save();
+    if (obj.rotation) {
+      ctx.translate(b.cx, b.cy);
+      ctx.rotate(obj.rotation);
+      ctx.translate(-b.cx, -b.cy);
+    }
+
+    drawBoundingOutline(ctx, b, safeZoom, SELECTION_COLOR);
+
+    if (includeRotate && handles.rotate) {
+      ctx.strokeStyle = SELECTION_COLOR;
+      ctx.lineWidth = 1.25 / safeZoom;
+      ctx.beginPath();
+      ctx.moveTo(b.cx, b.minY);
+      ctx.lineTo(handles.rotate.x, handles.rotate.y);
+      ctx.stroke();
+      drawHandleBox(ctx, handles.rotate.x, handles.rotate.y, safeZoom, true);
+    }
+
+    for (const [name, pt] of Object.entries(handles)) {
+      if (name === 'rotate') continue;
+      drawHandleBox(ctx, pt.x, pt.y, safeZoom, false);
+    }
+    ctx.restore();
+  } else if (selected.length > 1) {
+    for (const obj of selected) {
+      const b = getObjectLocalBounds(obj);
+      ctx.save();
+      if (obj.rotation) {
+        ctx.translate(b.cx, b.cy);
+        ctx.rotate(obj.rotation);
+        ctx.translate(-b.cx, -b.cy);
+      }
+      drawBoundingOutline(ctx, b, safeZoom, 'rgba(37, 99, 235, 0.4)');
+      ctx.restore();
+    }
+
+    const groupBounds = getSelectionBounds(selected);
+    if (groupBounds) {
+      drawBoundingOutline(ctx, groupBounds, safeZoom, SELECTION_COLOR);
+      const handles = getTransformHandles(groupBounds, safeZoom, false);
+      for (const pt of Object.values(handles)) {
+        drawHandleBox(ctx, pt.x, pt.y, safeZoom, false);
+      }
+    }
+  }
+
+  // Marquee selection box
+  if (overlay.marquee) {
+    const m = overlay.marquee;
+    ctx.save();
+    ctx.fillStyle = 'rgba(37, 99, 235, 0.08)';
+    ctx.strokeStyle = SELECTION_COLOR;
+    ctx.lineWidth = 1.25 / safeZoom;
+    ctx.fillRect(m.minX, m.minY, m.width, m.height);
+    ctx.strokeRect(m.minX, m.minY, m.width, m.height);
+    ctx.restore();
+  }
+}

@@ -17,7 +17,10 @@ export class AppState extends EventTarget {
       strokeWidth: DEFAULT_STYLE.strokeWidth,
       zoom: 1,
       pointerWorld: { x: 0, y: 0 },
+      selectedIds: [],
+      editingObjectId: null,
       inspectorOpen: false,
+      exportMenuOpen: false,
       roomModalOpen: false,
       connectionMode: signalingConfigured ? 'signaling-configured' : 'local-only',
     };

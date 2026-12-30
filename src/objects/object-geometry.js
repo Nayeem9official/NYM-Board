@@ -1,0 +1,485 @@
+import { isFiniteNumber } from '../utils/validation.js';
+
+export const HANDLE_NAMES = Object.freeze([
+  'nw',
+  'n',
+  'ne',
+  'e',
+  'se',
+  's',
+  'sw',
+  'w',
+  'rotate',
+]);
+
+const DEFAULT_TEXT_CHAR_WIDTH_RATIO = 0.58;
+const DEFAULT_TEXT_LINE_HEIGHT = 1.35;
+const STICKY_PADDING = 14;
+const MIN_OBJECT_SIZE = 8;
+const ROTATE_HANDLE_OFFSET_PX = 28;
+const HANDLE_HIT_RADIUS_PX = 10;
+const LINE_HIT_TOLERANCE_PX = 8;
+
+export function estimateTextSize(text = '', fontSize = 18) {
+  const lines = String(text || ' ').split('\n');
+  const maxChars = lines.reduce((max, line) => Math.max(max, line.length), 1);
+  const width = Math.max(fontSize * 1.4, maxChars * fontSize * DEFAULT_TEXT_CHAR_WIDTH_RATIO);
+  const height = Math.max(fontSize * DEFAULT_TEXT_LINE_HEIGHT, lines.length * fontSize * DEFAULT_TEXT_LINE_HEIGHT);
+  return { width, height };
+}
+
+export function getRawLocalBounds(obj) {
+  switch (obj.type) {
+    case 'pen': {
+      const pts = obj.points || [];
+      if (pts.length === 0) {
+        return { minX: obj.x, minY: obj.y, maxX: obj.x, maxY: obj.y };
+      }
+      let minX = Infinity;
+      let minY = Infinity;
+      let maxX = -Infinity;
+      let maxY = -Infinity;
+      for (const pt of pts) {
+        const px = obj.x + pt.x;
+        const py = obj.y + pt.y;
+        if (px < minX) minX = px;
+        if (py < minY) minY = py;
+        if (px > maxX) maxX = px;
+        if (py > maxY) maxY = py;
+      }
+      const pad = Math.max(2, (obj.strokeWidth || 2) / 2);
+      return { minX: minX - pad, minY: minY - pad, maxX: maxX + pad, maxY: maxY + pad };
+    }
+    case 'line':
+    case 'arrow': {
+      const minX = Math.min(obj.x, obj.x2);
+      const maxX = Math.max(obj.x, obj.x2);
+      const minY = Math.min(obj.y, obj.y2);
+      const maxY = Math.max(obj.y, obj.y2);
+      return { minX, minY, maxX, maxY };
+    }
+    case 'rect':
+    case 'ellipse':
+    case 'sticky': {
+      const x1 = obj.x;
+      const x2 = obj.x + obj.width;
+      const y1 = obj.y;
+      const y2 = obj.y + obj.height;
+      return {
+        minX: Math.min(x1, x2),
+        minY: Math.min(y1, y2),
+        maxX: Math.max(x1, x2),
+        maxY: Math.max(y1, y2),
+      };
+    }
+    case 'text': {
+      const size = estimateTextSize(obj.text, obj.fontSize || 18);
+      return {
+        minX: obj.x,
+        minY: obj.y,
+        maxX: obj.x + size.width,
+        maxY: obj.y + size.height,
+      };
+    }
+    default:
+      return { minX: obj.x, minY: obj.y, maxX: obj.x, maxY: obj.y };
+  }
+}
+
+export function normalizeBounds(raw) {
+  const width = Math.max(0, raw.maxX - raw.minX);
+  const height = Math.max(0, raw.maxY - raw.minY);
+  return {
+    minX: raw.minX,
+    minY: raw.minY,
+    maxX: raw.maxX,
+    maxY: raw.maxY,
+    width,
+    height,
+    cx: raw.minX + width / 2,
+    cy: raw.minY + height / 2,
+  };
+}
+
+export function getObjectLocalBounds(obj) {
+  return normalizeBounds(getRawLocalBounds(obj));
+}
+
+export function toLocalPoint(worldPt, obj) {
+  const rotation = obj.rotation || 0;
+  if (!rotation) {
+    return { x: worldPt.x, y: worldPt.y };
+  }
+  const bounds = getObjectLocalBounds(obj);
+  const dx = worldPt.x - bounds.cx;
+  const dy = worldPt.y - bounds.cy;
+  const cos = Math.cos(-rotation);
+  const sin = Math.sin(-rotation);
+  return {
+    x: bounds.cx + dx * cos - dy * sin,
+    y: bounds.cy + dx * sin + dy * cos,
+  };
+}
+
+export function toWorldPoint(localPt, obj) {
+  const rotation = obj.rotation || 0;
+  if (!rotation) {
+    return { x: localPt.x, y: localPt.y };
+  }
+  const bounds = getObjectLocalBounds(obj);
+  const dx = localPt.x - bounds.cx;
+  const dy = localPt.y - bounds.cy;
+  const cos = Math.cos(rotation);
+  const sin = Math.sin(rotation);
+  return {
+    x: bounds.cx + dx * cos - dy * sin,
+    y: bounds.cy + dx * sin + dy * cos,
+  };
+}
+
+/**
+ * Axis-aligned bounding box in world space (accounts for rotation).
+ */
+export function getObjectBounds(obj) {
+  const local = getObjectLocalBounds(obj);
+  const rotation = obj.rotation || 0;
+  if (!rotation) {
+    return local;
+  }
+
+  const corners = [
+    toWorldPoint({ x: local.minX, y: local.minY }, obj),
+    toWorldPoint({ x: local.maxX, y: local.minY }, obj),
+    toWorldPoint({ x: local.maxX, y: local.maxY }, obj),
+    toWorldPoint({ x: local.minX, y: local.maxY }, obj),
+  ];
+
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const pt of corners) {
+    if (pt.x < minX) minX = pt.x;
+    if (pt.y < minY) minY = pt.y;
+    if (pt.x > maxX) maxX = pt.x;
+    if (pt.y > maxY) maxY = pt.y;
+  }
+  return normalizeBounds({ minX, minY, maxX, maxY });
+}
+
+export function getSelectionBounds(objects) {
+  if (!objects || objects.length === 0) {
+    return null;
+  }
+  if (objects.length === 1) {
+    return getObjectBounds(objects[0]);
+  }
+
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const obj of objects) {
+    const b = getObjectBounds(obj);
+    if (b.minX < minX) minX = b.minX;
+    if (b.minY < minY) minY = b.minY;
+    if (b.maxX > maxX) maxX = b.maxX;
+    if (b.maxY > maxY) maxY = b.maxY;
+  }
+  return normalizeBounds({ minX, minY, maxX, maxY });
+}
+
+export function getTransformHandles(bounds, zoom = 1, includeRotate = false) {
+  const safeZoom = Math.max(0.1, zoom);
+  const handles = {
+    nw: { x: bounds.minX, y: bounds.minY },
+    n: { x: bounds.cx, y: bounds.minY },
+    ne: { x: bounds.maxX, y: bounds.minY },
+    e: { x: bounds.maxX, y: bounds.cy },
+    se: { x: bounds.maxX, y: bounds.maxY },
+    s: { x: bounds.cx, y: bounds.maxY },
+    sw: { x: bounds.minX, y: bounds.maxY },
+    w: { x: bounds.minX, y: bounds.cy },
+  };
+  if (includeRotate) {
+    handles.rotate = {
+      x: bounds.cx,
+      y: bounds.minY - ROTATE_HANDLE_OFFSET_PX / safeZoom,
+    };
+  }
+  return handles;
+}
+
+export function canRotateObject(obj) {
+  return obj && (obj.type === 'rect' || obj.type === 'ellipse' || obj.type === 'sticky' || obj.type === 'text');
+}
+
+export function hitTestHandle(worldPt, selectedObjects, zoom = 1) {
+  if (!selectedObjects || selectedObjects.length === 0) {
+    return null;
+  }
+
+  const hitRadius = HANDLE_HIT_RADIUS_PX / Math.max(0.1, zoom);
+  const isSingle = selectedObjects.length === 1;
+
+  if (isSingle) {
+    const obj = selectedObjects[0];
+    const localPt = toLocalPoint(worldPt, obj);
+    const localBounds = getObjectLocalBounds(obj);
+    const includeRotate = canRotateObject(obj);
+    const handles = getTransformHandles(localBounds, zoom, includeRotate);
+
+    for (const [name, handlePt] of Object.entries(handles)) {
+      if (Math.hypot(localPt.x - handlePt.x, localPt.y - handlePt.y) <= hitRadius) {
+        return name;
+      }
+    }
+    return null;
+  }
+
+  const bounds = getSelectionBounds(selectedObjects);
+  if (!bounds) {
+    return null;
+  }
+  const handles = getTransformHandles(bounds, zoom, false);
+  for (const [name, handlePt] of Object.entries(handles)) {
+    if (Math.hypot(worldPt.x - handlePt.x, worldPt.y - handlePt.y) <= hitRadius) {
+      return name;
+    }
+  }
+  return null;
+}
+
+export function distanceToSegment(px, py, x1, y1, x2, y2) {
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  const lengthSq = dx * dx + dy * dy;
+  if (lengthSq === 0) {
+    return Math.hypot(px - x1, py - y1);
+  }
+  const t = Math.max(0, Math.min(1, ((px - x1) * dx + (py - y1) * dy) / lengthSq));
+  return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
+}
+
+export function hitTestObject(worldPt, obj, zoom = 1) {
+  const safeZoom = Math.max(0.1, zoom);
+  const tol = LINE_HIT_TOLERANCE_PX / safeZoom;
+  const pt = toLocalPoint(worldPt, obj);
+
+  switch (obj.type) {
+    case 'pen': {
+      const pts = obj.points || [];
+      if (pts.length === 0) return false;
+      const threshold = tol + (obj.strokeWidth || 2) / 2;
+      if (pts.length === 1) {
+        return Math.hypot(pt.x - (obj.x + pts[0].x), pt.y - (obj.y + pts[0].y)) <= threshold;
+      }
+      for (let i = 0; i < pts.length - 1; i += 1) {
+        const d = distanceToSegment(
+          pt.x,
+          pt.y,
+          obj.x + pts[i].x,
+          obj.y + pts[i].y,
+          obj.x + pts[i + 1].x,
+          obj.y + pts[i + 1].y,
+        );
+        if (d <= threshold) {
+          return true;
+        }
+      }
+      return false;
+    }
+    case 'line':
+    case 'arrow': {
+      const threshold = tol + (obj.strokeWidth || 2) / 2;
+      return distanceToSegment(pt.x, pt.y, obj.x, obj.y, obj.x2, obj.y2) <= threshold;
+    }
+    case 'rect': {
+      const b = getObjectLocalBounds(obj);
+      const isFilled = obj.fillColor && obj.fillColor !== 'transparent';
+      if (isFilled) {
+        return pt.x >= b.minX - tol / 2 && pt.x <= b.maxX + tol / 2 && pt.y >= b.minY - tol / 2 && pt.y <= b.maxY + tol / 2;
+      }
+      const inOuter = pt.x >= b.minX - tol && pt.x <= b.maxX + tol && pt.y >= b.minY - tol && pt.y <= b.maxY + tol;
+      const inInner = pt.x > b.minX + tol && pt.x < b.maxX - tol && pt.y > b.minY + tol && pt.y < b.maxY - tol;
+      return inOuter && !inInner;
+    }
+    case 'sticky': {
+      const b = getObjectLocalBounds(obj);
+      return pt.x >= b.minX && pt.x <= b.maxX && pt.y >= b.minY && pt.y <= b.maxY;
+    }
+    case 'ellipse': {
+      const b = getObjectLocalBounds(obj);
+      const rx = b.width / 2;
+      const ry = b.height / 2;
+      if (rx < 0.001 || ry < 0.001) {
+        return false;
+      }
+      const dx = pt.x - b.cx;
+      const dy = pt.y - b.cy;
+      const isFilled = obj.fillColor && obj.fillColor !== 'transparent';
+      if (isFilled) {
+        const erx = rx + tol / 2;
+        const ery = ry + tol / 2;
+        return (dx * dx) / (erx * erx) + (dy * dy) / (ery * ery) <= 1;
+      }
+      const outer = (dx * dx) / ((rx + tol) * (rx + tol)) + (dy * dy) / ((ry + tol) * (ry + tol));
+      const innerRx = Math.max(0.1, rx - tol);
+      const innerRy = Math.max(0.1, ry - tol);
+      const inner = (dx * dx) / (innerRx * innerRx) + (dy * dy) / (innerRy * innerRy);
+      return outer <= 1 && (rx <= tol || ry <= tol || inner >= 1);
+    }
+    case 'text': {
+      const b = getObjectLocalBounds(obj);
+      const pad = 4 / safeZoom;
+      return pt.x >= b.minX - pad && pt.x <= b.maxX + pad && pt.y >= b.minY - pad && pt.y <= b.maxY + pad;
+    }
+    default:
+      return false;
+  }
+}
+
+export function hitTestTopObject(worldPt, objects, zoom = 1) {
+  for (let i = objects.length - 1; i >= 0; i -= 1) {
+    if (hitTestObject(worldPt, objects[i], zoom)) {
+      return objects[i];
+    }
+  }
+  return null;
+}
+
+export function boundsIntersect(a, b) {
+  return !(a.maxX < b.minX || a.minX > b.maxX || a.maxY < b.minY || a.minY > b.maxY);
+}
+
+export function doesObjectIntersectMarquee(obj, marquee) {
+  const b = getObjectBounds(obj);
+  return boundsIntersect(b, marquee);
+}
+
+export function translateObjectPatch(obj, dx, dy) {
+  if (!isFiniteNumber(dx) || !isFiniteNumber(dy)) {
+    return null;
+  }
+  const patch = {
+    x: obj.x + dx,
+    y: obj.y + dy,
+  };
+  if (obj.type === 'line' || obj.type === 'arrow') {
+    patch.x2 = obj.x2 + dx;
+    patch.y2 = obj.y2 + dy;
+  }
+  return patch;
+}
+
+export function computeResizedBounds(startBounds, handle, dx, dy, preserveAspect = false) {
+  let { minX, minY, maxX, maxY } = startBounds;
+
+  if (handle.includes('w')) minX += dx;
+  if (handle.includes('e')) maxX += dx;
+  if (handle.includes('n')) minY += dy;
+  if (handle.includes('s')) maxY += dy;
+
+  if (maxX - minX < MIN_OBJECT_SIZE) {
+    if (handle.includes('w')) minX = maxX - MIN_OBJECT_SIZE;
+    else maxX = minX + MIN_OBJECT_SIZE;
+  }
+
+  if (maxY - minY < MIN_OBJECT_SIZE) {
+    if (handle.includes('n')) minY = maxY - MIN_OBJECT_SIZE;
+    else maxY = minY + MIN_OBJECT_SIZE;
+  }
+
+  if (preserveAspect && startBounds.width > 0 && startBounds.height > 0) {
+    const ratio = startBounds.width / startBounds.height;
+    const width = maxX - minX;
+    const height = maxY - minY;
+    if (width / height > ratio) {
+      const targetHeight = width / ratio;
+      if (handle.includes('n')) minY = maxY - targetHeight;
+      else maxY = minY + targetHeight;
+    } else {
+      const targetWidth = height * ratio;
+      if (handle.includes('w')) minX = maxX - targetWidth;
+      else maxX = minX + targetWidth;
+    }
+  }
+
+  return normalizeBounds({ minX, minY, maxX, maxY });
+}
+
+export function resizeObjectPatch(obj, startBounds, nextBounds) {
+  const sx = startBounds.width > 0.001 ? nextBounds.width / startBounds.width : 1;
+  const sy = startBounds.height > 0.001 ? nextBounds.height / startBounds.height : 1;
+
+  switch (obj.type) {
+    case 'rect':
+    case 'ellipse':
+    case 'sticky': {
+      const relX = (obj.x - startBounds.minX) * sx;
+      const relY = (obj.y - startBounds.minY) * sy;
+      return {
+        x: nextBounds.minX + relX,
+        y: nextBounds.minY + relY,
+        width: Math.max(MIN_OBJECT_SIZE, Math.abs(obj.width) * sx),
+        height: Math.max(MIN_OBJECT_SIZE, Math.abs(obj.height) * sy),
+      };
+    }
+    case 'line':
+    case 'arrow': {
+      return {
+        x: nextBounds.minX + (obj.x - startBounds.minX) * sx,
+        y: nextBounds.minY + (obj.y - startBounds.minY) * sy,
+        x2: nextBounds.minX + (obj.x2 - startBounds.minX) * sx,
+        y2: nextBounds.minY + (obj.y2 - startBounds.minY) * sy,
+      };
+    }
+    case 'pen': {
+      const points = (obj.points || []).map((pt) => ({
+        x: pt.x * sx,
+        y: pt.y * sy,
+      }));
+      return {
+        x: nextBounds.minX + (obj.x - startBounds.minX) * sx,
+        y: nextBounds.minY + (obj.y - startBounds.minY) * sy,
+        points,
+      };
+    }
+    case 'text': {
+      const scale = Math.max(0.4, (sx + sy) / 2);
+      const nextFontSize = Math.min(96, Math.max(10, Math.round((obj.fontSize || 18) * scale)));
+      return {
+        x: nextBounds.minX + (obj.x - startBounds.minX) * sx,
+        y: nextBounds.minY + (obj.y - startBounds.minY) * sy,
+        fontSize: nextFontSize,
+      };
+    }
+    default:
+      return null;
+  }
+}
+
+export function getStickyTextInset() {
+  return STICKY_PADDING;
+}
+
+export function getCursorForHandle(handle) {
+  switch (handle) {
+    case 'nw':
+    case 'se':
+      return 'nwse-resize';
+    case 'ne':
+    case 'sw':
+      return 'nesw-resize';
+    case 'n':
+    case 's':
+      return 'ns-resize';
+    case 'e':
+    case 'w':
+      return 'ew-resize';
+    case 'rotate':
+      return 'grab';
+    default:
+      return null;
+  }
+}

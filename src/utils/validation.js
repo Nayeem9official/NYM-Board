@@ -81,6 +81,10 @@ export function validateBoardObject(candidate) {
     return { valid: false, reason: 'strokeWidth must be between 0 and 64.' };
   }
 
+  if (candidate.rotation !== undefined && !isFiniteNumber(candidate.rotation)) {
+    return { valid: false, reason: 'rotation must be a finite number.' };
+  }
+
   if (candidate.type === 'pen') {
     if (!Array.isArray(candidate.points) || candidate.points.length === 0) {
       return { valid: false, reason: 'Pen stroke requires at least one point.' };
@@ -91,6 +95,13 @@ export function validateBoardObject(candidate) {
     if (invalidPoint) {
       return { valid: false, reason: 'Pen stroke points must contain finite x and y values.' };
     }
+  }
+
+  if (
+    (candidate.type === 'line' || candidate.type === 'arrow') &&
+    (!isFiniteNumber(candidate.x2) || !isFiniteNumber(candidate.y2))
+  ) {
+    return { valid: false, reason: 'Line and arrow objects require finite x2 and y2 values.' };
   }
 
   if (

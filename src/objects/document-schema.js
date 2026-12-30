@@ -24,6 +24,7 @@ export function createBoardObject(type, props = {}) {
     fillColor: props.fillColor ?? DEFAULT_STYLE.fillColor,
     strokeWidth: clamp(Number(props.strokeWidth ?? DEFAULT_STYLE.strokeWidth), 0, 64),
     opacity: clamp(Number(props.opacity ?? 1), 0.1, 1),
+    rotation: Number.isFinite(Number(props.rotation)) ? Number(props.rotation) : 0,
     createdAt: Number(props.createdAt ?? now),
     updatedAt: Number(props.updatedAt ?? now),
   };
