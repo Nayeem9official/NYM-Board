@@ -1,0 +1,68 @@
+name: Deploy NYM Board to GitHub Pages
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Verify & Build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # Repository lockfile is bun.lock; keep CI installs deterministic.
+      # If switching to package-lock.json later, replace with actions/setup-node + npm ci.
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Run JavaScript syntax lint
+        run: bun run lint
+
+      - name: Run unit and integration tests
+        run: bun run test
+
+      - name: Build production bundle
+        env:
+          # Public non-secret variable configured in GitHub Repo Settings -> Variables.
+          # Leave unset to build in BroadcastChannel (cross-tab only) default mode.
+          VITE_SIGNALING_URL: ${{ vars.VITE_SIGNALING_URL }}
+          VITE_STUN_URLS: ${{ vars.VITE_STUN_URLS }}
+        run: bun run build
+
+      - name: Verify built dist assets
+        run: |
+          test -f dist/index.html
+          ls dist/assets/nym-board-mark-*.svg > /dev/null
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist
+
+  deploy:
+    name: Deploy to GitHub Pages
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy artifact to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

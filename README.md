@@ -22,6 +22,10 @@ npm run test:e2e # Playwright E2E suite against built dist/ under /nym-board/
 - [Collaboration & Sync Protocol](./docs/collaboration.md)
 - [Security Review & Limitations](./docs/security.md)
 - [Deployment Guide (GitHub Pages, Cloudflare Workers, STUN/TURN)](./docs/deployment.md)
+- [TURN Credential Implementation Plan](./docs/turn-credential-plan.md)
+- [Production Deployment Checklist](./docs/production-deployment-checklist.md)
+- [Cross-Device Real-Time Test Plan](./docs/cross-device-test-plan.md)
+- [Final Verification Report](./docs/final-verification-report.md)
 - [Troubleshooting Guide](./docs/troubleshooting.md)
 - [Release Notes & Verification Matrix (v1.0.0)](./docs/release-notes.md)
 

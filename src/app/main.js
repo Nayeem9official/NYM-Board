@@ -14,6 +14,7 @@ import { DocStore } from '../collaboration/doc-store.js';
 import { CollabSession } from '../collaboration/collab-session.js';
 import {
   getSignalingConfig,
+  getSignalingUrlUpdateMessage,
   saveRuntimeSignalingUrl,
 } from '../networking/signaling-config.js';
 import { PersistenceAdapter } from '../storage/persistence-adapter.js';
@@ -574,9 +575,7 @@ function bootstrap() {
         }
         const nextConfig = getSignalingConfig({ signalingUrl: result.url });
         collab?.updateSignalingConfig(nextConfig);
-        shell.showToast(
-          result.url ? 'Signaling URL updated' : 'Cleared signaling URL — cross-tab mode active',
-        );
+        shell.showToast(getSignalingUrlUpdateMessage(result.url, nextConfig));
         return null;
       },
       onCommitTextEdit() {

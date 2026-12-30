@@ -127,12 +127,23 @@ export function buildSignalingWebSocketUrl(baseUrl, roomId, peerId) {
   return `${normalizedBase}${sep}room=${encodeURIComponent(roomId)}&peerId=${encodeURIComponent(peerId)}`;
 }
 
+export function getSignalingUrlUpdateMessage(runtimeUrl, nextConfig) {
+  if (runtimeUrl) {
+    return 'Signaling URL updated';
+  }
+  if (nextConfig?.envSignalingUrl) {
+    return 'Custom signaling URL cleared — using default signaling server';
+  }
+  return 'Cleared signaling URL — cross-tab mode active';
+}
+
 /**
  * Reads runtime signaling & ICE configuration from Vite public env vars and
  * optional user-supplied runtime signaling URL (localStorage).
  */
 export function getSignalingConfig(overrides = {}) {
-  const env = typeof import.meta !== 'undefined' && import.meta.env ? import.meta.env : {};
+  const env =
+    overrides.env ?? (typeof import.meta !== 'undefined' && import.meta.env ? import.meta.env : {});
   const envUrl = typeof env.VITE_SIGNALING_URL === 'string' ? env.VITE_SIGNALING_URL.trim() : '';
   const runtimeUrl =
     overrides.signalingUrl !== undefined ? overrides.signalingUrl : getRuntimeSignalingUrl();

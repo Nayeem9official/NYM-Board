@@ -11,7 +11,21 @@ bindings = [
 tag = "v1"
 new_sqlite_classes = ["SignalingRoom"]
 
-# Optional: restrict WebSocket upgrades to trusted origins (comma-separated).
-# Example:
-# [vars]
-# ALLOWED_ORIGINS = "https://your-org.github.io,http://localhost:3000"
+# REQUIRED BEFORE PRODUCTION DEPLOY:
+# Replace the placeholder below with your exact HTTPS frontend origin(s),
+# comma-separated, with NO trailing slash and NO repository subpath.
+# Example: ALLOWED_ORIGINS = "https://your-username.github.io"
+[vars]
+ALLOWED_ORIGINS = "https://REPLACE_WITH_GITHUB_PAGES_ORIGIN"
+
+# Local development environment (run with: npx wrangler dev --env dev)
+[env.dev]
+name = "nym-board-signaling-dev"
+
+[env.dev.durable_objects]
+bindings = [
+  { name = "SIGNALING_ROOM", class_name = "SignalingRoom" }
+]
+
+[env.dev.vars]
+ALLOWED_ORIGINS = "http://localhost:3000"

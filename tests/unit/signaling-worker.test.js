@@ -54,6 +54,9 @@ describe('worker/signaling', () => {
     expect(isOriginAllowed('https://example.com', '')).toBe(true);
     expect(isOriginAllowed('https://app.example', 'https://app.example,http://localhost:3000')).toBe(true);
     expect(isOriginAllowed('https://evil.example', 'https://app.example')).toBe(false);
+    expect(isOriginAllowed('', 'https://app.example')).toBe(false);
+    expect(isOriginAllowed('https://app.example/', 'https://app.example')).toBe(false);
+    expect(isOriginAllowed('https://app.example/nym-board', 'https://app.example')).toBe(false);
   });
 
   it('validates client signaling message schemas and enforces 64 KB limit', () => {
@@ -119,7 +122,7 @@ describe('worker/signaling', () => {
     expect(wsA.sent[2]).toMatchObject({ type: 'peer-left', peerId: 'peer_beta2' });
   });
 
-  it('serves /health and rejects unauthorized or malformed /ws requests', async () => {
+  it('serves /health and rejects unauthorized, malformed, or non-WebSocket /ws requests', async () => {
     const health = await worker.fetch(new Request('https://signal.example/health'), {});
     expect(health.status).toBe(200);
     expect(await health.json()).toEqual({ ok: true, service: 'nym-board-signaling' });
@@ -132,10 +135,32 @@ describe('worker/signaling', () => {
     );
     expect(forbidden.status).toBe(403);
 
+    const missingOrigin = await worker.fetch(
+      new Request('https://signal.example/ws?room=room-1234&peerId=peer_a111', {
+        headers: { Upgrade: 'websocket' },
+      }),
+      { ALLOWED_ORIGINS: 'https://trusted.example' },
+    );
+    expect(missingOrigin.status).toBe(403);
+
     const badRoom = await worker.fetch(
       new Request('https://signal.example/ws?room=bad&peerId=peer_a111'),
       {},
     );
     expect(badRoom.status).toBe(400);
+
+    const nonWs = await worker.fetch(
+      new Request('https://signal.example/ws?room=room-1234&peerId=peer_a111', {
+        headers: { Origin: 'https://trusted.example' },
+      }),
+      {
+        ALLOWED_ORIGINS: 'https://trusted.example',
+        SIGNALING_ROOM: {
+          idFromName: () => 'id',
+          get: () => new SignalingRoom({}, {}),
+        },
+      },
+    );
+    expect(nonWs.status).toBe(426);
   });
 });
