@@ -1,0 +1,48 @@
+import { DEFAULT_STYLE, DEFAULT_BOARD_TITLE } from './config.js';
+import { TOOLS } from '../tools/tool-constants.js';
+
+/**
+ * Lightweight EventTarget-based state container for UI and tool preferences.
+ * Document geometry and undo history live in DocStore (Yjs), not here.
+ */
+export class AppState extends EventTarget {
+  constructor({ roomId, signalingConfigured = false }) {
+    super();
+    this._state = {
+      roomId,
+      boardTitle: DEFAULT_BOARD_TITLE,
+      activeTool: TOOLS.SELECT,
+      strokeColor: DEFAULT_STYLE.strokeColor,
+      fillColor: DEFAULT_STYLE.fillColor,
+      strokeWidth: DEFAULT_STYLE.strokeWidth,
+      zoom: 1,
+      pointerWorld: { x: 0, y: 0 },
+      inspectorOpen: false,
+      roomModalOpen: false,
+      connectionMode: signalingConfigured ? 'signaling-configured' : 'local-only',
+    };
+  }
+
+  getSnapshot() {
+    return { ...this._state };
+  }
+
+  get(key) {
+    return this._state[key];
+  }
+
+  update(patch) {
+    let changed = false;
+    for (const [key, value] of Object.entries(patch)) {
+      if (Object.is(this._state[key], value)) {
+        continue;
+      }
+      this._state[key] = value;
+      changed = true;
+    }
+
+    if (changed) {
+      this.dispatchEvent(new CustomEvent('change', { detail: this.getSnapshot() }));
+    }
+  }
+}

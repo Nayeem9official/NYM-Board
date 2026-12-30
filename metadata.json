@@ -1,0 +1,6 @@
+{
+  "name": "NYM Board",
+  "description": "Think Together. Create Together. A collaborative real-time whiteboard by NYM TECH.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

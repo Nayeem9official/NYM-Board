@@ -1,0 +1,185 @@
+import * as Y from 'yjs';
+import { validateBoardObject } from '../utils/validation.js';
+
+const LOCAL_ORIGIN = 'local';
+
+/**
+ * Yjs-backed collaborative document store.
+ * The canvas reads from this store rather than owning document state itself.
+ */
+export class DocStore {
+  constructor(roomId) {
+    this.roomId = roomId;
+    this.doc = new Y.Doc();
+    this.meta = this.doc.getMap('meta');
+    this.objects = this.doc.getMap('objects');
+    this.order = this.doc.getArray('order');
+    this.undoManager = new Y.UndoManager([this.objects, this.order], {
+      trackedOrigins: new Set([LOCAL_ORIGIN]),
+      captureTimeout: 400,
+    });
+    this._listeners = new Set();
+
+    this._handleUpdate = () => {
+      this._emit();
+    };
+    this.doc.on('update', this._handleUpdate);
+  }
+
+  subscribe(listener) {
+    this._listeners.add(listener);
+    return () => this._listeners.delete(listener);
+  }
+
+  _emit() {
+    for (const listener of this._listeners) {
+      listener();
+    }
+  }
+
+  setTitle(title, origin = LOCAL_ORIGIN) {
+    this.doc.transact(() => {
+      this.meta.set('title', title);
+      this.meta.set('updatedAt', Date.now());
+    }, origin);
+  }
+
+  getTitle(fallback = 'Untitled Board') {
+    const value = this.meta.get('title');
+    return typeof value === 'string' && value.trim() ? value : fallback;
+  }
+
+  stopCapturing() {
+    this.undoManager.stopCapturing();
+  }
+
+  addObject(object, origin = LOCAL_ORIGIN) {
+    const check = validateBoardObject(object);
+    if (!check.valid) {
+      throw new Error(`Cannot add invalid object: ${check.reason}`);
+    }
+
+    if (origin === LOCAL_ORIGIN) {
+      this.undoManager.stopCapturing();
+    }
+
+    this.doc.transact(() => {
+      if (this.objects.has(object.id)) {
+        return;
+      }
+      this.objects.set(object.id, structuredClone(object));
+      this.order.push([object.id]);
+    }, origin);
+  }
+
+  updateObject(id, patch, origin = LOCAL_ORIGIN) {
+    const existing = this.objects.get(id);
+    if (!existing) {
+      return false;
+    }
+
+    const updated = {
+      ...existing,
+      ...patch,
+      id: existing.id,
+      type: existing.type,
+      updatedAt: Date.now(),
+    };
+    const check = validateBoardObject(updated);
+    if (!check.valid) {
+      throw new Error(`Cannot update object: ${check.reason}`);
+    }
+
+    this.doc.transact(() => {
+      this.objects.set(id, structuredClone(updated));
+    }, origin);
+    return true;
+  }
+
+  deleteObject(id, origin = LOCAL_ORIGIN) {
+    if (!this.objects.has(id)) {
+      return false;
+    }
+
+    if (origin === LOCAL_ORIGIN) {
+      this.undoManager.stopCapturing();
+    }
+
+    this.doc.transact(() => {
+      this.objects.delete(id);
+      const ids = this.order.toArray();
+      const index = ids.indexOf(id);
+      if (index !== -1) {
+        this.order.delete(index, 1);
+      }
+    }, origin);
+    return true;
+  }
+
+  getObject(id) {
+    return this.objects.get(id) ?? null;
+  }
+
+  getAllObjects() {
+    const ordered = [];
+    const seen = new Set();
+
+    for (const id of this.order.toArray()) {
+      const obj = this.objects.get(id);
+      if (obj && !seen.has(id)) {
+        ordered.push(obj);
+        seen.add(id);
+      }
+    }
+
+    for (const [id, obj] of this.objects.entries()) {
+      if (!seen.has(id)) {
+        ordered.push(obj);
+      }
+    }
+
+    return ordered;
+  }
+
+  getObjectCount() {
+    return this.objects.size;
+  }
+
+  canUndo() {
+    return this.undoManager.undoStack.length > 0;
+  }
+
+  canRedo() {
+    return this.undoManager.redoStack.length > 0;
+  }
+
+  undo() {
+    if (this.canUndo()) {
+      this.undoManager.undo();
+    }
+  }
+
+  redo() {
+    if (this.canRedo()) {
+      this.undoManager.redo();
+    }
+  }
+
+  encodeState() {
+    return Y.encodeStateAsUpdate(this.doc);
+  }
+
+  applyUpdate(update, origin = 'remote') {
+    if (!(update instanceof Uint8Array)) {
+      throw new Error('Yjs update must be a Uint8Array.');
+    }
+    Y.applyUpdate(this.doc, update, origin);
+  }
+
+  destroy() {
+    this.doc.off('update', this._handleUpdate);
+    this.undoManager.destroy();
+    this.doc.destroy();
+    this._listeners.clear();
+  }
+}

@@ -1,0 +1,226 @@
+.app-shell {
+  position: relative;
+  width: 100vw;
+  height: 100vh;
+  height: 100dvh;
+  overflow: hidden;
+  background: var(--color-canvas-bg);
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+/* Top Navigation Chrome */
+.topbar {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: var(--topbar-height);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: 0 var(--space-3);
+  background: rgba(255, 255, 255, 0.94);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border-bottom: 1px solid var(--color-border);
+  z-index: var(--z-topbar);
+}
+
+.topbar__left,
+.topbar__right {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.topbar__center {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+}
+
+/* Canvas Viewport */
+.canvas-stage {
+  position: absolute;
+  top: var(--topbar-height);
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: var(--z-canvas);
+  overflow: hidden;
+  touch-action: none;
+}
+
+.canvas-stage__surface {
+  display: block;
+  width: 100%;
+  height: 100%;
+  cursor: default;
+}
+
+.canvas-stage[data-tool='hand'] .canvas-stage__surface,
+.canvas-stage[data-panning='true'] .canvas-stage__surface {
+  cursor: grab;
+}
+
+.canvas-stage[data-panning='true'] .canvas-stage__surface:active {
+  cursor: grabbing;
+}
+
+.canvas-stage[data-tool='pen'] .canvas-stage__surface,
+.canvas-stage[data-tool='rect'] .canvas-stage__surface,
+.canvas-stage[data-tool='ellipse'] .canvas-stage__surface,
+.canvas-stage[data-tool='line'] .canvas-stage__surface,
+.canvas-stage[data-tool='arrow'] .canvas-stage__surface {
+  cursor: crosshair;
+}
+
+.canvas-stage[data-tool='text'] .canvas-stage__surface {
+  cursor: text;
+}
+
+/* Left Floating Dark Tool Dock */
+.tool-dock {
+  position: absolute;
+  top: 50%;
+  left: var(--space-3);
+  transform: translateY(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-1);
+  padding: 6px;
+  width: var(--dock-width);
+  background: var(--color-toolbar-bg);
+  border: 1px solid var(--color-toolbar-border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-toolbar);
+  z-index: var(--z-hud);
+}
+
+/* Right Collapsible Inspector */
+.inspector {
+  position: absolute;
+  top: calc(var(--topbar-height) + var(--space-3));
+  right: var(--space-3);
+  width: var(--inspector-width);
+  max-height: calc(100% - var(--topbar-height) - 84px);
+  overflow-y: auto;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-md);
+  z-index: var(--z-hud);
+  transition: opacity var(--duration-normal) var(--ease-out),
+    transform var(--duration-normal) var(--ease-out);
+}
+
+.inspector[hidden] {
+  display: none;
+}
+
+/* Bottom Left History + Mode Bar */
+.hud-bottom-left {
+  position: absolute;
+  left: var(--space-3);
+  bottom: var(--space-3);
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  z-index: var(--z-hud);
+}
+
+/* Bottom Right Zoom Controls */
+.hud-bottom-right {
+  position: absolute;
+  right: var(--space-3);
+  bottom: var(--space-3);
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-sm);
+  z-index: var(--z-hud);
+}
+
+/* Modal & Toast Layers */
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(17, 24, 39, 0.42);
+  backdrop-filter: blur(2px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--space-4);
+  z-index: var(--z-modal);
+}
+
+.modal-backdrop[hidden] {
+  display: none;
+}
+
+.toast-region {
+  position: fixed;
+  bottom: 64px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-2);
+  z-index: var(--z-toast);
+  pointer-events: none;
+}
+
+/* Responsive Mobile Layout */
+@media (max-width: 768px) {
+  .topbar__center {
+    display: none;
+  }
+
+  .tool-dock {
+    top: auto;
+    bottom: calc(var(--space-3) + env(safe-area-inset-bottom));
+    left: 50%;
+    transform: translateX(-50%);
+    flex-direction: row;
+    width: auto;
+    max-width: calc(100vw - var(--space-4));
+    overflow-x: auto;
+  }
+
+  .tool-dock .dock-divider {
+    width: 1px;
+    height: 22px;
+    margin: 0 2px;
+  }
+
+  .hud-bottom-left {
+    top: calc(var(--topbar-height) + var(--space-2));
+    bottom: auto;
+    left: var(--space-2);
+  }
+
+  .hud-bottom-right {
+    top: calc(var(--topbar-height) + var(--space-2));
+    bottom: auto;
+    right: var(--space-2);
+  }
+
+  .inspector {
+    top: auto;
+    bottom: calc(74px + env(safe-area-inset-bottom));
+    right: var(--space-2);
+    left: var(--space-2);
+    width: auto;
+    max-height: 45vh;
+  }
+}

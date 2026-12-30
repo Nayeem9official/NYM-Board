@@ -1,0 +1,93 @@
+import { SCHEMA_VERSION, DEFAULT_STYLE } from '../app/config.js';
+import { createId } from '../utils/ids.js';
+import { validateBoardObject, clamp } from '../utils/validation.js';
+
+export const OBJECT_TYPES = Object.freeze({
+  PEN: 'pen',
+  RECT: 'rect',
+  ELLIPSE: 'ellipse',
+  LINE: 'line',
+  ARROW: 'arrow',
+  TEXT: 'text',
+  STICKY: 'sticky',
+});
+
+export function createBoardObject(type, props = {}) {
+  const now = Date.now();
+  const base = {
+    id: props.id || createId(type),
+    type,
+    schemaVersion: SCHEMA_VERSION,
+    x: Number(props.x ?? 0),
+    y: Number(props.y ?? 0),
+    strokeColor: props.strokeColor ?? DEFAULT_STYLE.strokeColor,
+    fillColor: props.fillColor ?? DEFAULT_STYLE.fillColor,
+    strokeWidth: clamp(Number(props.strokeWidth ?? DEFAULT_STYLE.strokeWidth), 0, 64),
+    opacity: clamp(Number(props.opacity ?? 1), 0.1, 1),
+    createdAt: Number(props.createdAt ?? now),
+    updatedAt: Number(props.updatedAt ?? now),
+  };
+
+  let object;
+  switch (type) {
+    case OBJECT_TYPES.PEN:
+      object = {
+        ...base,
+        points: Array.isArray(props.points) ? props.points.map((pt) => ({ x: pt.x, y: pt.y })) : [],
+      };
+      break;
+    case OBJECT_TYPES.RECT:
+    case OBJECT_TYPES.ELLIPSE:
+      object = {
+        ...base,
+        width: Number(props.width ?? 0),
+        height: Number(props.height ?? 0),
+      };
+      break;
+    case OBJECT_TYPES.LINE:
+    case OBJECT_TYPES.ARROW:
+      object = {
+        ...base,
+        x2: Number(props.x2 ?? base.x),
+        y2: Number(props.y2 ?? base.y),
+      };
+      break;
+    case OBJECT_TYPES.TEXT:
+      object = {
+        ...base,
+        text: String(props.text ?? ''),
+        fontSize: clamp(Number(props.fontSize ?? 18), 10, 96),
+      };
+      break;
+    case OBJECT_TYPES.STICKY:
+      object = {
+        ...base,
+        width: Number(props.width ?? 180),
+        height: Number(props.height ?? 140),
+        fillColor: props.fillColor && props.fillColor !== 'transparent' ? props.fillColor : '#fef3c7',
+        text: String(props.text ?? ''),
+        fontSize: clamp(Number(props.fontSize ?? 15), 10, 48),
+      };
+      break;
+    default:
+      throw new Error(`Unsupported object type: ${String(type)}`);
+  }
+
+  const check = validateBoardObject(object);
+  if (!check.valid) {
+    throw new Error(`Invalid board object: ${check.reason}`);
+  }
+
+  return object;
+}
+
+export function createDocumentEnvelope({ roomId, title, objects = [] }) {
+  return {
+    format: 'nym-board',
+    schemaVersion: SCHEMA_VERSION,
+    roomId,
+    title,
+    exportedAt: new Date().toISOString(),
+    objects,
+  };
+}

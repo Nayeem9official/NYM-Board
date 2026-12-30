@@ -1,0 +1,32 @@
+export const TOOLS = Object.freeze({
+  SELECT: 'select',
+  HAND: 'hand',
+  PEN: 'pen',
+  ERASER: 'eraser',
+  RECT: 'rect',
+  ELLIPSE: 'ellipse',
+  LINE: 'line',
+  ARROW: 'arrow',
+  TEXT: 'text',
+  STICKY: 'sticky',
+});
+
+export const TOOL_DEFINITIONS = Object.freeze([
+  { id: TOOLS.SELECT, label: 'Select', shortcut: 'V', icon: 'select', group: 'primary' },
+  { id: TOOLS.HAND, label: 'Pan Canvas', shortcut: 'H', icon: 'hand', group: 'primary' },
+  { id: TOOLS.PEN, label: 'Pen', shortcut: 'P', icon: 'pen', group: 'draw' },
+  { id: TOOLS.ERASER, label: 'Eraser', shortcut: 'E', icon: 'eraser', group: 'draw' },
+  { id: TOOLS.RECT, label: 'Rectangle', shortcut: 'R', icon: 'rect', group: 'shapes' },
+  { id: TOOLS.ELLIPSE, label: 'Ellipse', shortcut: 'O', icon: 'ellipse', group: 'shapes' },
+  { id: TOOLS.LINE, label: 'Line', shortcut: 'L', icon: 'line', group: 'shapes' },
+  { id: TOOLS.ARROW, label: 'Arrow', shortcut: 'A', icon: 'arrow', group: 'shapes' },
+  { id: TOOLS.TEXT, label: 'Text', shortcut: 'T', icon: 'text', group: 'content' },
+  { id: TOOLS.STICKY, label: 'Sticky Note', shortcut: 'S', icon: 'sticky', group: 'content' },
+]);
+
+export const SHORTCUT_TO_TOOL = Object.freeze(
+  TOOL_DEFINITIONS.reduce((map, tool) => {
+    map[tool.shortcut.toLowerCase()] = tool.id;
+    return map;
+  }, {}),
+);
