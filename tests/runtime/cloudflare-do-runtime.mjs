@@ -31,9 +31,9 @@ async function signHostEnvelope(hostPrivateKey, roomId, action, epoch, actionPar
   return { ...core, actionParams, hostSignature };
 }
 
-async function connectAndSolvePop(wsUrl, sessionKeypair) {
+async function connectAndSolvePop(wsUrl, sessionKeypair, { origin = 'https://nayeem9official.github.io' } = {}) {
   return new Promise((resolve, reject) => {
-    const ws = new WebSocket(wsUrl);
+    const ws = new WebSocket(wsUrl, origin ? { origin } : undefined);
     const messages = [];
     let resolved = false;
 
@@ -181,9 +181,17 @@ async function runCloudflareRuntimeTests() {
     assert.equal(viewerInvRes.status, 200);
     const viewerInvData = await viewerInvRes.json();
 
-    // 4. Reject unauthenticated WS or malformed epoch=abc
+    // 4. Reject missing Origin (403), unauthenticated WS (401), and malformed epoch=abc (400)
     const aliceKp = await generateSessionKeypair();
     const alicePub = await exportPublicKeySpki(aliceKp.publicKey);
+    const missingOriginWs = await connectAndSolvePop(
+      `${baseWsUrl}/ws?room=${roomId}&peerId=peer_no_origin&epoch=1&pubkey=${encodeURIComponent(alicePub)}&invite=${encodeURIComponent(editorInvData.inviteToken)}`,
+      aliceKp,
+      { origin: '' },
+    );
+    assert.equal(missingOriginWs.rejected, true);
+    assert.equal(missingOriginWs.statusCode, 403);
+
     const unauthWs = await connectAndSolvePop(
       `${baseWsUrl}/ws?room=${roomId}&peerId=peer_unauth&role=editor&pubkey=${encodeURIComponent(alicePub)}`,
       aliceKp,
@@ -197,7 +205,7 @@ async function runCloudflareRuntimeTests() {
     );
     assert.equal(nanEpochWs.rejected, true);
     assert.equal(nanEpochWs.statusCode, 400);
-    console.log('PASS  [workerd/SQLite] C-4 & M-1 unsigned query role/NaN epoch rejected on real WS upgrade');
+    console.log('PASS  [workerd/SQLite] C-4 & M-1 Origin 403, unsigned query role 401, and NaN epoch 400 rejected on real WS upgrade');
 
     // 5. Real WebSocket PoP handshake (Editor + Viewer with spoofed ?role=editor)
     const aliceConn = await connectAndSolvePop(
