@@ -1,7 +1,15 @@
 import { createDocumentEnvelope } from '../objects/document-schema.js';
-import { getSelectionBounds } from '../objects/object-geometry.js';
-import { renderObject } from './object-renderer.js';
 import {
+  getObjectLocalBounds,
+  getSelectionBounds,
+  getStickyTextInset,
+} from '../objects/object-geometry.js';
+import { renderObject } from './object-renderer.js';
+import { imageCache } from './image-cache.js';
+import {
+  ALLOWED_IMAGE_MIME_TYPES,
+  isValidColor,
+  isValidImageBase64,
   sanitizeBoardObject,
   sanitizeBoardTitle,
   validateBoardObject,
@@ -12,12 +20,44 @@ const MAX_IMPORT_BYTES = 5 * 1024 * 1024;
 const MAX_IMPORT_OBJECTS = 10000;
 const MAX_EXPORT_DIMENSION_PX = 8192;
 const EXPORT_PADDING = 48;
+const EXPORT_GRID_STEP = 24;
+const EXPORT_GRID_MAJOR = 120;
+const EXPORT_BG_COLOR = '#f6f7f9';
+const SVG_FONT_STACK = 'Inter, -apple-system, BlinkMacSystemFont, Segoe UI, Roboto, sans-serif';
+const ALLOWED_IMAGE_MIME_SET = new Set(ALLOWED_IMAGE_MIME_TYPES);
 
 function sanitizeFilename(name) {
   return String(name || 'nym-board')
     .toLowerCase()
     .replace(/[^a-z0-9-_]+/g, '-')
     .replace(/^-+|-+$/g, '') || 'nym-board';
+}
+
+function escapeXml(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function roundNum(value) {
+  return Number.isFinite(value) ? Number(value.toFixed(2)) : 0;
+}
+
+function safeExportColor(color, fallback = '#111827') {
+  return isValidColor(color) ? color : fallback;
+}
+
+function resolveBackgroundMode(options = {}) {
+  if (options.background === 'transparent' || options.backgroundColor === 'transparent') {
+    return 'transparent';
+  }
+  if (options.background === 'grid') {
+    return 'grid';
+  }
+  return 'solid';
 }
 
 function triggerDownload(blob, filename) {
@@ -29,6 +69,207 @@ function triggerDownload(blob, filename) {
   link.click();
   document.body.removeChild(link);
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function getExportLayout(objects, padding = EXPORT_PADDING) {
+  const bounds =
+    getSelectionBounds(objects) || {
+      minX: 0,
+      minY: 0,
+      maxX: 800,
+      maxY: 500,
+      width: 800,
+      height: 500,
+    };
+
+  const logicalWidth = Math.max(120, Math.ceil(bounds.width + padding * 2));
+  const logicalHeight = Math.max(120, Math.ceil(bounds.height + padding * 2));
+  return { bounds, logicalWidth, logicalHeight };
+}
+
+function drawCanvasDotGrid(ctx, logicalWidth, logicalHeight, originX, originY) {
+  const startX = Math.floor(originX / EXPORT_GRID_STEP) * EXPORT_GRID_STEP;
+  const endX = Math.ceil((originX + logicalWidth) / EXPORT_GRID_STEP) * EXPORT_GRID_STEP;
+  const startY = Math.floor(originY / EXPORT_GRID_STEP) * EXPORT_GRID_STEP;
+  const endY = Math.ceil((originY + logicalHeight) / EXPORT_GRID_STEP) * EXPORT_GRID_STEP;
+
+  ctx.fillStyle = '#d2d8e2';
+  ctx.beginPath();
+  for (let x = startX; x <= endX; x += EXPORT_GRID_STEP) {
+    if (Math.abs(x % EXPORT_GRID_MAJOR) < 0.001) continue;
+    for (let y = startY; y <= endY; y += EXPORT_GRID_STEP) {
+      if (Math.abs(y % EXPORT_GRID_MAJOR) < 0.001) continue;
+      const sx = x - originX;
+      const sy = y - originY;
+      ctx.moveTo(sx + 1.1, sy);
+      ctx.arc(sx, sy, 1.1, 0, Math.PI * 2);
+    }
+  }
+  ctx.fill();
+
+  ctx.fillStyle = '#b4becd';
+  ctx.beginPath();
+  for (let x = startX; x <= endX; x += EXPORT_GRID_STEP) {
+    for (let y = startY; y <= endY; y += EXPORT_GRID_STEP) {
+      const isMajorX = Math.abs(x % EXPORT_GRID_MAJOR) < 0.001;
+      const isMajorY = Math.abs(y % EXPORT_GRID_MAJOR) < 0.001;
+      if (!isMajorX && !isMajorY) continue;
+      const sx = x - originX;
+      const sy = y - originY;
+      ctx.moveTo(sx + 1.5, sy);
+      ctx.arc(sx, sy, 1.5, 0, Math.PI * 2);
+    }
+  }
+  ctx.fill();
+}
+
+function wrapTextForSvg(text, maxWidth, fontSize) {
+  const approxCharWidth = Math.max(4, fontSize * 0.56);
+  const maxChars = Math.max(4, Math.floor(maxWidth / approxCharWidth));
+  const paragraphs = String(text || '').split('\n');
+  const lines = [];
+
+  for (const para of paragraphs) {
+    if (!para) {
+      lines.push('');
+      continue;
+    }
+    const words = para.split(' ');
+    let current = '';
+    for (const word of words) {
+      const candidate = current ? `${current} ${word}` : word;
+      if (candidate.length <= maxChars || !current) {
+        current = candidate;
+      } else {
+        lines.push(current);
+        current = word;
+      }
+    }
+    lines.push(current);
+  }
+  return lines;
+}
+
+function renderObjectToSvg(obj, index) {
+  if (!obj) return '';
+  const opacity = Number.isFinite(obj.opacity) ? Math.max(0, Math.min(1, obj.opacity)) : 1;
+  const rotationDeg = obj.rotation ? roundNum((obj.rotation * 180) / Math.PI) : 0;
+  const b = getObjectLocalBounds(obj);
+  const attrs = [];
+  if (opacity < 1) {
+    attrs.push(`opacity="${roundNum(opacity)}"`);
+  }
+  if (rotationDeg) {
+    attrs.push(`transform="rotate(${rotationDeg} ${roundNum(b.cx)} ${roundNum(b.cy)})"`);
+  }
+
+  let body = '';
+  switch (obj.type) {
+    case 'pen': {
+      const pts = obj.points || [];
+      if (pts.length === 0) return '';
+      const stroke = safeExportColor(obj.strokeColor, '#111827');
+      const sw = Math.max(1, obj.strokeWidth || 2);
+      if (pts.length === 1) {
+        body = `<circle cx="${roundNum(obj.x + pts[0].x)}" cy="${roundNum(obj.y + pts[0].y)}" r="${roundNum(sw / 2)}" fill="${stroke}" />`;
+      } else {
+        let d = `M ${roundNum(obj.x + pts[0].x)} ${roundNum(obj.y + pts[0].y)}`;
+        for (let i = 1; i < pts.length - 1; i += 1) {
+          const midX = (pts[i].x + pts[i + 1].x) / 2;
+          const midY = (pts[i].y + pts[i + 1].y) / 2;
+          d += ` Q ${roundNum(obj.x + pts[i].x)} ${roundNum(obj.y + pts[i].y)} ${roundNum(obj.x + midX)} ${roundNum(obj.y + midY)}`;
+        }
+        const last = pts[pts.length - 1];
+        d += ` L ${roundNum(obj.x + last.x)} ${roundNum(obj.y + last.y)}`;
+        body = `<path d="${d}" fill="none" stroke="${stroke}" stroke-width="${roundNum(sw)}" stroke-linecap="round" stroke-linejoin="round" />`;
+      }
+      break;
+    }
+    case 'rect': {
+      const fill = obj.fillColor && obj.fillColor !== 'transparent' ? safeExportColor(obj.fillColor, 'none') : 'none';
+      const sw = obj.strokeWidth ?? 2;
+      const stroke = sw > 0 && obj.strokeColor !== 'transparent' ? safeExportColor(obj.strokeColor, '#111827') : 'none';
+      body = `<rect x="${roundNum(b.minX)}" y="${roundNum(b.minY)}" width="${roundNum(b.width)}" height="${roundNum(b.height)}" rx="4" ry="4" fill="${fill}" stroke="${stroke}" stroke-width="${roundNum(sw)}" />`;
+      break;
+    }
+    case 'ellipse': {
+      const fill = obj.fillColor && obj.fillColor !== 'transparent' ? safeExportColor(obj.fillColor, 'none') : 'none';
+      const sw = obj.strokeWidth ?? 2;
+      const stroke = sw > 0 && obj.strokeColor !== 'transparent' ? safeExportColor(obj.strokeColor, '#111827') : 'none';
+      body = `<ellipse cx="${roundNum(b.cx)}" cy="${roundNum(b.cy)}" rx="${roundNum(Math.max(0.5, b.width / 2))}" ry="${roundNum(Math.max(0.5, b.height / 2))}" fill="${fill}" stroke="${stroke}" stroke-width="${roundNum(sw)}" />`;
+      break;
+    }
+    case 'line':
+    case 'arrow': {
+      const sw = Math.max(1, obj.strokeWidth ?? 2);
+      const stroke = safeExportColor(obj.strokeColor, '#111827');
+      body = `<line x1="${roundNum(obj.x)}" y1="${roundNum(obj.y)}" x2="${roundNum(obj.x2)}" y2="${roundNum(obj.y2)}" stroke="${stroke}" stroke-width="${roundNum(sw)}" stroke-linecap="round" />`;
+      if (obj.type === 'arrow') {
+        const angle = Math.atan2(obj.y2 - obj.y, obj.x2 - obj.x);
+        const headLen = Math.max(10, sw * 3.8);
+        const x1 = obj.x2 - headLen * Math.cos(angle - Math.PI / 6);
+        const y1 = obj.y2 - headLen * Math.sin(angle - Math.PI / 6);
+        const x2 = obj.x2 - headLen * Math.cos(angle + Math.PI / 6);
+        const y2 = obj.y2 - headLen * Math.sin(angle + Math.PI / 6);
+        body += `<polygon points="${roundNum(obj.x2)},${roundNum(obj.y2)} ${roundNum(x1)},${roundNum(y1)} ${roundNum(x2)},${roundNum(y2)}" fill="${stroke}" />`;
+      }
+      break;
+    }
+    case 'text': {
+      const fontSize = obj.fontSize || 18;
+      const lineHeight = fontSize * 1.35;
+      const fill = safeExportColor(obj.strokeColor, '#111827');
+      const lines = String(obj.text || '').split('\n');
+      const tspans = lines
+        .map(
+          (line, idx) =>
+            `<tspan x="${roundNum(obj.x)}" y="${roundNum(obj.y + idx * lineHeight)}">${escapeXml(line)}</tspan>`,
+        )
+        .join('');
+      body = `<text font-family="${SVG_FONT_STACK}" font-size="${roundNum(fontSize)}" font-weight="500" fill="${fill}" dominant-baseline="text-before-edge">${tspans}</text>`;
+      break;
+    }
+    case 'sticky': {
+      const pad = getStickyTextInset();
+      const fill = obj.fillColor && obj.fillColor !== 'transparent' ? safeExportColor(obj.fillColor, '#fef3c7') : '#fef3c7';
+      const fold = Math.min(14, b.width * 0.12, b.height * 0.12);
+      const fontSize = obj.fontSize || 15;
+      const lineHeight = fontSize * 1.38;
+      const clipId = `nym-sticky-clip-${index}`;
+      const lines = wrapTextForSvg(obj.text || '', Math.max(10, b.width - pad * 2), fontSize);
+      const tspans = lines
+        .map(
+          (line, idx) =>
+            `<tspan x="${roundNum(b.minX + pad)}" y="${roundNum(b.minY + pad + idx * lineHeight)}">${escapeXml(line)}</tspan>`,
+        )
+        .join('');
+
+      body = [
+        `<defs><clipPath id="${clipId}"><rect x="${roundNum(b.minX + pad)}" y="${roundNum(b.minY + pad)}" width="${roundNum(Math.max(0, b.width - pad * 2))}" height="${roundNum(Math.max(0, b.height - pad * 2))}" /></clipPath></defs>`,
+        `<rect x="${roundNum(b.minX)}" y="${roundNum(b.minY)}" width="${roundNum(b.width)}" height="${roundNum(b.height)}" rx="6" ry="6" fill="${fill}" stroke="rgba(17,24,39,0.12)" stroke-width="1" />`,
+        `<polygon points="${roundNum(b.maxX - fold)},${roundNum(b.maxY)} ${roundNum(b.maxX)},${roundNum(b.maxY - fold)} ${roundNum(b.maxX - fold)},${roundNum(b.maxY - fold)}" fill="rgba(17,24,39,0.08)" />`,
+        `<text clip-path="url(#${clipId})" font-family="${SVG_FONT_STACK}" font-size="${roundNum(fontSize)}" font-weight="500" fill="#1f2937" dominant-baseline="text-before-edge">${tspans}</text>`,
+      ].join('');
+      break;
+    }
+    case 'image': {
+      if (!ALLOWED_IMAGE_MIME_SET.has(obj.mimeType) || !isValidImageBase64(obj.imageData)) {
+        return '';
+      }
+      const clipId = `nym-img-clip-${index}`;
+      const href = `data:${obj.mimeType};base64,${obj.imageData}`;
+      body = [
+        `<defs><clipPath id="${clipId}"><rect x="${roundNum(b.minX)}" y="${roundNum(b.minY)}" width="${roundNum(b.width)}" height="${roundNum(b.height)}" rx="4" ry="4" /></clipPath></defs>`,
+        `<image x="${roundNum(b.minX)}" y="${roundNum(b.minY)}" width="${roundNum(b.width)}" height="${roundNum(b.height)}" preserveAspectRatio="none" clip-path="url(#${clipId})" href="${href}" />`,
+        `<rect x="${roundNum(b.minX)}" y="${roundNum(b.minY)}" width="${roundNum(b.width)}" height="${roundNum(b.height)}" rx="4" ry="4" fill="none" stroke="rgba(17,24,39,0.14)" stroke-width="1" />`,
+      ].join('');
+      break;
+    }
+    default:
+      return '';
+  }
+
+  return attrs.length > 0 ? `<g ${attrs.join(' ')}>${body}</g>` : body;
 }
 
 export function exportDocumentToJson(docStore) {
@@ -45,6 +286,67 @@ export function downloadDocumentJson(docStore) {
   const blob = new Blob([json], { type: 'application/json' });
   const filename = `${sanitizeFilename(docStore.getTitle())}.nym.json`;
   triggerDownload(blob, filename);
+}
+
+export function exportDocumentToSvg(docStore, options = {}) {
+  const objects = docStore.getAllObjects();
+  const padding = options.padding ?? EXPORT_PADDING;
+  const backgroundMode = resolveBackgroundMode(options);
+  const backgroundColor = isValidColor(options.backgroundColor) && options.backgroundColor !== 'transparent'
+    ? options.backgroundColor
+    : EXPORT_BG_COLOR;
+
+  const { bounds, logicalWidth, logicalHeight } = getExportLayout(objects, padding);
+  const translateX = roundNum(padding - bounds.minX);
+  const translateY = roundNum(padding - bounds.minY);
+  const safeTitle = escapeXml(sanitizeBoardTitle(docStore.getTitle(), 'NYM Board'));
+
+  const defs = [];
+  const bgLayers = [];
+  if (backgroundMode === 'solid' || backgroundMode === 'grid') {
+    bgLayers.push(`<rect width="${logicalWidth}" height="${logicalHeight}" fill="${backgroundColor}" />`);
+  }
+  if (backgroundMode === 'grid') {
+    const offsetX = roundNum((padding - bounds.minX) % EXPORT_GRID_MAJOR);
+    const offsetY = roundNum((padding - bounds.minY) % EXPORT_GRID_MAJOR);
+    const dots = [];
+    for (let x = 0; x < EXPORT_GRID_MAJOR; x += EXPORT_GRID_STEP) {
+      for (let y = 0; y < EXPORT_GRID_MAJOR; y += EXPORT_GRID_STEP) {
+        const isMajor = x === 0 || y === 0;
+        dots.push(
+          `<circle cx="${x}" cy="${y}" r="${isMajor ? 1.5 : 1.1}" fill="${isMajor ? '#b4becd' : '#d2d8e2'}" />`,
+        );
+      }
+    }
+    defs.push(
+      `<pattern id="nym-dot-grid" width="${EXPORT_GRID_MAJOR}" height="${EXPORT_GRID_MAJOR}" patternUnits="userSpaceOnUse" patternTransform="translate(${offsetX} ${offsetY})">${dots.join('')}</pattern>`,
+    );
+    bgLayers.push(`<rect width="${logicalWidth}" height="${logicalHeight}" fill="url(#nym-dot-grid)" />`);
+  }
+
+  const content = objects.map((obj, idx) => renderObjectToSvg(obj, idx)).filter(Boolean).join('\n  ');
+
+  return [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${logicalWidth} ${logicalHeight}" width="${logicalWidth}" height="${logicalHeight}" role="img" aria-label="${safeTitle}">`,
+    `  <title>${safeTitle}</title>`,
+    defs.length > 0 ? `  <defs>${defs.join('')}</defs>` : '',
+    bgLayers.length > 0 ? `  ${bgLayers.join('\n  ')}` : '',
+    `  <g transform="translate(${translateX} ${translateY})">`,
+    content ? `    ${content}` : '',
+    '  </g>',
+    '</svg>',
+  ]
+    .filter((line) => line !== '')
+    .join('\n');
+}
+
+export function downloadDocumentSvg(docStore, options = {}) {
+  const svg = exportDocumentToSvg(docStore, options);
+  const blob = new Blob([svg], { type: 'image/svg+xml;charset=utf-8' });
+  const filename = `${sanitizeFilename(docStore.getTitle())}.svg`;
+  triggerDownload(blob, filename);
+  return filename;
 }
 
 export function parseAndValidateImportJson(rawText) {
@@ -129,20 +431,13 @@ export function renderBoardToCanvas(docStore, options = {}) {
   const objects = docStore.getAllObjects();
   const scale = options.scale ?? 2;
   const padding = options.padding ?? EXPORT_PADDING;
-  const backgroundColor = options.backgroundColor ?? '#f6f7f9';
+  const backgroundMode = resolveBackgroundMode(options);
+  const backgroundColor =
+    isValidColor(options.backgroundColor) && options.backgroundColor !== 'transparent'
+      ? options.backgroundColor
+      : EXPORT_BG_COLOR;
 
-  const bounds =
-    getSelectionBounds(objects) || {
-      minX: 0,
-      minY: 0,
-      maxX: 800,
-      maxY: 500,
-      width: 800,
-      height: 500,
-    };
-
-  const logicalWidth = Math.max(120, Math.ceil(bounds.width + padding * 2));
-  const logicalHeight = Math.max(120, Math.ceil(bounds.height + padding * 2));
+  const { bounds, logicalWidth, logicalHeight } = getExportLayout(objects, padding);
   const maxScale = Math.min(
     scale,
     MAX_EXPORT_DIMENSION_PX / logicalWidth,
@@ -157,9 +452,12 @@ export function renderBoardToCanvas(docStore, options = {}) {
   const ctx = canvas.getContext('2d');
   ctx.scale(safeScale, safeScale);
 
-  if (backgroundColor !== 'transparent') {
+  if (backgroundMode === 'solid' || backgroundMode === 'grid') {
     ctx.fillStyle = backgroundColor;
     ctx.fillRect(0, 0, logicalWidth, logicalHeight);
+  }
+  if (backgroundMode === 'grid') {
+    drawCanvasDotGrid(ctx, logicalWidth, logicalHeight, bounds.minX - padding, bounds.minY - padding);
   }
 
   ctx.translate(padding - bounds.minX, padding - bounds.minY);
@@ -170,7 +468,9 @@ export function renderBoardToCanvas(docStore, options = {}) {
   return canvas;
 }
 
-export function downloadDocumentPng(docStore, options = {}) {
+export async function downloadDocumentPng(docStore, options = {}) {
+  const objects = docStore.getAllObjects();
+  await imageCache.ensureAllLoaded(objects);
   return new Promise((resolve, reject) => {
     const canvas = renderBoardToCanvas(docStore, options);
     const filename = `${sanitizeFilename(docStore.getTitle())}.png`;

@@ -10,6 +10,7 @@ export const OBJECT_TYPES = Object.freeze({
   ARROW: 'arrow',
   TEXT: 'text',
   STICKY: 'sticky',
+  IMAGE: 'image',
 });
 
 export function createBoardObject(type, props = {}) {
@@ -51,6 +52,12 @@ export function createBoardObject(type, props = {}) {
         ...base,
         x2: Number(props.x2 ?? base.x),
         y2: Number(props.y2 ?? base.y),
+        startAnchor: props.startAnchor
+          ? { objectId: props.startAnchor.objectId, anchor: props.startAnchor.anchor }
+          : null,
+        endAnchor: props.endAnchor
+          ? { objectId: props.endAnchor.objectId, anchor: props.endAnchor.anchor }
+          : null,
       };
       break;
     case OBJECT_TYPES.TEXT:
@@ -68,6 +75,20 @@ export function createBoardObject(type, props = {}) {
         fillColor: props.fillColor && props.fillColor !== 'transparent' ? props.fillColor : '#fef3c7',
         text: String(props.text ?? ''),
         fontSize: clamp(Number(props.fontSize ?? 15), 10, 48),
+      };
+      break;
+    case OBJECT_TYPES.IMAGE:
+      object = {
+        ...base,
+        width: Number(props.width ?? 240),
+        height: Number(props.height ?? 180),
+        strokeColor: 'transparent',
+        fillColor: 'transparent',
+        strokeWidth: 0,
+        mimeType: String(props.mimeType ?? ''),
+        imageData: String(props.imageData ?? ''),
+        naturalWidth: Number(props.naturalWidth ?? props.width ?? 240),
+        naturalHeight: Number(props.naturalHeight ?? props.height ?? 180),
       };
       break;
     default:

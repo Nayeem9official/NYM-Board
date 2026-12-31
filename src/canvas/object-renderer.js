@@ -2,9 +2,13 @@ import {
   getObjectLocalBounds,
   getSelectionBounds,
   getTransformHandles,
+  getArrowEndpointHandles,
+  getConnectionAnchors,
+  isConnectableObject,
   canRotateObject,
   getStickyTextInset,
 } from '../objects/object-geometry.js';
+import { imageCache } from './image-cache.js';
 
 const FONT_STACK = "'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
 const SELECTION_COLOR = '#2563eb';
@@ -208,6 +212,36 @@ function renderSticky(ctx, obj) {
   ctx.restore();
 }
 
+function renderImage(ctx, obj, bitmapOverride = null) {
+  const b = getObjectLocalBounds(obj);
+  const bitmap = bitmapOverride || imageCache.getBitmap(obj);
+
+  ctx.save();
+  drawRoundedRectPath(ctx, b.minX, b.minY, b.width, b.height, 4);
+  ctx.clip();
+
+  if (bitmap) {
+    ctx.drawImage(bitmap, b.minX, b.minY, b.width, b.height);
+  } else {
+    ctx.fillStyle = '#eef2f6';
+    ctx.fillRect(b.minX, b.minY, b.width, b.height);
+    ctx.strokeStyle = '#94a3b8';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(b.minX + b.width * 0.28, b.minY + b.height * 0.65);
+    ctx.lineTo(b.minX + b.width * 0.45, b.minY + b.height * 0.48);
+    ctx.lineTo(b.minX + b.width * 0.58, b.minY + b.height * 0.6);
+    ctx.lineTo(b.minX + b.width * 0.72, b.minY + b.height * 0.42);
+    ctx.stroke();
+  }
+  ctx.restore();
+
+  drawRoundedRectPath(ctx, b.minX, b.minY, b.width, b.height, 4);
+  ctx.strokeStyle = 'rgba(17, 24, 39, 0.14)';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+}
+
 export function renderObject(ctx, obj, options = {}) {
   if (!obj) {
     return;
@@ -245,6 +279,9 @@ export function renderObject(ctx, obj, options = {}) {
       break;
     case 'sticky':
       renderSticky(ctx, obj);
+      break;
+    case 'image':
+      renderImage(ctx, obj, options.bitmap || null);
       break;
     default:
       break;
@@ -309,6 +346,15 @@ export function renderSelectionOverlay(ctx, overlay, zoom = 1) {
   const selected = overlay.selectedObjects || [];
   if (selected.length === 1) {
     const obj = selected[0];
+    if (obj.type === 'line' || obj.type === 'arrow') {
+      const endpoints = getArrowEndpointHandles(obj);
+      if (endpoints) {
+        drawHandleBox(ctx, endpoints.start.x, endpoints.start.y, safeZoom, true);
+        drawHandleBox(ctx, endpoints.end.x, endpoints.end.y, safeZoom, true);
+      }
+      return;
+    }
+
     const b = getObjectLocalBounds(obj);
     const includeRotate = canRotateObject(obj);
     const handles = getTransformHandles(b, safeZoom, includeRotate);
@@ -429,5 +475,40 @@ export function renderRemoteCursors(ctx, remotePeers = [], zoom = 1) {
 
     ctx.restore();
   }
+}
+
+export function renderSnapGuides(ctx, objects = [], activeAnchor = null, zoom = 1) {
+  const safeZoom = Math.max(0.1, zoom);
+  const dotRadius = 4 / safeZoom;
+
+  ctx.save();
+  for (const obj of objects) {
+    if (!isConnectableObject(obj)) {
+      continue;
+    }
+    const anchors = getConnectionAnchors(obj);
+    for (const pt of anchors) {
+      const isActive =
+        activeAnchor &&
+        activeAnchor.objectId === pt.objectId &&
+        activeAnchor.anchor === pt.anchor;
+      ctx.beginPath();
+      ctx.arc(pt.x, pt.y, isActive ? dotRadius * 1.45 : dotRadius, 0, Math.PI * 2);
+      ctx.fillStyle = isActive ? SELECTION_COLOR : '#ffffff';
+      ctx.fill();
+      ctx.lineWidth = (isActive ? 2 : 1.5) / safeZoom;
+      ctx.strokeStyle = isActive ? '#ffffff' : SELECTION_COLOR;
+      ctx.stroke();
+
+      if (isActive) {
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y, dotRadius * 2.15, 0, Math.PI * 2);
+        ctx.strokeStyle = 'rgba(37, 99, 235, 0.45)';
+        ctx.lineWidth = 2 / safeZoom;
+        ctx.stroke();
+      }
+    }
+  }
+  ctx.restore();
 }
 

@@ -2,7 +2,9 @@ import {
   renderObject,
   renderSelectionOverlay,
   renderRemoteCursors,
+  renderSnapGuides,
 } from './object-renderer.js';
+import { imageCache } from './image-cache.js';
 
 const GRID_BASE_STEP = 24;
 const GRID_MAJOR_MULTIPLIER = 5;
@@ -33,8 +35,11 @@ export class CanvasRenderer {
       marquee: null,
       eraserMode: false,
       remoteCursors: [],
+      showSnapAnchors: false,
+      activeAnchor: null,
     };
 
+    this._unsubImageCache = imageCache.onReady(() => this.requestRender());
     this._resizeObserver = new ResizeObserver(() => this.resize());
     this._resizeObserver.observe(this.canvas.parentElement || this.canvas);
 
@@ -200,6 +205,10 @@ export class CanvasRenderer {
       }
     }
 
+    if (this._overlay.showSnapAnchors || this._overlay.activeAnchor) {
+      renderSnapGuides(ctx, objects, this._overlay.activeAnchor, this.viewport.zoom);
+    }
+
     if (this._overlay.draftObject) {
       renderObject(ctx, this._overlay.draftObject);
     }
@@ -220,6 +229,7 @@ export class CanvasRenderer {
 
   destroy() {
     this._destroyed = true;
+    this._unsubImageCache?.();
     this._resizeObserver.disconnect();
     if (this._rafId !== null) {
       window.cancelAnimationFrame(this._rafId);

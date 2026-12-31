@@ -4,6 +4,7 @@ import {
   TAGLINE,
   STROKE_PALETTE,
   FILL_PALETTE,
+  STICKY_PALETTE,
 } from '../app/config.js';
 import { TOOL_DEFINITIONS } from '../tools/tool-constants.js';
 import { sanitizeBoardTitle, normalizeRoomId, isValidColor } from '../utils/validation.js';
@@ -166,6 +167,37 @@ export class WorkspaceShell {
       [createIcon('upload'), el('span', { text: 'Import JSON…' })],
     );
 
+    this.importImageMenuBtn = el(
+      'button',
+      {
+        className: 'dropdown-item',
+        attrs: { type: 'button', role: 'menuitem' },
+        events: { click: () => this.callbacks.onRequestImageImport?.() },
+      },
+      [createIcon('image'), el('span', { text: 'Import Image…' })],
+    );
+
+    this._exportBgButtons = new Map();
+    const bgOptions = [
+      { id: 'solid', label: 'Solid' },
+      { id: 'grid', label: 'Grid' },
+      { id: 'transparent', label: 'Clear' },
+    ];
+    const bgToggle = el(
+      'div',
+      { className: 'segmented-toggle', attrs: { role: 'group', 'aria-label': 'Export background' } },
+      bgOptions.map((opt) => {
+        const btn = el('button', {
+          className: 'segmented-toggle__btn',
+          attrs: { type: 'button', 'aria-pressed': String(opt.id === this.appState.get('exportBackground')) },
+          text: opt.label,
+          events: { click: () => this.callbacks.onSetExportBackground(opt.id) },
+        });
+        this._exportBgButtons.set(opt.id, btn);
+        return btn;
+      }),
+    );
+
     this.exportMenu = el(
       'div',
       {
@@ -174,6 +206,11 @@ export class WorkspaceShell {
         events: { click: (event) => event.stopPropagation() },
       },
       [
+        el('div', { className: 'dropdown-section' }, [
+          el('span', { className: 'dropdown-section__label', text: 'Background' }),
+          bgToggle,
+        ]),
+        el('div', { className: 'dropdown-sep', attrs: { role: 'separator' } }),
         el(
           'button',
           {
@@ -181,7 +218,24 @@ export class WorkspaceShell {
             attrs: { type: 'button', role: 'menuitem' },
             events: { click: () => this.callbacks.onExportPng() },
           },
-          [createIcon('image'), el('span', { text: 'Export as PNG' })],
+          [
+            createIcon('image'),
+            el('span', { text: 'Export PNG' }),
+            el('span', { className: 'dropdown-item__meta', text: '2× Hi-Res' }),
+          ],
+        ),
+        el(
+          'button',
+          {
+            className: 'dropdown-item',
+            attrs: { type: 'button', role: 'menuitem' },
+            events: { click: () => this.callbacks.onExportSvg() },
+          },
+          [
+            createIcon('download'),
+            el('span', { text: 'Export SVG' }),
+            el('span', { className: 'dropdown-item__meta', text: 'Vector' }),
+          ],
         ),
         el(
           'button',
@@ -193,9 +247,28 @@ export class WorkspaceShell {
           [createIcon('fileJson'), el('span', { text: 'Export JSON' })],
         ),
         el('div', { className: 'dropdown-sep', attrs: { role: 'separator' } }),
+        this.importImageMenuBtn,
         this.importJsonMenuBtn,
       ],
     );
+
+    this.imageImportInput = el('input', {
+      className: 'sr-only',
+      attrs: {
+        type: 'file',
+        accept: 'image/png,image/jpeg,image/webp,image/gif',
+        'aria-label': 'Import local image file',
+      },
+      events: {
+        change: () => {
+          const file = this.imageImportInput.files?.[0];
+          this.imageImportInput.value = '';
+          if (file) {
+            this.callbacks.onImportImageFile(file);
+          }
+        },
+      },
+    });
 
     this.fileImportInput = el('input', {
       className: 'sr-only',
@@ -254,7 +327,12 @@ export class WorkspaceShell {
         this.saveStatusBtn,
         this.roomBadge,
         this.inspectorToggleBtn,
-        el('div', { className: 'menu-anchor' }, [this.exportMenuBtn, this.exportMenu, this.fileImportInput]),
+        el('div', { className: 'menu-anchor' }, [
+          this.exportMenuBtn,
+          this.exportMenu,
+          this.fileImportInput,
+          this.imageImportInput,
+        ]),
         shareBtn,
       ]),
     ]);
@@ -513,7 +591,7 @@ export class WorkspaceShell {
   _buildSelectionBar() {
     this.selBarCount = el('span', { className: 'sel-bar__count', text: '1 selected' });
 
-    const swatchDots = STROKE_PALETTE.slice(0, 5).map((color) =>
+    this._selStrokeSwatches = STROKE_PALETTE.slice(0, 5).map((color) =>
       el('button', {
         className: 'sel-bar__swatch',
         attrs: {
@@ -526,6 +604,20 @@ export class WorkspaceShell {
       }),
     );
 
+    this._selStickySwatches = STICKY_PALETTE.map((color) =>
+      el('button', {
+        className: 'sel-bar__swatch',
+        attrs: {
+          type: 'button',
+          title: `Set sticky note color ${color}`,
+          'aria-label': `Set sticky note color ${color}`,
+          hidden: true,
+        },
+        dataset: { swatchColor: color },
+        events: { click: () => this.callbacks.onStyleChange({ fillColor: color }) },
+      }),
+    );
+
     return el(
       'div',
       {
@@ -535,7 +627,8 @@ export class WorkspaceShell {
       [
         this.selBarCount,
         el('div', { className: 'sel-bar__divider', attrs: { 'aria-hidden': 'true' } }),
-        ...swatchDots,
+        ...this._selStrokeSwatches,
+        ...this._selStickySwatches,
         el('div', { className: 'sel-bar__divider', attrs: { 'aria-hidden': 'true' } }),
         el(
           'button',
@@ -1104,6 +1197,7 @@ export class WorkspaceShell {
           ['Ellipse', ['O']],
           ['Line / Arrow', ['L', 'A']],
           ['Text / Sticky', ['T', 'S']],
+          ['Import Image', ['I']],
         ],
       },
       {
@@ -1112,6 +1206,7 @@ export class WorkspaceShell {
           ['Undo', ['Ctrl', 'Z']],
           ['Redo', ['Ctrl', 'Y']],
           ['Duplicate', ['Ctrl', 'D']],
+          ['Paste Image', ['Ctrl', 'V']],
           ['Select All', ['Ctrl', 'A']],
           ['Delete', ['Del']],
           ['Temp Pan', ['Space']],
@@ -1484,9 +1579,24 @@ export class WorkspaceShell {
     this.exportMenu.hidden = !state.exportMenuOpen;
     this.exportMenuBtn.setAttribute('aria-expanded', String(state.exportMenuOpen));
     this.importJsonMenuBtn.disabled = isReadOnly;
+    this.importImageMenuBtn.disabled = isReadOnly;
+    const activeExportBg = state.exportBackground || 'solid';
+    for (const [bgId, btn] of this._exportBgButtons.entries()) {
+      btn.setAttribute('aria-pressed', String(bgId === activeExportBg));
+    }
 
-    const selectedCount = (state.selectedIds || []).length;
+    const selectedIds = state.selectedIds || [];
+    const selectedCount = selectedIds.length;
     const hasSelection = selectedCount > 0;
+    const onlyStickiesSelected =
+      hasSelection &&
+      selectedIds.every((id) => this.docStore.getObject(id)?.type === 'sticky');
+    for (const swatch of this._selStrokeSwatches) {
+      swatch.hidden = onlyStickiesSelected;
+    }
+    for (const swatch of this._selStickySwatches) {
+      swatch.hidden = !onlyStickiesSelected;
+    }
     this.selectionCountLabel.textContent =
       selectedCount === 0
         ? 'No selection'

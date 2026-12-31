@@ -11,6 +11,8 @@ import {
   resizeObjectPatch,
   getCursorForHandle,
   normalizeBounds,
+  findNearestAnchor,
+  getConnectedArrowUpdates,
 } from '../objects/object-geometry.js';
 
 const MIN_DRAW_DISTANCE = 3;
@@ -107,9 +109,12 @@ export class InteractionController {
   }
 
   syncSelectionOverlay() {
+    const activeTool = this.appState.get('activeTool');
     this.renderer.setOverlay({
       selectedIds: this.appState.get('selectedIds'),
-      eraserMode: this.appState.get('activeTool') === TOOLS.ERASER,
+      eraserMode: activeTool === TOOLS.ERASER,
+      showSnapAnchors: activeTool === TOOLS.ARROW || activeTool === TOOLS.LINE,
+      activeAnchor: null,
     });
   }
 
@@ -237,6 +242,11 @@ export class InteractionController {
       return;
     }
 
+    if (activeTool === TOOLS.IMAGE) {
+      this.callbacks.onRequestImageImport?.(worldPt);
+      return;
+    }
+
     if (
       activeTool === TOOLS.RECT ||
       activeTool === TOOLS.ELLIPSE ||
@@ -244,9 +254,25 @@ export class InteractionController {
       activeTool === TOOLS.ARROW
     ) {
       this._mode = 'draw';
-      this._gesture = { tool: activeTool, startWorld: worldPt, draft: null };
+      const isConnector = activeTool === TOOLS.LINE || activeTool === TOOLS.ARROW;
+      const startSnap = isConnector
+        ? findNearestAnchor(worldPt, this.docStore.getAllObjects(), this.viewport.zoom)
+        : null;
+      const snappedStart = startSnap ? { x: startSnap.x, y: startSnap.y } : worldPt;
+      const startAnchor = startSnap ? { objectId: startSnap.objectId, anchor: startSnap.anchor } : null;
+      this._gesture = {
+        tool: activeTool,
+        startWorld: snappedStart,
+        startAnchor,
+        endAnchor: null,
+        draft: null,
+      };
       this.appState.update({ selectedIds: [] });
-      this.renderer.setOverlay({ hoveredObject: null });
+      this.renderer.setOverlay({
+        hoveredObject: null,
+        showSnapAnchors: isConnector,
+        activeAnchor: startSnap,
+      });
       return;
     }
 
@@ -290,6 +316,20 @@ export class InteractionController {
         preview: null,
       };
       this._setCursor('grabbing');
+      return;
+    }
+
+    if ((hitHandle === 'start' || hitHandle === 'end') && selectedObjects.length === 1) {
+      const target = selectedObjects[0];
+      this._mode = 'reconnect';
+      this._gesture = {
+        targetId: target.id,
+        endpoint: hitHandle,
+        original: structuredClone(target),
+        preview: null,
+      };
+      this._setCursor('crosshair');
+      this.renderer.setOverlay({ showSnapAnchors: true, activeAnchor: null });
       return;
     }
 
@@ -398,16 +438,51 @@ export class InteractionController {
       return;
     }
 
+    if (this._mode === 'reconnect') {
+      const { original, endpoint, targetId } = this._gesture;
+      const snap = findNearestAnchor(worldPt, this.docStore.getAllObjects(), this.viewport.zoom, {
+        excludeIds: [targetId],
+      });
+      const pt = snap ? { x: snap.x, y: snap.y } : worldPt;
+      const anchor = snap ? { objectId: snap.objectId, anchor: snap.anchor } : null;
+      const patch =
+        endpoint === 'start'
+          ? { x: pt.x, y: pt.y, startAnchor: anchor }
+          : { x2: pt.x, y2: pt.y, endAnchor: anchor };
+      const previews = new Map([[targetId, { ...original, ...patch }]]);
+      this._gesture.preview = [{ id: targetId, patch }];
+      this.renderer.setOverlay({
+        previewOverrides: previews,
+        showSnapAnchors: true,
+        activeAnchor: snap,
+      });
+      return;
+    }
+
     if (this._mode === 'move') {
       const dx = worldPt.x - this._gesture.startWorld.x;
       const dy = worldPt.y - this._gesture.startWorld.y;
+      const allObjects = this.docStore.getAllObjects();
       const previews = new Map();
       const entries = [];
       for (const orig of this._gesture.originals) {
         const patch = translateObjectPatch(orig, dx, dy);
         if (!patch) continue;
+        // Detach manually dragged connectors from old anchors.
+        if ((orig.type === 'line' || orig.type === 'arrow') && (orig.startAnchor || orig.endAnchor)) {
+          patch.startAnchor = null;
+          patch.endAnchor = null;
+        }
         previews.set(orig.id, { ...orig, ...patch });
         entries.push({ id: orig.id, patch });
+      }
+      const arrowUpdates = getConnectedArrowUpdates(previews, allObjects);
+      for (const update of arrowUpdates) {
+        const arrowObj = this.docStore.getObject(update.id);
+        if (arrowObj) {
+          previews.set(update.id, { ...arrowObj, ...update.patch });
+          entries.push(update);
+        }
       }
       this._gesture.previews = entries;
       this.renderer.setOverlay({ previewOverrides: previews });
@@ -417,6 +492,7 @@ export class InteractionController {
     if (this._mode === 'resize') {
       const dx = worldPt.x - this._gesture.startWorld.x;
       const dy = worldPt.y - this._gesture.startWorld.y;
+      const allObjects = this.docStore.getAllObjects();
       const nextBounds = computeResizedBounds(
         this._gesture.startBounds,
         this._gesture.handle,
@@ -432,6 +508,14 @@ export class InteractionController {
         previews.set(orig.id, { ...orig, ...patch });
         entries.push({ id: orig.id, patch });
       }
+      const arrowUpdates = getConnectedArrowUpdates(previews, allObjects);
+      for (const update of arrowUpdates) {
+        const arrowObj = this.docStore.getObject(update.id);
+        if (arrowObj) {
+          previews.set(update.id, { ...arrowObj, ...update.patch });
+          entries.push(update);
+        }
+      }
       this._gesture.previews = entries;
       this.renderer.setOverlay({ previewOverrides: previews });
       return;
@@ -443,9 +527,19 @@ export class InteractionController {
       if (event.shiftKey) {
         nextRotation = Math.round(nextRotation / ROTATE_SNAP_RAD) * ROTATE_SNAP_RAD;
       }
+      const allObjects = this.docStore.getAllObjects();
       const previews = new Map();
+      const entries = [{ id: this._gesture.targetId, patch: { rotation: nextRotation } }];
       previews.set(this._gesture.targetId, { ...this._gesture.original, rotation: nextRotation });
-      this._gesture.preview = nextRotation;
+      const arrowUpdates = getConnectedArrowUpdates(previews, allObjects);
+      for (const update of arrowUpdates) {
+        const arrowObj = this.docStore.getObject(update.id);
+        if (arrowObj) {
+          previews.set(update.id, { ...arrowObj, ...update.patch });
+          entries.push(update);
+        }
+      }
+      this._gesture.preview = entries;
       this.renderer.setOverlay({ previewOverrides: previews });
       return;
     }
@@ -506,17 +600,26 @@ export class InteractionController {
     }
 
     if (tool === TOOLS.LINE || tool === TOOLS.ARROW) {
+      const endSnap = findNearestAnchor(worldPt, this.docStore.getAllObjects(), this.viewport.zoom);
+      const targetPt = endSnap ? { x: endSnap.x, y: endSnap.y } : endPt;
+      const endAnchor = endSnap ? { objectId: endSnap.objectId, anchor: endSnap.anchor } : null;
       const draft = createBoardObject(tool, {
         x: startWorld.x,
         y: startWorld.y,
-        x2: endPt.x,
-        y2: endPt.y,
+        x2: targetPt.x,
+        y2: targetPt.y,
+        startAnchor: this._gesture.startAnchor || null,
+        endAnchor,
         strokeColor,
         fillColor: 'transparent',
         strokeWidth,
       });
       this._gesture.draft = draft;
-      this.renderer.setOverlay({ draftObject: draft });
+      this.renderer.setOverlay({
+        draftObject: draft,
+        showSnapAnchors: true,
+        activeAnchor: endSnap,
+      });
       return;
     }
 
@@ -605,9 +708,16 @@ export class InteractionController {
       return;
     }
 
+    if (activeTool === TOOLS.ARROW || activeTool === TOOLS.LINE) {
+      const snap = findNearestAnchor(worldPt, this.docStore.getAllObjects(), this.viewport.zoom);
+      this.renderer.setOverlay({ hoveredObject: null, showSnapAnchors: true, activeAnchor: snap });
+      this._setCursor('crosshair');
+      return;
+    }
+
     if (this._hoveredId !== null) {
       this._hoveredId = null;
-      this.renderer.setOverlay({ hoveredObject: null, eraserMode: false });
+      this.renderer.setOverlay({ hoveredObject: null, eraserMode: false, activeAnchor: null });
     }
     this._setCursor(activeTool === TOOLS.TEXT ? 'text' : 'crosshair');
   }
@@ -644,7 +754,7 @@ export class InteractionController {
 
     if (mode === 'draw' && gesture) {
       const draft = gesture.draft;
-      this.renderer.setOverlay({ draftObject: null });
+      this.renderer.setOverlay({ draftObject: null, activeAnchor: null });
 
       if (gesture.tool === TOOLS.STICKY) {
         const fillColor = this.appState.get('fillColor');
@@ -679,6 +789,13 @@ export class InteractionController {
       return;
     }
 
+    if (mode === 'reconnect' && gesture?.preview?.length) {
+      this.docStore.updateObjects(gesture.preview);
+      this.renderer.setOverlay({ previewOverrides: null, showSnapAnchors: false, activeAnchor: null });
+      this._setCursor('');
+      return;
+    }
+
     if ((mode === 'move' || mode === 'resize') && gesture?.previews?.length) {
       this.docStore.updateObjects(gesture.previews);
       this.renderer.setOverlay({ previewOverrides: null });
@@ -686,10 +803,8 @@ export class InteractionController {
       return;
     }
 
-    if (mode === 'rotate' && gesture && gesture.preview !== null) {
-      this.docStore.updateObjects([
-        { id: gesture.targetId, patch: { rotation: gesture.preview } },
-      ]);
+    if (mode === 'rotate' && gesture && Array.isArray(gesture.preview) && gesture.preview.length > 0) {
+      this.docStore.updateObjects(gesture.preview);
       this.renderer.setOverlay({ previewOverrides: null });
       this._setCursor('');
       return;
@@ -700,7 +815,13 @@ export class InteractionController {
       return;
     }
 
-    this.renderer.setOverlay({ previewOverrides: null, draftObject: null, marquee: null });
+    this.renderer.setOverlay({
+      previewOverrides: null,
+      draftObject: null,
+      marquee: null,
+      showSnapAnchors: this.appState.get('activeTool') === TOOLS.ARROW || this.appState.get('activeTool') === TOOLS.LINE,
+      activeAnchor: null,
+    });
     this._setCursor('');
   }
 

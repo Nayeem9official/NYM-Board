@@ -12,7 +12,50 @@ export const ALLOWED_OBJECT_TYPES = Object.freeze([
   'arrow',
   'text',
   'sticky',
+  'image',
 ]);
+
+export const ALLOWED_ANCHOR_SIDES = Object.freeze([
+  'top',
+  'right',
+  'bottom',
+  'left',
+  'center',
+]);
+
+export const ALLOWED_IMAGE_MIME_TYPES = Object.freeze([
+  'image/png',
+  'image/jpeg',
+  'image/webp',
+  'image/gif',
+]);
+
+export const MAX_IMAGE_BASE64_LENGTH = 640 * 1024;
+export const MAX_IMAGE_DIMENSION = 4096;
+const BASE64_PATTERN = /^[A-Za-z0-9+/]*={0,2}$/;
+
+export function isValidAnchorRef(anchor) {
+  if (anchor === null || anchor === undefined) {
+    return true;
+  }
+  if (typeof anchor !== 'object' || Array.isArray(anchor)) {
+    return false;
+  }
+  if (typeof anchor.objectId !== 'string' || anchor.objectId.length < 3 || anchor.objectId.length > 100) {
+    return false;
+  }
+  return ALLOWED_ANCHOR_SIDES.includes(anchor.anchor);
+}
+
+export function isValidImageBase64(value) {
+  return (
+    typeof value === 'string' &&
+    value.length >= 16 &&
+    value.length <= MAX_IMAGE_BASE64_LENGTH &&
+    value.length % 4 === 0 &&
+    BASE64_PATTERN.test(value)
+  );
+}
 
 export function isFiniteNumber(value) {
   return typeof value === 'number' && Number.isFinite(value);
@@ -111,20 +154,47 @@ export function validateBoardObject(candidate) {
     }
   }
 
-  if (
-    (candidate.type === 'line' || candidate.type === 'arrow') &&
-    (!isFiniteNumber(candidate.x2) || !isFiniteNumber(candidate.y2))
-  ) {
-    return { valid: false, reason: 'Line and arrow objects require finite x2 and y2 values.' };
+  if (candidate.type === 'line' || candidate.type === 'arrow') {
+    if (!isFiniteNumber(candidate.x2) || !isFiniteNumber(candidate.y2)) {
+      return { valid: false, reason: 'Line and arrow objects require finite x2 and y2 values.' };
+    }
+    if (!isValidAnchorRef(candidate.startAnchor) || !isValidAnchorRef(candidate.endAnchor)) {
+      return { valid: false, reason: 'Invalid connector anchor reference.' };
+    }
   }
 
   if (
     (candidate.type === 'rect' ||
       candidate.type === 'ellipse' ||
-      candidate.type === 'sticky') &&
+      candidate.type === 'sticky' ||
+      candidate.type === 'image') &&
     (!isFiniteNumber(candidate.width) || !isFiniteNumber(candidate.height))
   ) {
     return { valid: false, reason: 'Bounded object requires finite width and height.' };
+  }
+
+  if (candidate.type === 'image') {
+    if (candidate.width <= 0 || candidate.height <= 0 || candidate.width > 10000 || candidate.height > 10000) {
+      return { valid: false, reason: 'Image dimensions must be positive and within bounds.' };
+    }
+    if (!ALLOWED_IMAGE_MIME_TYPES.includes(candidate.mimeType)) {
+      return { valid: false, reason: 'Unsupported image MIME type (PNG, JPEG, WebP, or GIF only).' };
+    }
+    if (!isValidImageBase64(candidate.imageData)) {
+      return { valid: false, reason: 'Invalid or oversized image payload.' };
+    }
+    if (
+      candidate.naturalWidth !== undefined &&
+      (!isFiniteNumber(candidate.naturalWidth) || candidate.naturalWidth < 1 || candidate.naturalWidth > MAX_IMAGE_DIMENSION)
+    ) {
+      return { valid: false, reason: 'Invalid image naturalWidth.' };
+    }
+    if (
+      candidate.naturalHeight !== undefined &&
+      (!isFiniteNumber(candidate.naturalHeight) || candidate.naturalHeight < 1 || candidate.naturalHeight > MAX_IMAGE_DIMENSION)
+    ) {
+      return { valid: false, reason: 'Invalid image naturalHeight.' };
+    }
   }
 
   if (
@@ -167,6 +237,16 @@ export function sanitizeBoardObject(obj) {
   } else if (obj.type === 'line' || obj.type === 'arrow') {
     clean.x2 = obj.x2;
     clean.y2 = obj.y2;
+    if (obj.startAnchor && isValidAnchorRef(obj.startAnchor)) {
+      clean.startAnchor = { objectId: obj.startAnchor.objectId, anchor: obj.startAnchor.anchor };
+    } else {
+      clean.startAnchor = null;
+    }
+    if (obj.endAnchor && isValidAnchorRef(obj.endAnchor)) {
+      clean.endAnchor = { objectId: obj.endAnchor.objectId, anchor: obj.endAnchor.anchor };
+    } else {
+      clean.endAnchor = null;
+    }
   } else if (obj.type === 'rect' || obj.type === 'ellipse') {
     clean.width = obj.width;
     clean.height = obj.height;
@@ -178,6 +258,17 @@ export function sanitizeBoardObject(obj) {
   } else if (obj.type === 'text') {
     clean.text = typeof obj.text === 'string' ? obj.text : '';
     clean.fontSize = isFiniteNumber(obj.fontSize) ? clamp(obj.fontSize, 6, 200) : 18;
+  } else if (obj.type === 'image') {
+    clean.width = clamp(obj.width, 1, 10000);
+    clean.height = clamp(obj.height, 1, 10000);
+    clean.mimeType = obj.mimeType;
+    clean.imageData = obj.imageData;
+    clean.naturalWidth = isFiniteNumber(obj.naturalWidth)
+      ? Math.round(clamp(obj.naturalWidth, 1, MAX_IMAGE_DIMENSION))
+      : Math.round(clean.width);
+    clean.naturalHeight = isFiniteNumber(obj.naturalHeight)
+      ? Math.round(clamp(obj.naturalHeight, 1, MAX_IMAGE_DIMENSION))
+      : Math.round(clean.height);
   }
 
   return clean;

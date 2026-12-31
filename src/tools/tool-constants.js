@@ -9,6 +9,7 @@ export const TOOLS = Object.freeze({
   ARROW: 'arrow',
   TEXT: 'text',
   STICKY: 'sticky',
+  IMAGE: 'image',
 });
 
 export const TOOL_DEFINITIONS = Object.freeze([
@@ -19,9 +20,10 @@ export const TOOL_DEFINITIONS = Object.freeze([
   { id: TOOLS.RECT, label: 'Rectangle', shortcut: 'R', icon: 'rect', group: 'shapes' },
   { id: TOOLS.ELLIPSE, label: 'Ellipse', shortcut: 'O', icon: 'ellipse', group: 'shapes' },
   { id: TOOLS.LINE, label: 'Line', shortcut: 'L', icon: 'line', group: 'shapes' },
-  { id: TOOLS.ARROW, label: 'Arrow', shortcut: 'A', icon: 'arrow', group: 'shapes' },
+  { id: TOOLS.ARROW, label: 'Connector Arrow', shortcut: 'A', icon: 'arrow', group: 'shapes' },
   { id: TOOLS.TEXT, label: 'Text', shortcut: 'T', icon: 'text', group: 'content' },
   { id: TOOLS.STICKY, label: 'Sticky Note', shortcut: 'S', icon: 'sticky', group: 'content' },
+  { id: TOOLS.IMAGE, label: 'Import Image', shortcut: 'I', icon: 'image', group: 'content' },
 ]);
 
 export const SHORTCUT_TO_TOOL = Object.freeze(

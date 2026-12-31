@@ -21,6 +21,7 @@ export class AppState extends EventTarget {
       editingObjectId: null,
       inspectorOpen: false,
       exportMenuOpen: false,
+      exportBackground: 'solid',
       roomModalOpen: false,
       boardsModalOpen: false,
       shortcutsModalOpen: false,

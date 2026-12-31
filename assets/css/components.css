@@ -509,6 +509,75 @@
   background: var(--color-border);
 }
 
+.dropdown-section {
+  padding: 6px 8px 4px;
+}
+
+.dropdown-section__label {
+  display: block;
+  margin-bottom: 5px;
+  font-size: 0.6875rem;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  color: var(--color-text-muted);
+}
+
+.segmented-toggle {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 2px;
+  padding: 2px;
+  background: var(--color-surface-muted);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+}
+
+.segmented-toggle__btn {
+  height: 26px;
+  padding: 0 6px;
+  font-size: 0.6875rem;
+  font-weight: 500;
+  color: var(--color-text-secondary);
+  border-radius: 4px;
+  transition: background-color var(--duration-fast) var(--ease-out),
+    color var(--duration-fast) var(--ease-out);
+}
+
+.segmented-toggle__btn:hover {
+  color: var(--color-text);
+}
+
+.segmented-toggle__btn[aria-pressed='true'] {
+  background: var(--color-surface);
+  color: var(--color-text);
+  font-weight: 600;
+  box-shadow: var(--shadow-sm);
+}
+
+.dropdown-item__meta {
+  margin-left: auto;
+  font-size: 0.6875rem;
+  color: var(--color-text-muted);
+}
+
+.canvas-stage[data-drop-active='true']::after {
+  content: 'Drop image to place on board';
+  position: absolute;
+  inset: 14px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: var(--text-base);
+  font-weight: 600;
+  color: var(--color-accent);
+  background: rgba(37, 99, 235, 0.06);
+  border: 2px dashed var(--color-accent);
+  border-radius: var(--radius-lg);
+  pointer-events: none;
+  z-index: 25;
+}
+
 /* Inline Canvas Text & Sticky Editor */
 .inline-editor {
   position: absolute;
@@ -594,6 +663,14 @@
   background-color: #fee2e2;
 }
 
+[data-swatch-color='#ede9fe'] {
+  background-color: #ede9fe;
+}
+
+[data-swatch-color='#ffedd5'] {
+  background-color: #ffedd5;
+}
+
 [data-peer-color='#7c3aed'] {
   background-color: #7c3aed;
 }
@@ -652,6 +729,14 @@
 
 .inline-editor--sticky[data-fill-color='#fee2e2'] {
   background-color: #fee2e2;
+}
+
+.inline-editor--sticky[data-fill-color='#ede9fe'] {
+  background-color: #ede9fe;
+}
+
+.inline-editor--sticky[data-fill-color='#ffedd5'] {
+  background-color: #ffedd5;
 }
 
 /* Local Save Status Indicator */

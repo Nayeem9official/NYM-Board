@@ -17,6 +17,15 @@ export const STROKE_PALETTE = Object.freeze([
   '#dc2626',
 ]);
 
+export const STICKY_PALETTE = Object.freeze([
+  '#fef3c7', // Butter
+  '#d1fae5', // Mint
+  '#dbeafe', // Sky
+  '#fee2e2', // Rose
+  '#ede9fe', // Lavender
+  '#ffedd5', // Peach
+]);
+
 export const FILL_PALETTE = Object.freeze([
   'transparent',
   '#ffffff',
@@ -24,6 +33,8 @@ export const FILL_PALETTE = Object.freeze([
   '#d1fae5',
   '#fef3c7',
   '#fee2e2',
+  '#ede9fe',
+  '#ffedd5',
 ]);
 
 export const DEFAULT_STYLE = Object.freeze({

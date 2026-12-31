@@ -10,8 +10,11 @@ import { CanvasRenderer } from '../canvas/canvas-renderer.js';
 import {
   downloadDocumentJson,
   downloadDocumentPng,
+  downloadDocumentSvg,
   importJsonIntoDocStore,
 } from '../canvas/exporter.js';
+import { createBoardObject, OBJECT_TYPES } from '../objects/document-schema.js';
+import { prepareImageBlobForBoard } from '../utils/image-import.js';
 import { DocStore } from '../collaboration/doc-store.js';
 import { CollabSession } from '../collaboration/collab-session.js';
 import {
@@ -124,6 +127,7 @@ function bootstrap() {
   let editingIsNew = false;
   let editingInitialText = '';
   let lastReadOnlyToastAt = 0;
+  let pendingImageWorldPt = null;
 
   function notifyReadOnlyBlocked() {
     const now = Date.now();
@@ -428,6 +432,8 @@ function bootstrap() {
       if (orig.type === 'line' || orig.type === 'arrow') {
         copy.x2 = orig.x2 + offset;
         copy.y2 = orig.y2 + offset;
+        copy.startAnchor = null;
+        copy.endAnchor = null;
       }
       clones.push(copy);
     }
@@ -453,11 +459,31 @@ function bootstrap() {
         if (appState.get('editingObjectId')) {
           commitTextEdit();
         }
+        if (toolId === TOOLS.IMAGE) {
+          pendingImageWorldPt = null;
+          appState.update({ exportMenuOpen: false });
+          shell.imageImportInput.click();
+          return;
+        }
         appState.update({ activeTool: toolId, exportMenuOpen: false });
         if (toolId !== TOOLS.SELECT) {
           appState.update({ selectedIds: [] });
         }
         interactions?.syncSelectionOverlay();
+      },
+      onRequestImageImport(worldPt = null) {
+        if (docStore.isReadOnly()) {
+          notifyReadOnlyBlocked();
+          return;
+        }
+        pendingImageWorldPt = worldPt;
+        appState.update({ exportMenuOpen: false });
+        shell.imageImportInput.click();
+      },
+      onImportImageFile(file, dropWorldPt = null) {
+        const targetPt = dropWorldPt || pendingImageWorldPt;
+        pendingImageWorldPt = null;
+        importImageBlob(file, targetPt);
       },
       onRenameBoard(nextTitle) {
         if (docStore.isReadOnly()) {
@@ -534,11 +560,26 @@ function bootstrap() {
         const next = typeof forceValue === 'boolean' ? forceValue : !appState.get('exportMenuOpen');
         appState.update({ exportMenuOpen: next });
       },
+      onSetExportBackground(mode) {
+        const allowed = mode === 'grid' || mode === 'transparent' ? mode : 'solid';
+        appState.update({ exportBackground: allowed });
+      },
       onExportPng() {
         appState.update({ exportMenuOpen: false });
-        downloadDocumentPng(docStore)
+        const background = appState.get('exportBackground') || 'solid';
+        downloadDocumentPng(docStore, { scale: 2, background })
           .then((filename) => shell.showToast(`Exported ${filename}`))
           .catch(() => shell.showToast('Failed to export PNG'));
+      },
+      onExportSvg() {
+        appState.update({ exportMenuOpen: false });
+        try {
+          const background = appState.get('exportBackground') || 'solid';
+          const filename = downloadDocumentSvg(docStore, { background });
+          shell.showToast(`Exported ${filename}`);
+        } catch {
+          shell.showToast('Failed to export SVG');
+        }
       },
       onExportJson() {
         appState.update({ exportMenuOpen: false });
@@ -773,6 +814,14 @@ function bootstrap() {
       onReadOnlyBlocked() {
         notifyReadOnlyBlocked();
       },
+      onRequestImageImport(worldPt) {
+        if (docStore.isReadOnly()) {
+          notifyReadOnlyBlocked();
+          return;
+        }
+        pendingImageWorldPt = worldPt;
+        shell.imageImportInput.click();
+      },
     },
   });
 
@@ -862,6 +911,81 @@ function bootstrap() {
     await activateBoard(preferredId, { flushCurrent: false, createIfMissing: true });
     await refreshBoardsList();
   });
+
+  async function importImageBlob(blob, worldPt = null) {
+    if (docStore.isReadOnly()) {
+      notifyReadOnlyBlocked();
+      return;
+    }
+    try {
+      const prepared = await prepareImageBlobForBoard(blob);
+      const center = worldPt || viewport.screenToWorld(renderer.width / 2, renderer.height / 2);
+      const imageObj = createBoardObject(OBJECT_TYPES.IMAGE, {
+        x: center.x - prepared.width / 2,
+        y: center.y - prepared.height / 2,
+        width: prepared.width,
+        height: prepared.height,
+        mimeType: prepared.mimeType,
+        imageData: prepared.imageData,
+        naturalWidth: prepared.naturalWidth,
+        naturalHeight: prepared.naturalHeight,
+      });
+      docStore.addObject(imageObj);
+      appState.update({ selectedIds: [imageObj.id], activeTool: TOOLS.SELECT });
+      interactions.syncSelectionOverlay();
+      shell.showToast('Image added to board');
+    } catch (err) {
+      shell.showToast(err?.message || 'Could not import image');
+    }
+  }
+
+  const handlePaste = (event) => {
+    if (isEditableTarget(event.target) || !event.clipboardData) {
+      return;
+    }
+    const items = Array.from(event.clipboardData.items || []);
+    const imageItem = items.find((item) => item.kind === 'file' && item.type.startsWith('image/'));
+    if (!imageItem) {
+      return;
+    }
+    const file = imageItem.getAsFile();
+    if (!file) {
+      return;
+    }
+    event.preventDefault();
+    const pointer = appState.get('pointerWorld');
+    importImageBlob(file, pointer);
+  };
+  window.addEventListener('paste', handlePaste);
+
+  const handleDragOver = (event) => {
+    const hasFiles = Array.from(event.dataTransfer?.types || []).includes('Files');
+    if (!hasFiles) {
+      return;
+    }
+    event.preventDefault();
+    shell.canvasStage.dataset.dropActive = 'true';
+  };
+  const handleDragLeave = (event) => {
+    if (event.target === shell.canvasStage || !shell.canvasStage.contains(event.relatedTarget)) {
+      delete shell.canvasStage.dataset.dropActive;
+    }
+  };
+  const handleDrop = (event) => {
+    delete shell.canvasStage.dataset.dropActive;
+    const files = Array.from(event.dataTransfer?.files || []);
+    const imageFile = files.find((f) => f.type.startsWith('image/'));
+    if (!imageFile) {
+      return;
+    }
+    event.preventDefault();
+    const rect = shell.canvas.getBoundingClientRect();
+    const worldPt = viewport.screenToWorld(event.clientX - rect.left, event.clientY - rect.top);
+    importImageBlob(imageFile, worldPt);
+  };
+  shell.canvasStage.addEventListener('dragover', handleDragOver);
+  shell.canvasStage.addEventListener('dragleave', handleDragLeave);
+  shell.canvasStage.addEventListener('drop', handleDrop);
 
   const handleGlobalClick = () => {
     if (appState.get('exportMenuOpen')) {
@@ -1027,6 +1151,11 @@ function bootstrap() {
           notifyReadOnlyBlocked();
           return;
         }
+        if (mappedTool === TOOLS.IMAGE) {
+          pendingImageWorldPt = null;
+          shell.imageImportInput.click();
+          return;
+        }
         appState.update({ activeTool: mappedTool });
         if (mappedTool !== TOOLS.SELECT) {
           appState.update({ selectedIds: [] });
@@ -1046,6 +1175,10 @@ function bootstrap() {
   window.addEventListener('beforeunload', () => {
     persistence.flush().catch(() => {});
     window.removeEventListener('click', handleGlobalClick);
+    window.removeEventListener('paste', handlePaste);
+    shell.canvasStage.removeEventListener('dragover', handleDragOver);
+    shell.canvasStage.removeEventListener('dragleave', handleDragLeave);
+    shell.canvasStage.removeEventListener('drop', handleDrop);
     document.removeEventListener('visibilitychange', handleVisibilityChange);
     window.removeEventListener('pagehide', handlePageHide);
     window.removeEventListener('hashchange', handleHashChange);

@@ -60,7 +60,8 @@ export function getRawLocalBounds(obj) {
     }
     case 'rect':
     case 'ellipse':
-    case 'sticky': {
+    case 'sticky':
+    case 'image': {
       const x1 = obj.x;
       const x2 = obj.x + obj.width;
       const y1 = obj.y;
@@ -211,7 +212,133 @@ export function getTransformHandles(bounds, zoom = 1, includeRotate = false) {
 }
 
 export function canRotateObject(obj) {
-  return obj && (obj.type === 'rect' || obj.type === 'ellipse' || obj.type === 'sticky' || obj.type === 'text');
+  return (
+    obj &&
+    (obj.type === 'rect' ||
+      obj.type === 'ellipse' ||
+      obj.type === 'sticky' ||
+      obj.type === 'text' ||
+      obj.type === 'image')
+  );
+}
+
+export function isConnectableObject(obj) {
+  return (
+    Boolean(obj) &&
+    (obj.type === 'rect' || obj.type === 'ellipse' || obj.type === 'sticky' || obj.type === 'image')
+  );
+}
+
+export function getArrowEndpointHandles(obj) {
+  if (!obj || (obj.type !== 'line' && obj.type !== 'arrow')) {
+    return null;
+  }
+  return {
+    start: { x: obj.x, y: obj.y },
+    end: { x: obj.x2, y: obj.y2 },
+  };
+}
+
+export function getConnectionAnchors(obj) {
+  if (!isConnectableObject(obj)) {
+    return [];
+  }
+  const b = getObjectLocalBounds(obj);
+  const raw = [
+    { anchor: 'top', x: b.cx, y: b.minY },
+    { anchor: 'right', x: b.maxX, y: b.cy },
+    { anchor: 'bottom', x: b.cx, y: b.maxY },
+    { anchor: 'left', x: b.minX, y: b.cy },
+  ];
+  return raw.map((pt) => {
+    const world = toWorldPoint({ x: pt.x, y: pt.y }, obj);
+    return { objectId: obj.id, anchor: pt.anchor, x: world.x, y: world.y };
+  });
+}
+
+export function resolveAnchorPoint(anchorRef, objectsById) {
+  if (!anchorRef || !objectsById) {
+    return null;
+  }
+  const target = objectsById instanceof Map ? objectsById.get(anchorRef.objectId) : objectsById[anchorRef.objectId];
+  if (!isConnectableObject(target)) {
+    return null;
+  }
+  if (anchorRef.anchor === 'center') {
+    const b = getObjectLocalBounds(target);
+    return toWorldPoint({ x: b.cx, y: b.cy }, target);
+  }
+  const match = getConnectionAnchors(target).find((pt) => pt.anchor === anchorRef.anchor);
+  return match ? { x: match.x, y: match.y } : null;
+}
+
+export function findNearestAnchor(worldPt, objects, zoom = 1, { maxDistancePx = 20, excludeIds = null } = {}) {
+  const safeZoom = Math.max(0.1, zoom);
+  const threshold = maxDistancePx / safeZoom;
+  const excluded = excludeIds instanceof Set ? excludeIds : new Set(excludeIds || []);
+  let best = null;
+
+  for (const obj of objects || []) {
+    if (!isConnectableObject(obj) || excluded.has(obj.id)) {
+      continue;
+    }
+    const anchors = getConnectionAnchors(obj);
+    for (const anchor of anchors) {
+      const distance = Math.hypot(worldPt.x - anchor.x, worldPt.y - anchor.y);
+      if (distance <= threshold && (!best || distance < best.distance)) {
+        best = { ...anchor, distance };
+      }
+    }
+  }
+
+  return best;
+}
+
+export function getConnectedArrowUpdates(previewMap, allObjects) {
+  if (!previewMap || previewMap.size === 0 || !Array.isArray(allObjects)) {
+    return [];
+  }
+
+  const objectsById = new Map();
+  for (const obj of allObjects) {
+    objectsById.set(obj.id, previewMap.get(obj.id) || obj);
+  }
+
+  const updates = [];
+  for (const obj of allObjects) {
+    if ((obj.type !== 'line' && obj.type !== 'arrow') || previewMap.has(obj.id)) {
+      continue;
+    }
+    const startRef = obj.startAnchor;
+    const endRef = obj.endAnchor;
+    const startMoved = Boolean(startRef && previewMap.has(startRef.objectId));
+    const endMoved = Boolean(endRef && previewMap.has(endRef.objectId));
+    if (!startMoved && !endMoved) {
+      continue;
+    }
+
+    const patch = {};
+    if (startMoved) {
+      const pt = resolveAnchorPoint(startRef, objectsById);
+      if (pt) {
+        patch.x = pt.x;
+        patch.y = pt.y;
+      }
+    }
+    if (endMoved) {
+      const pt = resolveAnchorPoint(endRef, objectsById);
+      if (pt) {
+        patch.x2 = pt.x;
+        patch.y2 = pt.y;
+      }
+    }
+
+    if (Object.keys(patch).length > 0) {
+      updates.push({ id: obj.id, patch });
+    }
+  }
+
+  return updates;
 }
 
 export function hitTestHandle(worldPt, selectedObjects, zoom = 1) {
@@ -224,6 +351,17 @@ export function hitTestHandle(worldPt, selectedObjects, zoom = 1) {
 
   if (isSingle) {
     const obj = selectedObjects[0];
+    if (obj.type === 'line' || obj.type === 'arrow') {
+      const endpoints = getArrowEndpointHandles(obj);
+      if (Math.hypot(worldPt.x - endpoints.start.x, worldPt.y - endpoints.start.y) <= hitRadius) {
+        return 'start';
+      }
+      if (Math.hypot(worldPt.x - endpoints.end.x, worldPt.y - endpoints.end.y) <= hitRadius) {
+        return 'end';
+      }
+      return null;
+    }
+
     const localPt = toLocalPoint(worldPt, obj);
     const localBounds = getObjectLocalBounds(obj);
     const includeRotate = canRotateObject(obj);
@@ -304,7 +442,8 @@ export function hitTestObject(worldPt, obj, zoom = 1) {
       const inInner = pt.x > b.minX + tol && pt.x < b.maxX - tol && pt.y > b.minY + tol && pt.y < b.maxY - tol;
       return inOuter && !inInner;
     }
-    case 'sticky': {
+    case 'sticky':
+    case 'image': {
       const b = getObjectLocalBounds(obj);
       return pt.x >= b.minX && pt.x <= b.maxX && pt.y >= b.minY && pt.y <= b.maxY;
     }
@@ -415,7 +554,8 @@ export function resizeObjectPatch(obj, startBounds, nextBounds) {
   switch (obj.type) {
     case 'rect':
     case 'ellipse':
-    case 'sticky': {
+    case 'sticky':
+    case 'image': {
       const relX = (obj.x - startBounds.minX) * sx;
       const relY = (obj.y - startBounds.minY) * sy;
       return {
@@ -479,6 +619,9 @@ export function getCursorForHandle(handle) {
       return 'ew-resize';
     case 'rotate':
       return 'grab';
+    case 'start':
+    case 'end':
+      return 'crosshair';
     default:
       return null;
   }
