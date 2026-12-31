@@ -7,7 +7,7 @@ import worker, {
   isValidRoomId,
   validateClientSignalingMessage,
 } from '../../worker/signaling.js';
-import { MAX_MESSAGE_BYTES } from '../../worker/constants.js';
+import { MAX_MESSAGE_BYTES, ALLOWED_ORIGINS } from '../../worker/constants.js';
 
 class MockWorkerSocket {
   constructor() {
@@ -158,10 +158,33 @@ describe('worker/signaling', () => {
     expect(missingOrigin.status).toBe(403);
 
     const badRoom = await worker.fetch(
-      new Request('https://signal.example/ws?room=bad&peerId=peer_a111'),
+      new Request('https://signal.example/ws?room=bad&peerId=peer_a111', {
+        headers: { Origin: 'https://nym-board.pages.dev' },
+      }),
       {},
     );
     expect(badRoom.status).toBe(400);
+
+    // Default ALLOWED_ORIGINS fallback permits both production origins and blocks unlisted origins.
+    expect(isOriginAllowed('https://nym-board.pages.dev', ALLOWED_ORIGINS)).toBe(true);
+    expect(isOriginAllowed('https://nayeem9official.github.io', ALLOWED_ORIGINS)).toBe(true);
+    expect(isOriginAllowed('https://evil.example', ALLOWED_ORIGINS)).toBe(false);
+
+    const defaultBlocked = await worker.fetch(
+      new Request('https://signal.example/ws?room=room-1234&peerId=peer_a111', {
+        headers: { Origin: 'https://evil.example', Upgrade: 'websocket' },
+      }),
+      {},
+    );
+    expect(defaultBlocked.status).toBe(403);
+
+    const defaultGhPages = await worker.fetch(
+      new Request('https://signal.example/ws?room=bad&peerId=peer_a111', {
+        headers: { Origin: 'https://nayeem9official.github.io' },
+      }),
+      {},
+    );
+    expect(defaultGhPages.status).toBe(400);
 
     const nonWs = await worker.fetch(
       new Request('https://signal.example/ws?room=room-1234&peerId=peer_a111', {

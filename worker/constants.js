@@ -20,6 +20,7 @@ export const INVITE_CLOCK_SKEW_SECONDS = 60;
 export const PROCESSED_REQUEST_RETENTION_SECONDS = 600; // 10x freshness window
 export const CONSUMED_TOKEN_RETENTION_SECONDS = 86400 * 30;
 export const DEFAULT_ISSUER = 'https://nym-board-signaling.nym-tech.workers.dev';
+export const ALLOWED_ORIGINS = 'https://nym-board.pages.dev,https://nayeem9official.github.io';
 
 export const WORKER_SECURITY_HEADERS = Object.freeze({
   'X-Content-Type-Options': 'nosniff',

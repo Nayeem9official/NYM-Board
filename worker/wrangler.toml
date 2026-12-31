@@ -11,10 +11,11 @@ bindings = [
 tag = "v1"
 new_sqlite_classes = ["SignalingRoom"]
 
-# Production GitHub Pages origin (scheme + host only: NO /NYM-Board/ subpath, NO trailing slash).
-# Public site URL: https://nayeem9official.github.io/NYM-Board/
+# Production origins (scheme + host only: NO /NYM-Board/ subpath, NO trailing slash).
+# Cloudflare Pages: https://nym-board.pages.dev
+# GitHub Pages:     https://nayeem9official.github.io/NYM-Board/
 [vars]
-ALLOWED_ORIGINS = "https://nayeem9official.github.io"
+ALLOWED_ORIGINS = "https://nym-board.pages.dev,https://nayeem9official.github.io"
 
 # Local development environment (run with: npx wrangler dev --env dev)
 [env.dev]

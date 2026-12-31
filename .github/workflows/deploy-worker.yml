@@ -1,8 +1,11 @@
 name: Deploy NYM Board Signaling Worker
 
-# Manual trigger only so pushing to main never unexpectedly deploys or touches Cloudflare.
-# Run safely from GitHub Mobile/Browser: Actions -> Deploy NYM Board Signaling Worker -> Run workflow.
+# Automatically deploys on push to main using repository secrets CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID.
+# Also supports manual runs (dry-run or live) from Actions -> Deploy NYM Board Signaling Worker.
 on:
+  push:
+    branches:
+      - main
   workflow_dispatch:
     inputs:
       dry_run:
@@ -48,6 +51,7 @@ jobs:
           set -euo pipefail
           test -f worker/wrangler.toml
           test -f worker/signaling.js
+          test -f worker/constants.js
 
           # Enforce separate Worker name (do not overwrite other NYM TECH Workers).
           grep -qE '^name = "nym-board-signaling"$' worker/wrangler.toml
@@ -57,8 +61,8 @@ jobs:
           grep -qE '^tag = "v1"$' worker/wrangler.toml
           grep -qE '^new_sqlite_classes = \["SignalingRoom"\]$' worker/wrangler.toml
 
-          # Enforce exact GitHub Pages production origin (no /NYM-Board/ subpath, no trailing slash).
-          grep -qE '^ALLOWED_ORIGINS = "https://nayeem9official\.github\.io"$' worker/wrangler.toml
+          # Enforce exact production origins (no /NYM-Board/ subpath, no trailing slash).
+          grep -qE '^ALLOWED_ORIGINS = "https://nym-board\.pages\.dev,https://nayeem9official\.github\.io"$' worker/wrangler.toml
 
           echo "worker/wrangler.toml guardrails passed."
 
@@ -69,11 +73,11 @@ jobs:
         run: bun run test
 
       - name: Wrangler dry-run check (no live deployment)
-        if: ${{ inputs.dry_run }}
-        run: bun run wrangler deploy --config worker/wrangler.toml --dry-run
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+        run: npx wrangler deploy --config worker/wrangler.toml --dry-run
 
       - name: Verify required GitHub Secrets are present (values never printed)
-        if: ${{ !inputs.dry_run }}
+        if: ${{ github.event_name == 'push' || !inputs.dry_run }}
         env:
           HAS_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN != '' }}
           HAS_ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID != '' }}
@@ -88,19 +92,19 @@ jobs:
             exit 1
           fi
 
-      - name: Deploy Worker via local Wrangler (Bun lockfile)
-        if: ${{ !inputs.dry_run }}
+      - name: Deploy Worker via local Wrangler
+        if: ${{ github.event_name == 'push' || !inputs.dry_run }}
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-        run: bun run wrangler deploy --config worker/wrangler.toml
+        run: npx wrangler deploy --config worker/wrangler.toml
 
-      - name: Post-deploy smoke tests (/health, Origin validation & ws welcome handshake)
-        if: ${{ !inputs.dry_run }}
+      - name: Post-deploy smoke tests (/health, /api/auth/pubkey, Origin validation & unauthenticated WS 401)
+        if: ${{ github.event_name == 'push' || !inputs.dry_run }}
         env:
           INPUT_URL: ${{ inputs.worker_url }}
           DEFAULT_WORKER_URL: https://nym-board-signaling.nym-tech.workers.dev
-          ALLOWED_ORIGIN: https://nayeem9official.github.io
+          ALLOWED_ORIGINS: https://nym-board.pages.dev,https://nayeem9official.github.io
         run: |
           set -euo pipefail
           TARGET_URL="${INPUT_URL:-$DEFAULT_WORKER_URL}"

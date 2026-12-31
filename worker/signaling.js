@@ -47,6 +47,7 @@ import {
   PROCESSED_REQUEST_RETENTION_SECONDS,
   CONSUMED_TOKEN_RETENTION_SECONDS,
   DEFAULT_ISSUER,
+  ALLOWED_ORIGINS,
   WORKER_SECURITY_HEADERS,
 } from './constants.js';
 
@@ -1907,7 +1908,7 @@ export default {
       return textSecurityResponse('Not found.', 404);
     }
 
-    if (!isOriginAllowed(origin, env?.ALLOWED_ORIGINS)) {
+    if (!isOriginAllowed(origin, env?.ALLOWED_ORIGINS ?? ALLOWED_ORIGINS)) {
       return textSecurityResponse('Origin not allowed.', 403);
     }
 
