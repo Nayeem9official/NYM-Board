@@ -192,6 +192,9 @@ export function validateProtocolMessage(raw) {
         return { valid: false, reason: 'Invalid awareness cursor coordinates.' };
       }
     }
+    if (p.laser !== undefined && typeof p.laser !== 'boolean') {
+      return { valid: false, reason: 'Invalid awareness laser flag.' };
+    }
     return { valid: true, message: raw };
   }
 

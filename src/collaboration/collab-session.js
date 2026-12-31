@@ -797,8 +797,8 @@ export class CollabSession {
     this._startTransports();
   }
 
-  setLocalCursor(worldPoint) {
-    this.awareness.setLocalCursor(worldPoint);
+  setLocalCursor(worldPoint, options) {
+    this.awareness.setLocalCursor(worldPoint, options);
   }
 
   clearLocalCursor() {

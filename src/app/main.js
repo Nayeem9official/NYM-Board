@@ -8,11 +8,13 @@ import { AppState } from './app-state.js';
 import { Viewport, ZOOM_STEP } from '../canvas/viewport.js';
 import { CanvasRenderer } from '../canvas/canvas-renderer.js';
 import { MinimapRenderer } from '../canvas/minimap-renderer.js';
+import { PresentationController } from '../canvas/presentation-controller.js';
 import { imageCache } from '../canvas/image-cache.js';
 import {
   downloadDocumentJson,
   downloadDocumentPng,
   downloadDocumentSvg,
+  exportDocumentToMermaid,
   importJsonIntoDocStore,
 } from '../canvas/exporter.js';
 import { createBoardObject, OBJECT_TYPES } from '../objects/document-schema.js';
@@ -157,6 +159,7 @@ function bootstrap() {
   imageCache.setAssetStore(persistence);
 
   const viewport = new Viewport();
+  let presentation = null;
 
   let renderer;
   let minimap;
@@ -591,7 +594,7 @@ function bootstrap() {
     docStore,
     callbacks: {
       onSelectTool(toolId) {
-        if (docStore.isReadOnly() && toolId !== TOOLS.HAND && toolId !== TOOLS.SELECT) {
+        if (docStore.isReadOnly() && toolId !== TOOLS.HAND && toolId !== TOOLS.SELECT && toolId !== TOOLS.LASER) {
           notifyReadOnlyBlocked();
           return;
         }
@@ -779,6 +782,61 @@ function bootstrap() {
         } catch {
           shell.showToast('Failed to export JSON');
         }
+      },
+      async onExportMermaid() {
+        appState.update({ exportMenuOpen: false });
+        try {
+          const mermaid = exportDocumentToMermaid(docStore, { direction: 'LR' });
+          if (navigator.clipboard?.writeText) {
+            await navigator.clipboard.writeText(mermaid);
+            shell.showToast('Copied Mermaid.js flowchart to clipboard');
+          } else {
+            const blob = new Blob([mermaid], { type: 'text/plain;charset=utf-8' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = 'diagram.mmd';
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            URL.revokeObjectURL(url);
+            shell.showToast('Downloaded Mermaid.js flowchart (.mmd)');
+          }
+        } catch {
+          shell.showToast('Could not copy Mermaid.js syntax');
+        }
+      },
+      onStartPresentation() {
+        if (appState.get('editingObjectId')) {
+          commitTextEdit();
+        }
+        const selected = appState.get('selectedIds') || [];
+        const startFrame = selected.find((id) => docStore.getObject(id)?.type === 'frame') || null;
+        appState.update({ exportMenuOpen: false, inspectorOpen: false, selectedIds: [] });
+        const result = presentation?.start(startFrame);
+        if (!result?.started) {
+          shell.showToast(result?.reason || 'Add at least one Frame (F) to present slides.');
+        }
+      },
+      onStopPresentation() {
+        presentation?.stop({ restoreCamera: true });
+        if (appState.get('activeTool') === TOOLS.LASER) {
+          appState.update({ activeTool: docStore.isReadOnly() ? TOOLS.HAND : TOOLS.SELECT });
+        }
+      },
+      onPresentationPrev() {
+        presentation?.prev();
+      },
+      onPresentationNext() {
+        presentation?.next();
+      },
+      onTogglePresentationLaser() {
+        const nextTool =
+          appState.get('activeTool') === TOOLS.LASER
+            ? (docStore.isReadOnly() ? TOOLS.HAND : TOOLS.SELECT)
+            : TOOLS.LASER;
+        appState.update({ activeTool: nextTool });
+        interactions?.syncSelectionOverlay();
       },
       onImportJsonFile(file) {
         appState.update({ exportMenuOpen: false });
@@ -1219,6 +1277,20 @@ function bootstrap() {
       renderer.requestRender();
     },
   });
+  presentation = new PresentationController({
+    viewport,
+    renderer,
+    getDocStore: () => docStore,
+    onStateChange(pState) {
+      appState.update({
+        isPresenting: pState.active,
+        slideIndex: pState.index,
+        slideTotal: pState.total,
+        slideLabel: pState.label,
+        zoom: viewport.zoom,
+      });
+    },
+  });
   appState.update({ zoom: viewport.zoom });
 
   interactions = new InteractionController({
@@ -1241,7 +1313,12 @@ function bootstrap() {
         positionInlineEditor();
       },
       onPointerWorldMove(worldPt) {
-        collab?.setLocalCursor(worldPt);
+        const isLaser = appState.get('activeTool') === TOOLS.LASER;
+        collab?.setLocalCursor(worldPt, { laser: isLaser });
+      },
+      onLaserPoint(worldPt) {
+        renderer.pushLaserPoint('local', worldPt, '#ef4444');
+        collab?.setLocalCursor(worldPt, { laser: true });
       },
       onPointerLeave() {
         collab?.clearLocalCursor();
@@ -1322,6 +1399,11 @@ function bootstrap() {
     },
     onAwarenessChange(snapshot) {
       renderer.setOverlay({ remoteCursors: snapshot.remotePeers });
+      for (const peer of snapshot.remotePeers || []) {
+        if (peer?.laser && peer?.cursor) {
+          renderer.pushLaserPoint(peer.peerId, peer.cursor, '#ef4444');
+        }
+      }
     },
     onRemoteSync() {
       const nextTitle = docStore.getTitle(DEFAULT_BOARD_TITLE);
@@ -1538,6 +1620,37 @@ function bootstrap() {
 
   // Keyboard Navigation & Shortcuts
   window.addEventListener('keydown', (event) => {
+    if (event.key === 'F5') {
+      event.preventDefault();
+      if (presentation?.isActive()) {
+        presentation.stop({ restoreCamera: true });
+      } else {
+        const result = presentation?.start();
+        if (!result?.started) {
+          shell.showToast(result?.reason || 'Add at least one Frame (F) to present slides.');
+        }
+      }
+      return;
+    }
+
+    if (presentation?.isActive() && !isEditableTarget(event.target)) {
+      if (event.key === 'ArrowRight' || event.key === 'PageDown' || event.code === 'Space') {
+        event.preventDefault();
+        presentation.next();
+        return;
+      }
+      if (event.key === 'ArrowLeft' || event.key === 'PageUp') {
+        event.preventDefault();
+        presentation.prev();
+        return;
+      }
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        presentation.stop({ restoreCamera: true });
+        return;
+      }
+    }
+
     if (event.key === 'Escape') {
       if (appState.get('exportMenuOpen')) {
         appState.update({ exportMenuOpen: false });
@@ -1651,7 +1764,7 @@ function bootstrap() {
 
       const mappedTool = SHORTCUT_TO_TOOL[lowerKey];
       if (mappedTool) {
-        if (docStore.isReadOnly() && mappedTool !== TOOLS.HAND && mappedTool !== TOOLS.SELECT) {
+        if (docStore.isReadOnly() && mappedTool !== TOOLS.HAND && mappedTool !== TOOLS.SELECT && mappedTool !== TOOLS.LASER) {
           notifyReadOnlyBlocked();
           return;
         }
@@ -1696,6 +1809,7 @@ function bootstrap() {
     collab?.destroy();
     persistence.destroy();
     interactions.destroy();
+    presentation?.destroy();
     minimap?.destroy();
     renderer.destroy();
     shell.destroy();

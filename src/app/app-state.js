@@ -59,6 +59,10 @@ export class AppState extends EventTarget {
       minimapOpen: true,
       isOffline: false,
       pwaInstallAvailable: false,
+      isPresenting: false,
+      slideIndex: 0,
+      slideTotal: 0,
+      slideLabel: '',
       collabError: null,
     };
   }

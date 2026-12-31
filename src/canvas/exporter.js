@@ -1,5 +1,6 @@
 import { createDocumentEnvelope } from '../objects/document-schema.js';
 import {
+  getObjectBounds,
   getObjectLocalBounds,
   getSelectionBounds,
   getStickyTextInset,
@@ -367,6 +368,178 @@ export function downloadDocumentSvg(docStore, options = {}) {
   const filename = `${sanitizeFilename(docStore.getTitle())}.svg`;
   triggerDownload(blob, filename);
   return filename;
+}
+
+function escapeMermaidLabel(raw, fallback = 'Node') {
+  const text = String(raw ?? '')
+    .replace(/%%\{/g, '%')
+    .replace(/[\r\n]+/g, ' ')
+    .replace(/"/g, '&quot;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/[|[\]{}()#]/g, '')
+    .trim()
+    .slice(0, 80);
+  return text || fallback;
+}
+
+function findEnclosingObject(pt, candidates, maxDistance = 26) {
+  let best = null;
+  let bestDist = Infinity;
+  for (const obj of candidates) {
+    const b = getObjectBounds(obj);
+    const inside =
+      pt.x >= b.minX - 6 && pt.x <= b.maxX + 6 && pt.y >= b.minY - 6 && pt.y <= b.maxY + 6;
+    if (inside) {
+      return obj;
+    }
+    const dx = Math.max(b.minX - pt.x, 0, pt.x - b.maxX);
+    const dy = Math.max(b.minY - pt.y, 0, pt.y - b.maxY);
+    const dist = Math.hypot(dx, dy);
+    if (dist <= maxDistance && dist < bestDist) {
+      bestDist = dist;
+      best = obj;
+    }
+  }
+  return best;
+}
+
+function pointInsideFrame(pt, frame) {
+  const b = getObjectBounds(frame);
+  return pt.x >= b.minX && pt.x <= b.maxX && pt.y >= b.minY && pt.y <= b.maxY;
+}
+
+/**
+ * Converts connected Frames, Shapes, Sticky Notes, Text, and Arrows/Lines into clean
+ * Mermaid.js flowchart syntax suitable for GitHub READMEs and Notion pages.
+ */
+export function exportDocumentToMermaid(docStore, { direction = 'LR' } = {}) {
+  const safeDir = ['LR', 'RL', 'TB', 'TD', 'BT'].includes(direction) ? direction : 'LR';
+  const objects = docStore.getAllObjects();
+  const frames = objects.filter((o) => o && o.type === 'frame');
+  const nodeShapes = objects.filter(
+    (o) => o && (o.type === 'rect' || o.type === 'ellipse' || o.type === 'sticky'),
+  );
+  const textObjects = objects.filter((o) => o && o.type === 'text' && String(o.text || '').trim());
+  const connectors = objects.filter((o) => o && (o.type === 'arrow' || o.type === 'line'));
+
+  // Associate standalone text objects inside a rect/ellipse as that shape's label
+  const consumedTextIds = new Set();
+  const labelForShape = new Map();
+  for (const shape of nodeShapes) {
+    if (shape.type === 'sticky') {
+      labelForShape.set(shape.id, escapeMermaidLabel(shape.text, 'Note'));
+      continue;
+    }
+    const b = getObjectBounds(shape);
+    const insideTexts = textObjects.filter((t) => {
+      if (consumedTextIds.has(t.id)) return false;
+      const tb = getObjectBounds(t);
+      return tb.cx >= b.minX && tb.cx <= b.maxX && tb.cy >= b.minY && tb.cy <= b.maxY;
+    });
+    if (insideTexts.length > 0) {
+      for (const t of insideTexts) consumedTextIds.add(t.id);
+      labelForShape.set(
+        shape.id,
+        escapeMermaidLabel(insideTexts.map((t) => t.text).join(' '), shape.type === 'ellipse' ? 'Circle' : 'Box'),
+      );
+    } else {
+      labelForShape.set(shape.id, shape.type === 'ellipse' ? 'Node' : 'Step');
+    }
+  }
+
+  const standaloneNodes = [
+    ...nodeShapes,
+    ...textObjects.filter((t) => !consumedTextIds.has(t.id)),
+  ];
+
+  if (standaloneNodes.length === 0 && frames.length === 0) {
+    return `flowchart ${safeDir}\n  N1["Empty Board"]`;
+  }
+
+  const nodeIdMap = new Map();
+  let nodeCounter = 0;
+  const getNodeId = (objId) => {
+    if (!nodeIdMap.has(objId)) {
+      nodeCounter += 1;
+      nodeIdMap.set(objId, `N${nodeCounter}`);
+    }
+    return nodeIdMap.get(objId);
+  };
+
+  const renderNodeLine = (obj, indent = '  ') => {
+    const nid = getNodeId(obj.id);
+    if (obj.type === 'ellipse') {
+      return `${indent}${nid}(["${labelForShape.get(obj.id) || 'Node'}"])`;
+    }
+    if (obj.type === 'sticky') {
+      return `${indent}${nid}[["${labelForShape.get(obj.id) || 'Note'}"]]`;
+    }
+    if (obj.type === 'text') {
+      return `${indent}${nid}["${escapeMermaidLabel(obj.text, 'Text')}"]`;
+    }
+    return `${indent}${nid}["${labelForShape.get(obj.id) || 'Step'}"]`;
+  };
+
+  const lines = [`flowchart ${safeDir}`];
+  const groupedNodeIds = new Set();
+
+  // Emit Frames as Mermaid subgraphs containing enclosed nodes
+  frames.forEach((frame, idx) => {
+    const subId = `F${idx + 1}`;
+    const subTitle = escapeMermaidLabel(frame.label, `Section ${idx + 1}`);
+    const members = standaloneNodes.filter((n) => {
+      if (groupedNodeIds.has(n.id)) return false;
+      const nb = getObjectBounds(n);
+      return pointInsideFrame({ x: nb.cx, y: nb.cy }, frame);
+    });
+    lines.push(`  subgraph ${subId}["${subTitle}"]`);
+    if (members.length === 0) {
+      lines.push(`    ${subId}_EMPTY["${subTitle}"]`);
+    } else {
+      for (const m of members) {
+        groupedNodeIds.add(m.id);
+        lines.push(renderNodeLine(m, '    '));
+      }
+    }
+    lines.push('  end');
+  });
+
+  // Emit ungrouped top-level nodes
+  for (const node of standaloneNodes) {
+    if (!groupedNodeIds.has(node.id)) {
+      lines.push(renderNodeLine(node, '  '));
+    }
+  }
+
+  // Emit edges from anchored or proximity-snapped connectors
+  const edgeKeys = new Set();
+  for (const conn of connectors) {
+    const startObj =
+      (conn.startAnchor?.objectId && nodeIdMap.has(conn.startAnchor.objectId)
+        ? standaloneNodes.find((n) => n.id === conn.startAnchor.objectId)
+        : null) || findEnclosingObject({ x: conn.x, y: conn.y }, standaloneNodes);
+
+    const endObj =
+      (conn.endAnchor?.objectId && nodeIdMap.has(conn.endAnchor.objectId)
+        ? standaloneNodes.find((n) => n.id === conn.endAnchor.objectId)
+        : null) || findEnclosingObject({ x: conn.x2, y: conn.y2 }, standaloneNodes);
+
+    if (!startObj || !endObj || startObj.id === endObj.id) {
+      continue;
+    }
+    const fromId = getNodeId(startObj.id);
+    const toId = getNodeId(endObj.id);
+    const op = conn.type === 'arrow' ? '-->' : '---';
+    const key = `${fromId}:${op}:${toId}`;
+    if (edgeKeys.has(key)) {
+      continue;
+    }
+    edgeKeys.add(key);
+    lines.push(`  ${fromId} ${op} ${toId}`);
+  }
+
+  return lines.join('\n');
 }
 
 export function parseAndValidateImportJson(rawText) {

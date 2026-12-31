@@ -189,6 +189,29 @@ const ICON_PATHS = Object.freeze({
     ['polyline', { points: '9 11 12 14 15 11' }],
     ['line', { x1: '12', y1: '18', x2: '12.01', y2: '18' }],
   ],
+  laser: [
+    ['circle', { cx: '12', cy: '12', r: '3' }],
+    ['circle', { cx: '12', cy: '12', r: '7.5' }],
+    ['line', { x1: '12', y1: '2', x2: '12', y2: '4.5' }],
+    ['line', { x1: '12', y1: '19.5', x2: '12', y2: '22' }],
+    ['line', { x1: '2', y1: '12', x2: '4.5', y2: '12' }],
+    ['line', { x1: '19.5', y1: '12', x2: '22', y2: '12' }],
+  ],
+  play: [
+    ['polygon', { points: '6 4 20 12 6 20 6 4' }],
+  ],
+  chevronLeft: [
+    ['polyline', { points: '15 18 9 12 15 6' }],
+  ],
+  chevronRight: [
+    ['polyline', { points: '9 18 15 12 9 6' }],
+  ],
+  mermaid: [
+    ['rect', { x: '3', y: '4', width: '7', height: '6', rx: '1.5' }],
+    ['rect', { x: '14', y: '14', width: '7', height: '6', rx: '1.5' }],
+    ['path', { d: 'M10 7h3a2 2 0 0 1 2 2v5' }],
+    ['polyline', { points: '13 12 15 14 17 12' }],
+  ],
 });
 
 export function createIcon(name) {

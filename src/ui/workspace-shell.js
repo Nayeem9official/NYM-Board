@@ -270,6 +270,19 @@ export class WorkspaceShell {
           },
           [createIcon('fileJson'), el('span', { text: 'Export JSON' })],
         ),
+        el(
+          'button',
+          {
+            className: 'dropdown-item',
+            attrs: { type: 'button', role: 'menuitem' },
+            events: { click: () => this.callbacks.onExportMermaid?.() },
+          },
+          [
+            createIcon('mermaid'),
+            el('span', { text: 'Copy Mermaid.js' }),
+            el('span', { className: 'dropdown-item__meta', text: 'Flowchart' }),
+          ],
+        ),
         el('div', { className: 'dropdown-sep', attrs: { role: 'separator' } }),
         this.importImageMenuBtn,
         this.importJsonMenuBtn,
@@ -322,6 +335,20 @@ export class WorkspaceShell {
       [createIcon('share'), el('span', { text: 'Room' })],
     );
 
+    this.presentBtn = el(
+      'button',
+      {
+        className: 'present-btn',
+        attrs: {
+          type: 'button',
+          title: 'Present frames as slides (F5)',
+          'aria-label': 'Present frames as slides',
+        },
+        events: { click: () => this.callbacks.onStartPresentation?.() },
+      },
+      [createIcon('play'), el('span', { className: 'present-btn__label', text: 'Present' })],
+    );
+
     this.securityBadge = el('span', {
       className: 'security-badge',
       attrs: { hidden: true, 'aria-live': 'polite' },
@@ -352,6 +379,7 @@ export class WorkspaceShell {
         this.saveStatusBtn,
         this.roomBadge,
         this.installAppBtn,
+        this.presentBtn,
         this.inspectorToggleBtn,
         el('div', { className: 'menu-anchor' }, [
           this.exportMenuBtn,
@@ -623,6 +651,65 @@ export class WorkspaceShell {
     this.boardsModalBackdrop = this._buildBoardsModal();
     this.shortcutsModalBackdrop = this._buildShortcutsModal();
 
+    // Presentation Mode Floating Navigation Bar
+    this.presPrevBtn = el(
+      'button',
+      {
+        className: 'presentation-bar__btn',
+        attrs: { type: 'button', title: 'Previous slide (Left Arrow)', 'aria-label': 'Previous slide' },
+        events: { click: () => this.callbacks.onPresentationPrev?.() },
+      },
+      [createIcon('chevronLeft')],
+    );
+    this.presLabel = el('span', { className: 'presentation-bar__label', text: '1 / 1' });
+    this.presNextBtn = el(
+      'button',
+      {
+        className: 'presentation-bar__btn',
+        attrs: { type: 'button', title: 'Next slide (Right Arrow)', 'aria-label': 'Next slide' },
+        events: { click: () => this.callbacks.onPresentationNext?.() },
+      },
+      [createIcon('chevronRight')],
+    );
+    this.presLaserBtn = el(
+      'button',
+      {
+        className: 'presentation-bar__btn',
+        attrs: {
+          type: 'button',
+          title: 'Toggle laser pointer (K)',
+          'aria-label': 'Toggle laser pointer',
+          'aria-pressed': 'false',
+        },
+        events: { click: () => this.callbacks.onTogglePresentationLaser?.() },
+      },
+      [createIcon('laser'), el('span', { text: 'Laser' })],
+    );
+    this.presExitBtn = el(
+      'button',
+      {
+        className: 'presentation-bar__btn',
+        attrs: { type: 'button', title: 'Exit presentation (Esc)', 'aria-label': 'Exit presentation' },
+        events: { click: () => this.callbacks.onStopPresentation?.() },
+      },
+      [createIcon('close'), el('span', { text: 'Exit' })],
+    );
+    this.presentationBar = el(
+      'div',
+      {
+        className: 'presentation-bar',
+        attrs: { role: 'toolbar', 'aria-label': 'Slide presentation controls', hidden: true },
+      },
+      [
+        this.presPrevBtn,
+        this.presLabel,
+        this.presNextBtn,
+        el('div', { className: 'presentation-bar__divider', attrs: { 'aria-hidden': 'true' } }),
+        this.presLaserBtn,
+        this.presExitBtn,
+      ],
+    );
+
     // Toast Region
     this.toastRegion = el('div', {
       className: 'toast-region',
@@ -638,6 +725,7 @@ export class WorkspaceShell {
       bottomLeft,
       this.minimap,
       bottomRight,
+      this.presentationBar,
       this.roomModalBackdrop,
       this.boardsModalBackdrop,
       this.shortcutsModalBackdrop,
@@ -1801,10 +1889,26 @@ export class WorkspaceShell {
     if (this.minimapToggleBtn) {
       this.minimapToggleBtn.setAttribute('aria-pressed', String(Boolean(state.minimapOpen)));
     }
+    if (this.presentationBar) {
+      const presenting = Boolean(state.isPresenting);
+      this.presentationBar.hidden = !presenting;
+      if (presenting) {
+        this.root.dataset.presenting = 'true';
+        const idx = Math.max(0, Number(state.slideIndex) || 0);
+        const total = Math.max(1, Number(state.slideTotal) || 1);
+        const label = state.slideLabel ? ` · ${state.slideLabel}` : '';
+        this.presLabel.textContent = `${idx + 1} / ${total}${label}`;
+        this.presPrevBtn.disabled = idx <= 0;
+        this.presNextBtn.disabled = idx >= total - 1;
+        this.presLaserBtn.setAttribute('aria-pressed', String(state.activeTool === 'laser'));
+      } else {
+        delete this.root.dataset.presenting;
+      }
+    }
 
     for (const [toolId, button] of this._toolButtons.entries()) {
       button.setAttribute('aria-pressed', String(toolId === state.activeTool));
-      button.disabled = isReadOnly && toolId !== 'hand' && toolId !== 'select';
+      button.disabled = isReadOnly && toolId !== 'hand' && toolId !== 'select' && toolId !== 'laser';
     }
 
     for (const [color, swatch] of this._strokeSwatches.entries()) {

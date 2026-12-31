@@ -93,6 +93,10 @@
   cursor: text;
 }
 
+.canvas-stage[data-tool='laser'] .canvas-stage__surface {
+  cursor: crosshair;
+}
+
 .canvas-stage__surface[data-cursor='default'] {
   cursor: default;
 }
@@ -136,20 +140,74 @@
 /* Left Floating Dark Tool Dock */
 .tool-dock {
   position: absolute;
-  top: 50%;
+  top: calc(var(--topbar-height) + (100% - var(--topbar-height) - 48px) / 2);
   left: var(--space-3);
   transform: translateY(-50%);
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: var(--space-1);
-  padding: 6px;
+  gap: 3px;
+  padding: 5px;
   width: var(--dock-width);
+  max-height: calc(100% - var(--topbar-height) - 72px);
   background: var(--color-toolbar-bg);
   border: 1px solid var(--color-toolbar-border);
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-toolbar);
   z-index: var(--z-hud);
+}
+
+/* Keep all tools cleanly visible with generous top/bottom clearance on 720px–820px laptop screens */
+@media (min-width: 769px) and (max-height: 820px) {
+  .tool-dock {
+    width: 46px;
+    gap: 2px;
+    padding: 4px;
+  }
+
+  .tool-dock .tool-btn {
+    width: 34px;
+    height: 32px;
+  }
+
+  .tool-dock .tool-btn svg {
+    width: 15px;
+    height: 15px;
+  }
+
+  .tool-dock .dock-divider {
+    margin: 2px 0;
+  }
+}
+
+/* Presentation Mode Floating Navigation Bar */
+.presentation-bar {
+  position: fixed;
+  left: 50%;
+  bottom: calc(var(--space-4) + env(safe-area-inset-bottom));
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  background: var(--color-toolbar-bg);
+  border: 1px solid var(--color-toolbar-border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-toolbar);
+  z-index: 40;
+  max-width: calc(100vw - 24px);
+}
+
+.presentation-bar[hidden] {
+  display: none;
+}
+
+.app-shell[data-presenting='true'] .tool-dock,
+.app-shell[data-presenting='true'] .selection-bar,
+.app-shell[data-presenting='true'] .inspector,
+.app-shell[data-presenting='true'] .hud-bottom-left,
+.app-shell[data-presenting='true'] .minimap {
+  display: none;
 }
 
 /* Contextual Quick Action Bar (Selection) */
@@ -207,7 +265,7 @@
   border: 1px solid var(--color-border);
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-md);
-  z-index: var(--z-hud);
+  z-index: calc(var(--z-hud) + 2);
 }
 
 .inspector[hidden] {
@@ -334,6 +392,7 @@
     transform: translateX(-50%);
     flex-direction: row;
     width: auto;
+    max-height: none;
     max-width: calc(100vw - var(--space-3));
     overflow-x: auto;
     scrollbar-width: none;

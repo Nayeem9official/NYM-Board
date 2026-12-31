@@ -64,6 +64,7 @@ export class AwarenessStore {
     this._onBroadcast = onBroadcast;
 
     this._localCursor = null;
+    this._localLaser = false;
     this._remotePeers = new Map();
     this._listeners = new Set();
 
@@ -130,22 +131,26 @@ export class AwarenessStore {
     ];
   }
 
-  buildPresencePayload(cursor = this._localCursor) {
+  buildPresencePayload(cursor = this._localCursor, laser = this._localLaser) {
     const validCursor =
       cursor && isFiniteNumber(cursor.x) && isFiniteNumber(cursor.y)
         ? { x: Math.round(cursor.x * 10) / 10, y: Math.round(cursor.y * 10) / 10 }
         : null;
 
-    return {
+    const payload = {
       peerId: this.profile.peerId,
       name: this.profile.name,
       color: this.profile.color,
       cursor: validCursor,
       ts: Date.now(),
     };
+    if (laser && validCursor) {
+      payload.laser = true;
+    }
+    return payload;
   }
 
-  setLocalCursor(worldPoint) {
+  setLocalCursor(worldPoint, { laser = false } = {}) {
     if (this._destroyed) {
       return;
     }
@@ -156,7 +161,8 @@ export class AwarenessStore {
     }
 
     this._localCursor = { x: worldPoint.x, y: worldPoint.y };
-    this._scheduleBroadcast(false);
+    this._localLaser = Boolean(laser);
+    this._scheduleBroadcast(Boolean(laser));
   }
 
   clearLocalCursor() {
@@ -164,6 +170,7 @@ export class AwarenessStore {
       return;
     }
     this._localCursor = null;
+    this._localLaser = false;
     this._scheduleBroadcast(true);
   }
 
@@ -223,6 +230,7 @@ export class AwarenessStore {
           ? payload.color
           : existing?.color || pickCollaboratorColor(peerId),
       cursor,
+      laser: Boolean(payload.laser && cursor),
       transport: transport === 'webrtc' ? 'webrtc' : existing?.transport || transport,
       lastSeen: now,
     };

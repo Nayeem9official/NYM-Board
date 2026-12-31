@@ -605,4 +605,78 @@ export function renderAlignmentGuides(ctx, guides = [], zoom = 1) {
   ctx.restore();
 }
 
+export const LASER_TRAIL_TTL_MS = 750;
 
+export function renderLaserTrails(ctx, trailsMap, now = performance.now(), zoom = 1) {
+  if (!trailsMap || trailsMap.size === 0) {
+    return false;
+  }
+  const safeZoom = Math.max(0.1, zoom);
+  const invScale = 1 / safeZoom;
+  let hasActive = false;
+
+  ctx.save();
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+
+  for (const [peerId, entry] of trailsMap.entries()) {
+    const pts = (entry.points || []).filter((p) => now - p.t < LASER_TRAIL_TTL_MS);
+    if (pts.length === 0) {
+      trailsMap.delete(peerId);
+      continue;
+    }
+    entry.points = pts;
+    hasActive = true;
+
+    const color = entry.color || '#ef4444';
+
+    // Fading glowing ribbon segments
+    for (let i = 1; i < pts.length; i += 1) {
+      const p0 = pts[i - 1];
+      const p1 = pts[i];
+      const ageRatio = Math.max(0, 1 - (now - p1.t) / LASER_TRAIL_TTL_MS);
+      if (ageRatio <= 0) continue;
+
+      ctx.strokeStyle = color;
+      ctx.globalAlpha = ageRatio * 0.28;
+      ctx.lineWidth = (9 * ageRatio + 2) * invScale;
+      ctx.beginPath();
+      ctx.moveTo(p0.x, p0.y);
+      ctx.lineTo(p1.x, p1.y);
+      ctx.stroke();
+
+      ctx.strokeStyle = '#ffffff';
+      ctx.globalAlpha = ageRatio * 0.9;
+      ctx.lineWidth = Math.max(1, 2.6 * ageRatio) * invScale;
+      ctx.beginPath();
+      ctx.moveTo(p0.x, p0.y);
+      ctx.lineTo(p1.x, p1.y);
+      ctx.stroke();
+    }
+
+    // Crisp glowing tip dot
+    const tip = pts[pts.length - 1];
+    const tipAlpha = Math.max(0, 1 - (now - tip.t) / LASER_TRAIL_TTL_MS);
+    if (tipAlpha > 0) {
+      ctx.globalAlpha = tipAlpha * 0.35;
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.arc(tip.x, tip.y, 10 * invScale, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.globalAlpha = tipAlpha;
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.arc(tip.x, tip.y, 4.5 * invScale, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.arc(tip.x, tip.y, 2 * invScale, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  ctx.restore();
+  return hasActive;
+}

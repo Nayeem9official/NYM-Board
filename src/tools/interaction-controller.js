@@ -210,6 +210,13 @@ export class InteractionController {
       return;
     }
 
+    if (activeTool === TOOLS.LASER) {
+      this._mode = 'laser';
+      this._gesture = {};
+      this.callbacks.onLaserPoint?.(worldPt);
+      return;
+    }
+
     if (this.docStore.isReadOnly()) {
       this.callbacks.onReadOnlyBlocked?.();
       return;
@@ -443,6 +450,16 @@ export class InteractionController {
       this.viewport.panBy(dx, dy);
       this._gesture.lastScreen = screenPt;
       this.renderer.requestRender();
+      return;
+    }
+
+    if (this._mode === 'laser') {
+      this.callbacks.onLaserPoint?.(worldPt);
+      return;
+    }
+
+    if (!this._mode && this.appState.get('activeTool') === TOOLS.LASER && event.buttons === 0) {
+      this.callbacks.onLaserPoint?.(worldPt);
       return;
     }
 

@@ -343,7 +343,7 @@ async function runTests() {
     });
 
     await record('Keyboard shortcuts and modal focus management', async () => {
-      await page.locator('#board-canvas').click({ position: { x: 40, y: 40 } });
+      await page.locator('#board-canvas').click({ position: { x: 180, y: 120 } });
       await page.keyboard.press('p');
       assert.equal(await page.locator('button[data-tool="pen"]').getAttribute('aria-pressed'), 'true');
       await page.keyboard.press('v');
@@ -368,7 +368,38 @@ async function runTests() {
       assert.equal(await page.locator('#shortcuts-modal-title').isVisible(), false);
     });
 
-    await record('Responsive layouts (tablet 820x1180 & mobile 390x844)', async () => {
+    await record('Responsive layouts & non-overlapping HUD (desktop 1280x720, tablet 820x1180 & mobile 390x844)', async () => {
+      const checkNoDockOverlap = async (label) => {
+        const overlaps = await page.evaluate(() => {
+          const rect = (sel) => {
+            const node = document.querySelector(sel);
+            if (!node) return null;
+            const cs = getComputedStyle(node);
+            if (cs.display === 'none' || cs.visibility === 'hidden' || node.hidden) return null;
+            const r = node.getBoundingClientRect();
+            return r.width > 0 && r.height > 0 ? r : null;
+          };
+          const intersects = (a, b) =>
+            Boolean(a && b && a.left < b.right - 1 && a.right > b.left + 1 && a.top < b.bottom - 1 && a.bottom > b.top + 1);
+          const dock = rect('.tool-dock');
+          const hits = [];
+          for (const sel of ['.topbar', '.hud-bottom-left', '.hud-bottom-right', '.minimap']) {
+            if (intersects(dock, rect(sel))) {
+              hits.push(`.tool-dock overlaps ${sel}`);
+            }
+          }
+          if (intersects(rect('.minimap'), rect('.hud-bottom-right'))) {
+            hits.push('.minimap overlaps .hud-bottom-right');
+          }
+          return hits;
+        });
+        assert.equal(overlaps.length, 0, `${label}: ${overlaps.join(', ')}`);
+      };
+
+      await page.setViewportSize({ width: 1280, height: 720 });
+      await page.waitForTimeout(100);
+      await checkNoDockOverlap('1280x720');
+
       for (const vp of [
         { width: 820, height: 1180 },
         { width: 390, height: 844 },
@@ -381,8 +412,21 @@ async function runTests() {
         assert.equal(overflow, false, `Horizontal overflow at ${vp.width}x${vp.height}`);
         assert.equal(await page.locator('#board-canvas').isVisible(), true);
         assert.equal(await page.locator('.tool-dock').isVisible(), true);
+        await checkNoDockOverlap(`${vp.width}x${vp.height}`);
       }
       await page.setViewportSize({ width: 1280, height: 720 });
+    });
+
+    await record('Signature tools (Mermaid export menuitem, Laser Pointer & Present button)', async () => {
+      await page.locator('button[aria-label="Export or import board"]').click();
+      assert.equal(await page.getByRole('menuitem', { name: /Mermaid/i }).isVisible(), true);
+      await page.keyboard.press('Escape');
+
+      await page.locator('button[data-tool="laser"]').click();
+      assert.equal(await page.locator('button[data-tool="laser"]').getAttribute('aria-pressed'), 'true');
+      await page.locator('button[data-tool="select"]').click();
+
+      assert.equal(await page.locator('button[aria-label="Present frames as slides"]').isVisible(), true);
     });
 
     await record('Real-time collaboration E2E (two same-browser tabs via BroadcastChannel)', async () => {

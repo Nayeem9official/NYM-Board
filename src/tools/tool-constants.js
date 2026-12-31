@@ -1,6 +1,7 @@
 export const TOOLS = Object.freeze({
   SELECT: 'select',
   HAND: 'hand',
+  LASER: 'laser',
   PEN: 'pen',
   ERASER: 'eraser',
   RECT: 'rect',
@@ -16,6 +17,7 @@ export const TOOLS = Object.freeze({
 export const TOOL_DEFINITIONS = Object.freeze([
   { id: TOOLS.SELECT, label: 'Select', shortcut: 'V', icon: 'select', group: 'primary' },
   { id: TOOLS.HAND, label: 'Pan Canvas', shortcut: 'H', icon: 'hand', group: 'primary' },
+  { id: TOOLS.LASER, label: 'Laser Pointer', shortcut: 'K', icon: 'laser', group: 'primary' },
   { id: TOOLS.PEN, label: 'Pen', shortcut: 'P', icon: 'pen', group: 'draw' },
   { id: TOOLS.ERASER, label: 'Eraser', shortcut: 'E', icon: 'eraser', group: 'draw' },
   { id: TOOLS.RECT, label: 'Rectangle', shortcut: 'R', icon: 'rect', group: 'shapes' },

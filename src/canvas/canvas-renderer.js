@@ -4,6 +4,7 @@ import {
   renderRemoteCursors,
   renderSnapGuides,
   renderAlignmentGuides,
+  renderLaserTrails,
 } from './object-renderer.js';
 import { getObjectBounds } from '../objects/object-geometry.js';
 import { imageCache } from './image-cache.js';
@@ -73,6 +74,7 @@ export class CanvasRenderer {
     this._cursorRafId = null;
     this._destroyed = false;
     this._lastViewportKey = '';
+    this._laserTrails = new Map();
     this._overlay = {
       draftObject: null,
       previewOverrides: null,
@@ -183,6 +185,34 @@ export class CanvasRenderer {
     }
   }
 
+  pushLaserPoint(peerId, worldPoint, color = '#ef4444') {
+    if (!peerId || !worldPoint || !Number.isFinite(worldPoint.x) || !Number.isFinite(worldPoint.y)) {
+      return;
+    }
+    const now = performance.now();
+    let entry = this._laserTrails.get(peerId);
+    if (!entry) {
+      entry = { color, points: [] };
+      this._laserTrails.set(peerId, entry);
+    }
+    entry.color = color || '#ef4444';
+    const last = entry.points[entry.points.length - 1];
+    if (last && Math.hypot(worldPoint.x - last.x, worldPoint.y - last.y) < 1.2 && now - last.t < 24) {
+      last.t = now;
+    } else {
+      entry.points.push({ x: worldPoint.x, y: worldPoint.y, t: now });
+      if (entry.points.length > 64) {
+        entry.points.shift();
+      }
+    }
+    this.requestCursorRender();
+  }
+
+  clearLaserTrails() {
+    this._laserTrails.clear();
+    this.requestCursorRender();
+  }
+
   render() {
     const ctx = this.ctx;
     if (!ctx) {
@@ -232,14 +262,27 @@ export class CanvasRenderer {
     octx.clearRect(0, 0, this.width, this.height);
 
     const cursors = this._overlay.remoteCursors;
-    if (Array.isArray(cursors) && cursors.length > 0) {
+    const hasCursors = Array.isArray(cursors) && cursors.length > 0;
+    const hasTrails = this._laserTrails.size > 0;
+    let trailsStillActive = false;
+
+    if (hasCursors || hasTrails) {
       octx.translate(this.viewport.offsetX, this.viewport.offsetY);
       octx.scale(this.viewport.zoom, this.viewport.zoom);
-      renderRemoteCursors(octx, cursors, this.viewport.zoom);
+      if (hasCursors) {
+        renderRemoteCursors(octx, cursors, this.viewport.zoom);
+      }
+      if (hasTrails) {
+        trailsStillActive = renderLaserTrails(octx, this._laserTrails, performance.now(), this.viewport.zoom);
+      }
     }
 
     octx.restore();
     this.lastRenderStats.cursorRenderCount += 1;
+
+    if (trailsStillActive && !this._destroyed) {
+      this.requestCursorRender();
+    }
   }
 
   _renderDotGrid(ctx) {
