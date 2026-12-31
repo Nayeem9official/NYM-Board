@@ -54,6 +54,11 @@ export class AppState extends EventTarget {
       hostFeedback: '',
       hostFeedbackTone: 'info',
       generatedInviteLink: '',
+      isEncrypted: false,
+      e2eeKeyFragment: '',
+      minimapOpen: true,
+      isOffline: false,
+      pwaInstallAvailable: false,
       collabError: null,
     };
   }

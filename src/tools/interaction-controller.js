@@ -13,6 +13,7 @@ import {
   normalizeBounds,
   findNearestAnchor,
   getConnectedArrowUpdates,
+  computeSmartAlignmentGuides,
 } from '../objects/object-geometry.js';
 
 const MIN_DRAW_DISTANCE = 3;
@@ -23,7 +24,7 @@ function constrainShapePoint(start, end, tool) {
   const dx = end.x - start.x;
   const dy = end.y - start.y;
 
-  if (tool === TOOLS.RECT || tool === TOOLS.ELLIPSE || tool === TOOLS.STICKY) {
+  if (tool === TOOLS.RECT || tool === TOOLS.ELLIPSE || tool === TOOLS.STICKY || tool === TOOLS.FRAME) {
     const side = Math.max(Math.abs(dx), Math.abs(dy));
     return {
       x: start.x + (dx < 0 ? -side : side),
@@ -295,12 +296,23 @@ export class InteractionController {
       this._gesture = { tool: TOOLS.STICKY, startWorld: worldPt, draft: null };
       this.appState.update({ selectedIds: [] });
       this.renderer.setOverlay({ hoveredObject: null });
+      return;
+    }
+
+    if (activeTool === TOOLS.FRAME) {
+      this._mode = 'draw';
+      this._gesture = { tool: TOOLS.FRAME, startWorld: worldPt, draft: null };
+      this.appState.update({ selectedIds: [] });
+      this.renderer.setOverlay({ hoveredObject: null });
     }
   }
 
   _beginSelectGesture(event, worldPt) {
     const selectedObjects = this._getSelectedObjects();
-    const hitHandle = hitTestHandle(worldPt, selectedObjects, this.viewport.zoom);
+    const anySelectedLocked = selectedObjects.some((obj) => obj.locked);
+    const hitHandle = anySelectedLocked
+      ? null
+      : hitTestHandle(worldPt, selectedObjects, this.viewport.zoom);
 
     if (hitHandle === 'rotate' && selectedObjects.length === 1) {
       const target = selectedObjects[0];
@@ -371,8 +383,14 @@ export class InteractionController {
 
       const moveOriginals = nextIds
         .map((id) => this.docStore.getObject(id))
-        .filter(Boolean)
+        .filter((obj) => Boolean(obj) && !obj.locked)
         .map((obj) => structuredClone(obj));
+
+      if (moveOriginals.length === 0) {
+        this._setCursor('default');
+        this.callbacks.onObjectLockedBlocked?.();
+        return;
+      }
 
       this._mode = 'move';
       this._gesture = {
@@ -460,9 +478,33 @@ export class InteractionController {
     }
 
     if (this._mode === 'move') {
-      const dx = worldPt.x - this._gesture.startWorld.x;
-      const dy = worldPt.y - this._gesture.startWorld.y;
+      let dx = worldPt.x - this._gesture.startWorld.x;
+      let dy = worldPt.y - this._gesture.startWorld.y;
       const allObjects = this.docStore.getAllObjects();
+      const movingIds = new Set(this._gesture.originals.map((o) => o.id));
+      let alignmentGuides = [];
+
+      // Compute smart edge/center snapping guides against non-moving objects (skip when Shift is held)
+      if (!event.shiftKey) {
+        const provisional = this._gesture.originals
+          .map((orig) => {
+            const p = translateObjectPatch(orig, dx, dy);
+            return p ? { ...orig, ...p } : null;
+          })
+          .filter(Boolean);
+        const movingBounds = getSelectionBounds(provisional);
+        if (movingBounds) {
+          const snapTolerance = Math.max(4, 7 / Math.max(0.25, this.viewport.zoom));
+          const snapResult = computeSmartAlignmentGuides(movingBounds, allObjects, {
+            tolerance: snapTolerance,
+            excludeIds: movingIds,
+          });
+          dx += snapResult.dx;
+          dy += snapResult.dy;
+          alignmentGuides = snapResult.guides;
+        }
+      }
+
       const previews = new Map();
       const entries = [];
       for (const orig of this._gesture.originals) {
@@ -479,13 +521,13 @@ export class InteractionController {
       const arrowUpdates = getConnectedArrowUpdates(previews, allObjects);
       for (const update of arrowUpdates) {
         const arrowObj = this.docStore.getObject(update.id);
-        if (arrowObj) {
+        if (arrowObj && !arrowObj.locked) {
           previews.set(update.id, { ...arrowObj, ...update.patch });
           entries.push(update);
         }
       }
       this._gesture.previews = entries;
-      this.renderer.setOverlay({ previewOverrides: previews });
+      this.renderer.setOverlay({ previewOverrides: previews, alignmentGuides });
       return;
     }
 
@@ -637,6 +679,24 @@ export class InteractionController {
       });
       this._gesture.draft = draft;
       this.renderer.setOverlay({ draftObject: draft });
+      return;
+    }
+
+    if (tool === TOOLS.FRAME) {
+      const width = Math.max(60, Math.abs(endPt.x - startWorld.x));
+      const height = Math.max(48, Math.abs(endPt.y - startWorld.y));
+      const draft = createBoardObject(OBJECT_TYPES.FRAME, {
+        x: endPt.x < startWorld.x ? startWorld.x - width : startWorld.x,
+        y: endPt.y < startWorld.y ? startWorld.y - height : startWorld.y,
+        width,
+        height,
+        strokeColor: strokeColor && strokeColor !== 'transparent' ? strokeColor : '#64748b',
+        fillColor: 'transparent',
+        strokeWidth: 1.5,
+        label: 'Section',
+      });
+      this._gesture.draft = draft;
+      this.renderer.setOverlay({ draftObject: draft });
     }
   }
 
@@ -645,6 +705,10 @@ export class InteractionController {
       return;
     }
     const hit = hitTestTopObject(worldPt, this.docStore.getAllObjects(), this.viewport.zoom);
+    if (hit && hit.locked) {
+      this.callbacks.onObjectLockedBlocked?.();
+      return;
+    }
     if (hit && !this._gesture.erasedIds.has(hit.id)) {
       this._gesture.erasedIds.add(hit.id);
       if (this._gesture.erasedIds.size === 1) {
@@ -775,6 +839,25 @@ export class InteractionController {
         return;
       }
 
+      if (gesture.tool === TOOLS.FRAME) {
+        const frame =
+          draft ||
+          createBoardObject(OBJECT_TYPES.FRAME, {
+            x: gesture.startWorld.x - 210,
+            y: gesture.startWorld.y - 140,
+            width: 420,
+            height: 280,
+            strokeColor: '#64748b',
+            fillColor: 'transparent',
+            strokeWidth: 1.5,
+            label: 'Section',
+          });
+        this.docStore.addObject(frame);
+        this.appState.update({ selectedIds: [frame.id], activeTool: TOOLS.SELECT });
+        this.callbacks.onBeginTextEdit(frame.id, true);
+        return;
+      }
+
       if (draft) {
         const isLargeEnough =
           gesture.tool === TOOLS.PEN ||
@@ -791,27 +874,32 @@ export class InteractionController {
 
     if (mode === 'reconnect' && gesture?.preview?.length) {
       this.docStore.updateObjects(gesture.preview);
-      this.renderer.setOverlay({ previewOverrides: null, showSnapAnchors: false, activeAnchor: null });
+      this.renderer.setOverlay({
+        previewOverrides: null,
+        showSnapAnchors: false,
+        activeAnchor: null,
+        alignmentGuides: [],
+      });
       this._setCursor('');
       return;
     }
 
     if ((mode === 'move' || mode === 'resize') && gesture?.previews?.length) {
       this.docStore.updateObjects(gesture.previews);
-      this.renderer.setOverlay({ previewOverrides: null });
+      this.renderer.setOverlay({ previewOverrides: null, alignmentGuides: [] });
       this._setCursor('');
       return;
     }
 
     if (mode === 'rotate' && gesture && Array.isArray(gesture.preview) && gesture.preview.length > 0) {
       this.docStore.updateObjects(gesture.preview);
-      this.renderer.setOverlay({ previewOverrides: null });
+      this.renderer.setOverlay({ previewOverrides: null, alignmentGuides: [] });
       this._setCursor('');
       return;
     }
 
     if (mode === 'marquee') {
-      this.renderer.setOverlay({ marquee: null });
+      this.renderer.setOverlay({ marquee: null, alignmentGuides: [] });
       return;
     }
 
@@ -819,6 +907,7 @@ export class InteractionController {
       previewOverrides: null,
       draftObject: null,
       marquee: null,
+      alignmentGuides: [],
       showSnapAnchors: this.appState.get('activeTool') === TOOLS.ARROW || this.appState.get('activeTool') === TOOLS.LINE,
       activeAnchor: null,
     });
@@ -836,7 +925,11 @@ export class InteractionController {
     const screenPt = this._getScreenPoint(event);
     const worldPt = this.viewport.screenToWorld(screenPt.x, screenPt.y);
     const hit = hitTestTopObject(worldPt, this.docStore.getAllObjects(), this.viewport.zoom);
-    if (hit && (hit.type === 'text' || hit.type === 'sticky')) {
+    if (hit && (hit.type === 'text' || hit.type === 'sticky' || hit.type === 'frame')) {
+      if (hit.locked) {
+        this.callbacks.onObjectLockedBlocked?.();
+        return;
+      }
       this.appState.update({ selectedIds: [hit.id] });
       this.callbacks.onBeginTextEdit(hit.id, false);
     }
@@ -862,7 +955,7 @@ export class InteractionController {
   _cancelActiveGesture() {
     this._mode = null;
     this._gesture = null;
-    this.renderer.setOverlay({ draftObject: null, previewOverrides: null, marquee: null });
+    this.renderer.setOverlay({ draftObject: null, previewOverrides: null, marquee: null, alignmentGuides: [] });
   }
 
   destroy() {

@@ -291,7 +291,7 @@ async function runTests() {
       await page.locator('button[aria-label="Export or import board"]').click();
       const [download] = await Promise.all([
         page.waitForEvent('download'),
-        page.getByRole('menuitem', { name: 'Export as PNG' }).click(),
+        page.getByRole('menuitem', { name: /Export PNG/ }).click(),
       ]);
       const pngPath = await download.path();
       const buf = fs.readFileSync(pngPath);

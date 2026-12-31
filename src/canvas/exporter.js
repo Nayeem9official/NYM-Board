@@ -270,6 +270,17 @@ function renderObjectToSvg(obj, index) {
       ].join('');
       break;
     }
+    case 'frame': {
+      const stroke = obj.strokeColor && obj.strokeColor !== 'transparent' ? safeExportColor(obj.strokeColor, '#64748b') : '#64748b';
+      const fill = obj.fillColor && obj.fillColor !== 'transparent' ? safeExportColor(obj.fillColor, 'rgba(255,255,255,0.42)') : 'rgba(255,255,255,0.42)';
+      const sw = Math.max(1, obj.strokeWidth || 1.5);
+      const label = escapeXml(String(obj.label || 'Section').trim() || 'Section');
+      body = [
+        `<rect x="${roundNum(b.minX)}" y="${roundNum(b.minY)}" width="${roundNum(b.width)}" height="${roundNum(b.height)}" rx="10" ry="10" fill="${fill}" stroke="${stroke}" stroke-width="${roundNum(sw)}" stroke-dasharray="6 4" />`,
+        `<text x="${roundNum(b.minX + 4)}" y="${roundNum(b.minY - 6)}" font-family="${SVG_FONT_STACK}" font-size="12" font-weight="600" fill="${stroke}">${label}</text>`,
+      ].join('');
+      break;
+    }
     default:
       return '';
   }
@@ -329,7 +340,11 @@ export function exportDocumentToSvg(docStore, options = {}) {
     bgLayers.push(`<rect width="${logicalWidth}" height="${logicalHeight}" fill="url(#nym-dot-grid)" />`);
   }
 
-  const content = objects.map((obj, idx) => renderObjectToSvg(obj, idx)).filter(Boolean).join('\n  ');
+  const ordered = [
+    ...objects.filter((obj) => obj && obj.type === 'frame'),
+    ...objects.filter((obj) => obj && obj.type !== 'frame'),
+  ];
+  const content = ordered.map((obj, idx) => renderObjectToSvg(obj, idx)).filter(Boolean).join('\n  ');
 
   return [
     '<?xml version="1.0" encoding="UTF-8"?>',
@@ -467,7 +482,14 @@ export function renderBoardToCanvas(docStore, options = {}) {
 
   ctx.translate(padding - bounds.minX, padding - bounds.minY);
   for (const obj of objects) {
-    renderObject(ctx, obj);
+    if (obj && obj.type === 'frame') {
+      renderObject(ctx, obj);
+    }
+  }
+  for (const obj of objects) {
+    if (obj && obj.type !== 'frame') {
+      renderObject(ctx, obj);
+    }
   }
 
   return canvas;

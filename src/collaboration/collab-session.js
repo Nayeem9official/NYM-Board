@@ -115,6 +115,28 @@ export class CollabSession {
       if (!docStore.isLocalOrigin(origin)) {
         return;
       }
+      if (docStore.isEncrypted()) {
+        if (this.security.getLocalRole() === 'viewer' || this.security.isLockedDown()) {
+          return;
+        }
+        docStore
+          .encryptUpdate(update)
+          .then((cipherBytes) => {
+            if (this._destroyed || this.docStore !== docStore) {
+              return;
+            }
+            const envelope = createEnvelope(
+              MESSAGE_TYPES.E2EE_YJS_UPDATE,
+              this.peerId,
+              uint8ToBase64(cipherBytes),
+            );
+            this._broadcastEnvelope(envelope);
+          })
+          .catch(() => {
+            this._onError('Failed to encrypt outbound board update.');
+          });
+        return;
+      }
       const envelope = createEnvelope(
         MESSAGE_TYPES.YJS_UPDATE,
         this.peerId,
@@ -538,12 +560,6 @@ export class CollabSession {
       }
       try {
         const remoteVector = preDecodedBytes || base64ToUint8(message.payload);
-        const diff = this.docStore.encodeStateDiff(remoteVector);
-        const reply = createEnvelope(
-          MESSAGE_TYPES.SYNC_STEP_2,
-          this.peerId,
-          uint8ToBase64(diff),
-        );
         const sendPeer = (env) => {
           if (transport === 'webrtc' && this._webrtc) {
             this._webrtc.sendToPeer(senderId, env);
@@ -554,7 +570,30 @@ export class CollabSession {
 
         // Read-only / Viewer peers never emit state-mutating SYNC_STEP_2 diffs outbound
         if (this.security.getLocalRole() !== 'viewer' && !this.security.isLockedDown()) {
-          sendPeer(reply);
+          if (this.docStore.isEncrypted()) {
+            this.docStore
+              .encodeEncryptedDiff(remoteVector)
+              .then((cipherDiff) => {
+                if (this._destroyed) return;
+                sendPeer(
+                  createEnvelope(
+                    MESSAGE_TYPES.E2EE_SYNC_STEP_2,
+                    this.peerId,
+                    uint8ToBase64(cipherDiff),
+                  ),
+                );
+              })
+              .catch(() => {});
+          } else {
+            const diff = this.docStore.encodeStateDiff(remoteVector);
+            sendPeer(
+              createEnvelope(
+                MESSAGE_TYPES.SYNC_STEP_2,
+                this.peerId,
+                uint8ToBase64(diff),
+              ),
+            );
+          }
         }
         sendPeer(
           createEnvelope(
@@ -576,8 +615,14 @@ export class CollabSession {
 
     if (
       message.type === MESSAGE_TYPES.SYNC_STEP_2 ||
-      message.type === MESSAGE_TYPES.YJS_UPDATE
+      message.type === MESSAGE_TYPES.YJS_UPDATE ||
+      message.type === MESSAGE_TYPES.E2EE_SYNC_STEP_2 ||
+      message.type === MESSAGE_TYPES.E2EE_YJS_UPDATE
     ) {
+      const isEncryptedMsg =
+        message.type === MESSAGE_TYPES.E2EE_SYNC_STEP_2 ||
+        message.type === MESSAGE_TYPES.E2EE_YJS_UPDATE;
+
       // VIEWER ENFORCEMENT: Never apply Yjs state/updates sent by a peer with role 'viewer'.
       const senderRole = this.security.getPeerRole(senderId);
       if (senderRole === 'viewer') {
@@ -615,6 +660,43 @@ export class CollabSession {
         return;
       }
 
+      // Reject unencrypted updates when this room enforces E2EE.
+      if (this.docStore.isEncrypted() && !isEncryptedMsg) {
+        this._onSecurityEvent({
+          type: 'e2ee-plaintext-rejected',
+          senderId,
+          reason: 'Blocked unencrypted Yjs update inside an E2EE-enabled room.',
+        });
+        return;
+      }
+
+      if (isEncryptedMsg) {
+        try {
+          const wireBytes = preDecodedBytes || base64ToUint8(message.payload);
+          this.docStore
+            .applyEncryptedUpdate(wireBytes, 'remote')
+            .then((byteLength) => {
+              if (this._destroyed) return;
+              this._onRemoteSync({ transport, senderId, byteLength, encrypted: true });
+            })
+            .catch(() => {
+              if (this._destroyed) return;
+              this._onSecurityEvent({
+                type: 'e2ee-decrypt-failed',
+                senderId,
+                reason: 'Could not decrypt peer update — check room encryption key (#k=).',
+              });
+            });
+        } catch {
+          this._onSecurityEvent({
+            type: 'e2ee-decrypt-failed',
+            senderId,
+            reason: 'Malformed encrypted peer update.',
+          });
+        }
+        return;
+      }
+
       try {
         const update = preDecodedBytes || base64ToUint8(message.payload);
         if (update.byteLength > 0) {
@@ -627,7 +709,7 @@ export class CollabSession {
               this._broadcast.send(catchup);
             }
           }
-          this._onRemoteSync({ transport, senderId, byteLength: update.byteLength });
+          this._onRemoteSync({ transport, senderId, byteLength: update.byteLength, encrypted: false });
         }
       } catch {
         this._onError('Rejected invalid remote Yjs update payload.');
@@ -637,7 +719,10 @@ export class CollabSession {
 
   _broadcastEnvelope(envelope) {
     if (
-      (envelope.type === MESSAGE_TYPES.YJS_UPDATE || envelope.type === MESSAGE_TYPES.SYNC_STEP_2) &&
+      (envelope.type === MESSAGE_TYPES.YJS_UPDATE ||
+        envelope.type === MESSAGE_TYPES.SYNC_STEP_2 ||
+        envelope.type === MESSAGE_TYPES.E2EE_YJS_UPDATE ||
+        envelope.type === MESSAGE_TYPES.E2EE_SYNC_STEP_2) &&
       (this.security.getLocalRole() === 'viewer' || this.security.isLockedDown())
     ) {
       return;
@@ -781,6 +866,7 @@ export class CollabSession {
       role: this.security.getLocalRole(),
       epoch: this.security.getCurrentEpoch(),
       isLockedDown: this.security.isLockedDown(),
+      isEncrypted: this.docStore.isEncrypted(),
       serverKeyStatus: this.security.getServerKeyStatus(),
       lastError: this._lastError,
     };

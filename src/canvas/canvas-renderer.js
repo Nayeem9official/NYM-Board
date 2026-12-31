@@ -3,6 +3,7 @@ import {
   renderSelectionOverlay,
   renderRemoteCursors,
   renderSnapGuides,
+  renderAlignmentGuides,
 } from './object-renderer.js';
 import { getObjectBounds } from '../objects/object-geometry.js';
 import { imageCache } from './image-cache.js';
@@ -55,13 +56,14 @@ export function cullObjectsToBounds(objects, viewBounds, padding = 0) {
  * Moving remote cursors only redraws the lightweight overlay layer—never the full board.
  */
 export class CanvasRenderer {
-  constructor({ canvas, overlayCanvas = null, viewport, docStore }) {
+  constructor({ canvas, overlayCanvas = null, viewport, docStore, onRender = null }) {
     this.canvas = canvas;
     this.ctx = canvas.getContext('2d');
     this.overlayCanvas = overlayCanvas;
     this.overlayCtx = overlayCanvas ? overlayCanvas.getContext('2d') : null;
     this.viewport = viewport;
     this.docStore = docStore;
+    this._onRender = typeof onRender === 'function' ? onRender : null;
     this.width = 0;
     this.height = 0;
     this.dpr = 1;
@@ -82,6 +84,7 @@ export class CanvasRenderer {
       remoteCursors: [],
       showSnapAnchors: false,
       activeAnchor: null,
+      alignmentGuides: [],
     };
     this.lastRenderStats = {
       totalObjects: 0,
@@ -213,6 +216,10 @@ export class CanvasRenderer {
         this.renderCursors();
       }
     }
+
+    if (this._onRender) {
+      this._onRender();
+    }
   }
 
   renderCursors() {
@@ -313,8 +320,15 @@ export class CanvasRenderer {
     const selectedObjects = [];
     let renderedCount = 0;
 
+    // Render Frames/Sections first so contained content sits cleanly on top
     for (const obj of visibleObjects) {
-      if (obj.id !== hiddenId) {
+      if (obj.type === 'frame' && obj.id !== hiddenId) {
+        renderObject(ctx, obj);
+        renderedCount += 1;
+      }
+    }
+    for (const obj of visibleObjects) {
+      if (obj.type !== 'frame' && obj.id !== hiddenId) {
         renderObject(ctx, obj);
         renderedCount += 1;
       }
@@ -334,6 +348,10 @@ export class CanvasRenderer {
 
     if (this._overlay.showSnapAnchors || this._overlay.activeAnchor) {
       renderSnapGuides(ctx, visibleObjects, this._overlay.activeAnchor, this.viewport.zoom);
+    }
+
+    if (this._overlay.alignmentGuides?.length) {
+      renderAlignmentGuides(ctx, this._overlay.alignmentGuides, this.viewport.zoom);
     }
 
     if (this._overlay.draftObject) {

@@ -84,7 +84,8 @@
 .canvas-stage[data-tool='rect'] .canvas-stage__surface,
 .canvas-stage[data-tool='ellipse'] .canvas-stage__surface,
 .canvas-stage[data-tool='line'] .canvas-stage__surface,
-.canvas-stage[data-tool='arrow'] .canvas-stage__surface {
+.canvas-stage[data-tool='arrow'] .canvas-stage__surface,
+.canvas-stage[data-tool='frame'] .canvas-stage__surface {
   cursor: crosshair;
 }
 
@@ -240,6 +241,35 @@
   z-index: var(--z-hud);
 }
 
+/* Lightweight Navigation Minimap */
+.minimap {
+  position: absolute;
+  right: var(--space-3);
+  bottom: 58px;
+  width: 176px;
+  height: 112px;
+  padding: 4px;
+  background: rgba(255, 255, 255, 0.94);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-sm);
+  z-index: var(--z-hud);
+}
+
+.minimap[hidden] {
+  display: none;
+}
+
+.minimap__canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: calc(var(--radius-md) - 4px);
+  cursor: pointer;
+}
+
 /* Modal & Toast Layers */
 .modal-backdrop {
   position: fixed;
@@ -348,6 +378,10 @@
 
   .toast-region {
     bottom: calc(78px + env(safe-area-inset-bottom));
+  }
+
+  .minimap {
+    display: none;
   }
 }
 

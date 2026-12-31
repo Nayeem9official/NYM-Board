@@ -10,6 +10,7 @@ import {
   signEcdsaCanonicalEnvelope,
   exportPublicKeySpki,
   isValidEcdsaPublicKeySpki,
+  isValidAesKeyBase64Url,
 } from '../utils/crypto.js';
 import { getSignalingHttpUrl } from './signaling-config.js';
 import { isValidRoomId } from '../utils/validation.js';
@@ -40,7 +41,15 @@ export async function sha256ShortFingerprint(spki = '') {
   return `${hex.slice(0, 6)}:${hex.slice(6, 12)}`.toUpperCase();
 }
 
-export function buildSignedInviteLink({ origin, pathname, roomId, role = 'editor', inviteToken = '', epoch = null }) {
+export function buildSignedInviteLink({
+  origin,
+  pathname,
+  roomId,
+  role = 'editor',
+  inviteToken = '',
+  epoch = null,
+  e2eeKey = '',
+}) {
   const parts = [`room=${encodeURIComponent(roomId)}`];
   if (role === 'viewer') {
     parts.push('role=viewer');
@@ -50,6 +59,9 @@ export function buildSignedInviteLink({ origin, pathname, roomId, role = 'editor
   }
   if (Number.isSafeInteger(epoch) && epoch >= 1) {
     parts.push(`epoch=${encodeURIComponent(String(epoch))}`);
+  }
+  if (e2eeKey && isValidAesKeyBase64Url(e2eeKey)) {
+    parts.push(`k=${encodeURIComponent(e2eeKey)}`);
   }
   return `${origin}${pathname}#${parts.join('&')}`;
 }
@@ -78,10 +90,12 @@ export function parseInviteInput(rawInput) {
     const invite = rawInvite && /^[a-zA-Z0-9_-]{16,8192}$/.test(rawInvite) ? rawInvite : null;
     const rawEpoch = params.get('epoch');
     const parsedEpoch = rawEpoch !== null && /^\d+$/.test(rawEpoch) ? Number(rawEpoch) : null;
+    const rawKey = params.get('k') || '';
+    const e2eeKey = rawKey && isValidAesKeyBase64Url(rawKey) ? rawKey : null;
     const securityParams = { role };
     if (invite) securityParams.invite = invite;
     if (parsedEpoch !== null && parsedEpoch >= 1) securityParams.epoch = parsedEpoch;
-    return { valid: true, roomId, role, securityParams };
+    return { valid: true, roomId, role, e2eeKey, securityParams };
   }
 
   const normalizedRoom = trimmed.toLowerCase();

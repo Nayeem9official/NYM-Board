@@ -61,7 +61,8 @@ export function getRawLocalBounds(obj) {
     case 'rect':
     case 'ellipse':
     case 'sticky':
-    case 'image': {
+    case 'image':
+    case 'frame': {
       const x1 = obj.x;
       const x2 = obj.x + obj.width;
       const y1 = obj.y;
@@ -447,6 +448,21 @@ export function hitTestObject(worldPt, obj, zoom = 1) {
       const b = getObjectLocalBounds(obj);
       return pt.x >= b.minX && pt.x <= b.maxX && pt.y >= b.minY && pt.y <= b.maxY;
     }
+    case 'frame': {
+      const b = getObjectLocalBounds(obj);
+      const labelBandHeight = Math.max(24 / safeZoom, 22);
+      const inHeader =
+        pt.x >= b.minX &&
+        pt.x <= Math.min(b.maxX, b.minX + Math.max(120, b.width * 0.45)) &&
+        pt.y >= b.minY - labelBandHeight &&
+        pt.y <= b.minY + tol;
+      if (inHeader) {
+        return true;
+      }
+      const inOuter = pt.x >= b.minX - tol && pt.x <= b.maxX + tol && pt.y >= b.minY - tol && pt.y <= b.maxY + tol;
+      const inInner = pt.x > b.minX + tol && pt.x < b.maxX - tol && pt.y > b.minY + tol && pt.y < b.maxY - tol;
+      return inOuter && !inInner;
+    }
     case 'ellipse': {
       const b = getObjectLocalBounds(obj);
       const rx = b.width / 2;
@@ -555,7 +571,8 @@ export function resizeObjectPatch(obj, startBounds, nextBounds) {
     case 'rect':
     case 'ellipse':
     case 'sticky':
-    case 'image': {
+    case 'image':
+    case 'frame': {
       const relX = (obj.x - startBounds.minX) * sx;
       const relY = (obj.y - startBounds.minY) * sy;
       return {
@@ -626,3 +643,97 @@ export function getCursorForHandle(handle) {
       return null;
   }
 }
+
+/**
+ * Computes smart alignment snap offsets and guide lines between a moving bounding box
+ * and nearby static objects. Snaps left/center/right (X) and top/center/bottom (Y).
+ */
+export function computeSmartAlignmentGuides(
+  movingBounds,
+  otherObjects = [],
+  { tolerance = 6, excludeIds = null } = {},
+) {
+  if (!movingBounds || !Array.isArray(otherObjects) || otherObjects.length === 0) {
+    return { dx: 0, dy: 0, guides: [] };
+  }
+  const excluded = excludeIds instanceof Set ? excludeIds : new Set(excludeIds || []);
+  const mX = [
+    { key: 'minX', val: movingBounds.minX },
+    { key: 'cx', val: movingBounds.cx },
+    { key: 'maxX', val: movingBounds.maxX },
+  ];
+  const mY = [
+    { key: 'minY', val: movingBounds.minY },
+    { key: 'cy', val: movingBounds.cy },
+    { key: 'maxY', val: movingBounds.maxY },
+  ];
+
+  let bestX = null;
+  let bestY = null;
+
+  for (const obj of otherObjects) {
+    if (!obj || excluded.has(obj.id)) {
+      continue;
+    }
+    const b = getObjectBounds(obj);
+    const tX = [b.minX, b.cx, b.maxX];
+    const tY = [b.minY, b.cy, b.maxY];
+
+    for (const mp of mX) {
+      for (const tx of tX) {
+        const delta = tx - mp.val;
+        const abs = Math.abs(delta);
+        if (abs <= tolerance && (!bestX || abs < bestX.abs)) {
+          bestX = {
+            abs,
+            dx: delta,
+            pos: tx,
+            minY: Math.min(movingBounds.minY, b.minY),
+            maxY: Math.max(movingBounds.maxY, b.maxY),
+          };
+        }
+      }
+    }
+
+    for (const mp of mY) {
+      for (const ty of tY) {
+        const delta = ty - mp.val;
+        const abs = Math.abs(delta);
+        if (abs <= tolerance && (!bestY || abs < bestY.abs)) {
+          bestY = {
+            abs,
+            dy: delta,
+            pos: ty,
+            minX: Math.min(movingBounds.minX, b.minX),
+            maxX: Math.max(movingBounds.maxX, b.maxX),
+          };
+        }
+      }
+    }
+  }
+
+  const guides = [];
+  if (bestX) {
+    guides.push({
+      orientation: 'vertical',
+      pos: bestX.pos,
+      start: bestX.minY - 12,
+      end: bestX.maxY + 12,
+    });
+  }
+  if (bestY) {
+    guides.push({
+      orientation: 'horizontal',
+      pos: bestY.pos,
+      start: bestY.minX - 12,
+      end: bestY.maxX + 12,
+    });
+  }
+
+  return {
+    dx: bestX ? bestX.dx : 0,
+    dy: bestY ? bestY.dy : 0,
+    guides,
+  };
+}
+

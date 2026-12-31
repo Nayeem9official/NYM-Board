@@ -19,6 +19,8 @@ export const MESSAGE_TYPES = Object.freeze({
   SYNC_STEP_1: 'sync-step-1',
   SYNC_STEP_2: 'sync-step-2',
   YJS_UPDATE: 'yjs-update',
+  E2EE_SYNC_STEP_2: 'e2ee-sync-step-2',
+  E2EE_YJS_UPDATE: 'e2ee-yjs-update',
   AWARENESS: 'awareness',
   LEAVE: 'leave',
   CHUNK: 'chunk',
@@ -146,7 +148,9 @@ export function validateProtocolMessage(raw) {
   if (
     raw.type === MESSAGE_TYPES.SYNC_STEP_1 ||
     raw.type === MESSAGE_TYPES.SYNC_STEP_2 ||
-    raw.type === MESSAGE_TYPES.YJS_UPDATE
+    raw.type === MESSAGE_TYPES.YJS_UPDATE ||
+    raw.type === MESSAGE_TYPES.E2EE_SYNC_STEP_2 ||
+    raw.type === MESSAGE_TYPES.E2EE_YJS_UPDATE
   ) {
     if (typeof raw.payload !== 'string') {
       return { valid: false, reason: 'Binary sync payload must be a base64 string.' };

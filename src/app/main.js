@@ -7,6 +7,7 @@ import {
 import { AppState } from './app-state.js';
 import { Viewport, ZOOM_STEP } from '../canvas/viewport.js';
 import { CanvasRenderer } from '../canvas/canvas-renderer.js';
+import { MinimapRenderer } from '../canvas/minimap-renderer.js';
 import { imageCache } from '../canvas/image-cache.js';
 import {
   downloadDocumentJson,
@@ -31,7 +32,11 @@ import {
   parseInviteInput,
   sha256ShortFingerprint,
 } from '../networking/room-api-client.js';
-import { exportPublicKeySpki } from '../utils/crypto.js';
+import {
+  exportPublicKeySpki,
+  generateRoomE2eeKeyString,
+  isValidAesKeyBase64Url,
+} from '../utils/crypto.js';
 import { PersistenceAdapter } from '../storage/persistence-adapter.js';
 import { InteractionController } from '../tools/interaction-controller.js';
 import { SHORTCUT_TO_TOOL, TOOLS } from '../tools/tool-constants.js';
@@ -55,12 +60,14 @@ function parseRoomSecurityFromHash() {
   const invite = rawInvite && /^[a-zA-Z0-9_-]{16,8192}$/.test(rawInvite) ? rawInvite : null;
   const rawEpoch = params.get('epoch');
   const parsedEpoch = rawEpoch !== null && /^\d+$/.test(rawEpoch) ? Number(rawEpoch) : null;
+  const rawKey = params.get('k') || '';
+  const e2eeKey = rawKey && isValidAesKeyBase64Url(rawKey) ? rawKey : '';
 
   const securityParams = { role };
   if (invite) securityParams.invite = invite;
   if (parsedEpoch !== null && parsedEpoch >= 1) securityParams.epoch = parsedEpoch;
 
-  return { roomId, role, securityParams };
+  return { roomId, role, e2eeKey, securityParams };
 }
 
 function getRoomIdFromLocalStorage() {
@@ -71,7 +78,7 @@ function getRoomIdFromLocalStorage() {
   }
 }
 
-function persistRoomPointer(roomId, security = null) {
+function persistRoomPointer(roomId, security = null, e2eeKey = '') {
   const parts = [`room=${encodeURIComponent(roomId)}`];
   if (security?.role === 'viewer') {
     parts.push('role=viewer');
@@ -81,6 +88,9 @@ function persistRoomPointer(roomId, security = null) {
   }
   if (security?.epoch !== undefined && security?.epoch !== null) {
     parts.push(`epoch=${encodeURIComponent(String(security.epoch))}`);
+  }
+  if (e2eeKey && isValidAesKeyBase64Url(e2eeKey)) {
+    parts.push(`k=${encodeURIComponent(e2eeKey)}`);
   }
   window.history.replaceState(null, '', `#${parts.join('&')}`);
   try {
@@ -99,7 +109,8 @@ function bootstrap() {
   const hashInfo = parseRoomSecurityFromHash();
   const initialRoomId = hashInfo.roomId || getRoomIdFromLocalStorage() || createRoomId();
   let activeSecurityParams = hashInfo.securityParams;
-  persistRoomPointer(initialRoomId, activeSecurityParams);
+  let activeE2eeKey = hashInfo.e2eeKey || '';
+  persistRoomPointer(initialRoomId, activeSecurityParams, activeE2eeKey);
 
   const signalingConfig = getSignalingConfig();
   const configuredServerPin =
@@ -127,6 +138,11 @@ function bootstrap() {
   let docStore = new DocStore(initialRoomId);
   docStore.setTitle(DEFAULT_BOARD_TITLE, 'init');
   docStore.setReadOnly(initialReadOnly);
+  if (activeE2eeKey) {
+    docStore.setEncryptionKey(activeE2eeKey).then(() => {
+      appState.update({ isEncrypted: true, e2eeKeyFragment: activeE2eeKey });
+    }).catch(() => {});
+  }
   let unsubDocRender = null;
 
   const persistence = new PersistenceAdapter({
@@ -143,13 +159,16 @@ function bootstrap() {
   const viewport = new Viewport();
 
   let renderer;
+  let minimap;
   let interactions;
   let shell;
   let collab;
   let editingIsNew = false;
   let editingInitialText = '';
   let lastReadOnlyToastAt = 0;
+  let lastLockedToastAt = 0;
   let pendingImageWorldPt = null;
+  let deferredInstallPrompt = null;
 
   async function refreshSecurityMetadata(targetRoomId = docStore.roomId) {
     const keyStatus = collab?.security?.getServerKeyStatus?.() || {
@@ -196,6 +215,15 @@ function bootstrap() {
         ? 'Security lockdown active: workspace is read-only'
         : 'View-only mode: editing is disabled',
     );
+  }
+
+  function notifyObjectLockedBlocked() {
+    const now = Date.now();
+    if (now - lastLockedToastAt < 1500) {
+      return;
+    }
+    lastLockedToastAt = now;
+    shell?.showToast('Object is locked — click Unlock in the selection bar to edit');
   }
 
   function attachRenderSubscription(store) {
@@ -258,14 +286,19 @@ function bootstrap() {
       nextStore.setTitle(DEFAULT_BOARD_TITLE, 'init');
     }
 
+    if (activeE2eeKey) {
+      await nextStore.setEncryptionKey(activeE2eeKey).catch(() => {});
+    }
+
     docStore = nextStore;
-    persistRoomPointer(boardId, activeSecurityParams);
+    persistRoomPointer(boardId, activeSecurityParams, activeE2eeKey);
 
     const isReadOnly =
       appState.get('role') === 'viewer' || Boolean(collab?.security?.isLockedDown());
     docStore.setReadOnly(isReadOnly);
 
     renderer.setDocStore(docStore);
+    minimap?.setDocStore(docStore);
     renderer.setOverlay({
       selectedIds: [],
       hoveredObject: null,
@@ -273,6 +306,7 @@ function bootstrap() {
       previewOverrides: null,
       hiddenObjectId: null,
       marquee: null,
+      alignmentGuides: [],
     });
     interactions.setDocStore(docStore);
     shell.setDocStore(docStore);
@@ -301,6 +335,8 @@ function bootstrap() {
       zoom: viewport.zoom,
       isLockedDown: lockdownAfterSwitch,
       isReadOnly: effectiveReadOnly,
+      isEncrypted: docStore.isEncrypted(),
+      e2eeKeyFragment: activeE2eeKey,
       generatedInviteLink: '',
       hostFeedback: '',
       activeTool: effectiveReadOnly ? TOOLS.HAND : appState.get('activeTool'),
@@ -326,7 +362,7 @@ function bootstrap() {
     }
 
     const obj = docStore.getObject(editingId);
-    if (!obj || (obj.type !== 'text' && obj.type !== 'sticky')) {
+    if (!obj || (obj.type !== 'text' && obj.type !== 'sticky' && obj.type !== 'frame')) {
       shell.inlineEditor.hidden = true;
       appState.update({ editingObjectId: null });
       renderer.setOverlay({ previewOverrides: null });
@@ -334,10 +370,12 @@ function bootstrap() {
     }
 
     const isSticky = obj.type === 'sticky';
+    const isFrame = obj.type === 'frame';
     const editor = shell.inlineEditor;
 
     // Pure-CSS docked composer: zero inline style assignments for strict CSP compliance.
     editor.classList.toggle('inline-editor--sticky', isSticky);
+    editor.classList.toggle('inline-editor--frame', isFrame);
     if (isSticky) {
       const normalizedFill = typeof obj.fillColor === 'string' ? obj.fillColor.trim().toLowerCase() : '';
       delete editor.dataset.strokeColor;
@@ -363,22 +401,30 @@ function bootstrap() {
       return;
     }
     const obj = docStore.getObject(editingId);
-    if (!obj || (obj.type !== 'text' && obj.type !== 'sticky')) {
+    if (!obj || (obj.type !== 'text' && obj.type !== 'sticky' && obj.type !== 'frame')) {
       return;
     }
     const overrides = new Map();
-    overrides.set(editingId, { ...obj, text: nextText });
+    if (obj.type === 'frame') {
+      overrides.set(editingId, { ...obj, label: nextText });
+    } else {
+      overrides.set(editingId, { ...obj, text: nextText });
+    }
     renderer.setOverlay({ previewOverrides: overrides, selectedIds: [editingId] });
   }
 
   function beginTextEdit(objectId, isNew) {
     const obj = docStore.getObject(objectId);
-    if (!obj || (obj.type !== 'text' && obj.type !== 'sticky')) {
+    if (!obj || (obj.type !== 'text' && obj.type !== 'sticky' && obj.type !== 'frame')) {
+      return;
+    }
+    if (obj.locked) {
+      notifyObjectLockedBlocked();
       return;
     }
 
     editingIsNew = Boolean(isNew);
-    editingInitialText = obj.text || '';
+    editingInitialText = obj.type === 'frame' ? (obj.label || 'Section') : (obj.text || '');
     appState.update({ editingObjectId: objectId, exportMenuOpen: false });
     renderer.setOverlay({ hiddenObjectId: null, selectedIds: [objectId], previewOverrides: null });
 
@@ -404,7 +450,15 @@ function bootstrap() {
     appState.update({ editingObjectId: null });
     renderer.setOverlay({ hiddenObjectId: null, previewOverrides: null });
 
-    if (!obj) {
+    if (!obj || obj.locked) {
+      return;
+    }
+
+    if (obj.type === 'frame') {
+      const cleanLabel = nextText.trim().slice(0, 120) || 'Section';
+      if (cleanLabel !== obj.label) {
+        docStore.updateObject(editingId, { label: cleanLabel });
+      }
       return;
     }
 
@@ -443,10 +497,19 @@ function bootstrap() {
     if (ids.length === 0) {
       return;
     }
-    const deleted = docStore.deleteObjects(ids);
+    const unlockedIds = ids.filter((id) => {
+      const obj = docStore.getObject(id);
+      return obj && !obj.locked;
+    });
+    if (unlockedIds.length === 0) {
+      notifyObjectLockedBlocked();
+      return;
+    }
+    const deleted = docStore.deleteObjects(unlockedIds);
     if (deleted > 0) {
-      appState.update({ selectedIds: [] });
-      renderer.setOverlay({ selectedIds: [], hoveredObject: null });
+      const remaining = ids.filter((id) => !unlockedIds.includes(id));
+      appState.update({ selectedIds: remaining });
+      renderer.setOverlay({ selectedIds: remaining, hoveredObject: null });
     }
   }
 
@@ -458,11 +521,33 @@ function bootstrap() {
     }
 
     const entries = selectedIds
-      .filter((id) => docStore.getObject(id))
+      .filter((id) => {
+        const obj = docStore.getObject(id);
+        return obj && !obj.locked;
+      })
       .map((id) => ({ id, patch }));
     if (entries.length > 0) {
       docStore.updateObjects(entries);
     }
+  }
+
+  function toggleLockSelectedObjects() {
+    if (docStore.isReadOnly()) {
+      notifyReadOnlyBlocked();
+      return;
+    }
+    const selectedIds = appState.get('selectedIds') || [];
+    const objs = selectedIds.map((id) => docStore.getObject(id)).filter(Boolean);
+    if (objs.length === 0) {
+      return;
+    }
+    const nextLocked = !objs.every((obj) => Boolean(obj.locked));
+    const entries = objs.map((obj) => ({ id: obj.id, patch: { locked: nextLocked } }));
+    docStore.updateObjects(entries);
+    appState.update({ selectedIds: [...selectedIds] });
+    renderer.requestRender();
+    shell.sync();
+    shell.showToast(nextLocked ? 'Object locked' : 'Object unlocked');
   }
 
   function duplicateSelectedObjects() {
@@ -592,6 +677,57 @@ function bootstrap() {
         if (docStore.moveLayer(selectedIds, direction)) {
           renderer.requestRender();
           shell.showToast(direction === 'front' ? 'Brought to front' : 'Sent to back');
+        }
+      },
+      onToggleLockSelected() {
+        toggleLockSelectedObjects();
+      },
+      onToggleMinimap() {
+        const next = !appState.get('minimapOpen');
+        appState.update({ minimapOpen: next });
+        if (next) {
+          window.requestAnimationFrame(() => minimap?.render());
+        }
+      },
+      onInstallPwa() {
+        if (deferredInstallPrompt) {
+          deferredInstallPrompt.prompt();
+          deferredInstallPrompt.userChoice
+            .then((choice) => {
+              if (choice?.outcome === 'accepted') {
+                appState.update({ pwaInstallAvailable: false });
+              }
+              deferredInstallPrompt = null;
+            })
+            .catch(() => {
+              deferredInstallPrompt = null;
+            });
+          return;
+        }
+        shell.showToast('On iPhone/iPad: tap Share → Add to Home Screen');
+      },
+      async onToggleE2ee() {
+        if (docStore.isReadOnly()) {
+          notifyReadOnlyBlocked();
+          return;
+        }
+        if (docStore.isEncrypted()) {
+          docStore.clearEncryptionKey();
+          activeE2eeKey = '';
+          persistRoomPointer(docStore.roomId, activeSecurityParams, '');
+          appState.update({ isEncrypted: false, e2eeKeyFragment: '' });
+          shell.showToast('Zero-Knowledge E2EE disabled for this room');
+          return;
+        }
+        try {
+          const newKey = await generateRoomE2eeKeyString();
+          await docStore.setEncryptionKey(newKey);
+          activeE2eeKey = newKey;
+          persistRoomPointer(docStore.roomId, activeSecurityParams, newKey);
+          appState.update({ isEncrypted: true, e2eeKeyFragment: newKey });
+          shell.showToast('AES-256-GCM E2EE enabled — share the #k= link with collaborators');
+        } catch {
+          shell.showToast('Could not enable room encryption');
         }
       },
       onClearBoard() {
@@ -744,11 +880,12 @@ function bootstrap() {
         }
       },
       onCopyRoomLink() {
-        const url = `${window.location.origin}${window.location.pathname}#room=${appState.get('roomId')}`;
+        const keyPart = activeE2eeKey ? `&k=${encodeURIComponent(activeE2eeKey)}` : '';
+        const url = `${window.location.origin}${window.location.pathname}#room=${encodeURIComponent(appState.get('roomId'))}${keyPart}`;
         if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
           navigator.clipboard
             .writeText(url)
-            .then(() => shell.showToast('Room invite link copied'))
+            .then(() => shell.showToast(activeE2eeKey ? 'Encrypted room link (#k=) copied' : 'Room invite link copied'))
             .catch(() => shell.showToast('Select and copy the room link manually'));
         } else {
           shell.showToast('Select and copy the room link manually');
@@ -760,6 +897,7 @@ function bootstrap() {
           return;
         }
         activeSecurityParams = withConfiguredPin({ role: 'editor' });
+        activeE2eeKey = '';
         appState.update({ role: 'editor', isLockedDown: false, isReadOnly: false });
         await activateBoard(roomId, { flushCurrent: true, createIfMissing: true });
         appState.update({ roomModalOpen: false });
@@ -768,6 +906,7 @@ function bootstrap() {
       async onCreateNewRoom() {
         const nextId = createRoomId();
         activeSecurityParams = withConfiguredPin({ role: 'editor' });
+        activeE2eeKey = '';
         appState.update({ role: 'editor', isLockedDown: false, isReadOnly: false });
         await activateBoard(nextId, { flushCurrent: true, createIfMissing: true });
         shell.showToast(`Created room ${nextId}`);
@@ -775,6 +914,7 @@ function bootstrap() {
       async onLeaveRoom() {
         const nextId = createRoomId();
         activeSecurityParams = withConfiguredPin({ role: 'editor' });
+        activeE2eeKey = '';
         appState.update({ role: 'editor', isLockedDown: false, isReadOnly: false });
         await activateBoard(nextId, { flushCurrent: true, createIfMissing: true });
         appState.update({ roomModalOpen: false });
@@ -786,6 +926,7 @@ function bootstrap() {
           return parsed.reason;
         }
         activeSecurityParams = withConfiguredPin(parsed.securityParams);
+        activeE2eeKey = parsed.e2eeKey || '';
         const nextReadOnly = parsed.role === 'viewer';
         appState.update({
           role: parsed.role,
@@ -854,6 +995,7 @@ function bootstrap() {
             role: res.invite?.role || role,
             inviteToken: res.inviteToken,
             epoch: res.invite?.epoch || appState.get('epoch') || 1,
+            e2eeKey: activeE2eeKey,
           });
           appState.update({
             hostBusy: false,
@@ -1065,6 +1207,17 @@ function bootstrap() {
     overlayCanvas: shell.cursorCanvas,
     viewport,
     docStore,
+    onRender: () => minimap?.render(),
+  });
+  minimap = new MinimapRenderer({
+    canvas: shell.minimapCanvas,
+    viewport,
+    docStore,
+    getStageSize: () => ({ width: renderer.width, height: renderer.height }),
+    onNavigate: () => {
+      positionInlineEditor();
+      renderer.requestRender();
+    },
   });
   appState.update({ zoom: viewport.zoom });
 
@@ -1095,6 +1248,9 @@ function bootstrap() {
       },
       onReadOnlyBlocked() {
         notifyReadOnlyBlocked();
+      },
+      onObjectLockedBlocked() {
+        notifyObjectLockedBlocked();
       },
       onRequestImageImport(worldPt) {
         if (docStore.isReadOnly()) {
@@ -1160,6 +1316,8 @@ function bootstrap() {
         shell.showToast('Blocked unauthorized write from viewer peer');
       } else if (ev.type === 'peer-auth-failed' || ev.type === 'peer-pop-failed' || ev.type === 'fake-lockdown-rejected') {
         shell.showToast(ev.reason || 'Rejected unauthenticated peer message');
+      } else if (ev.type === 'e2ee-decrypt-failed' || ev.type === 'e2ee-plaintext-rejected') {
+        shell.showToast(ev.reason || 'Blocked unreadable encrypted update');
       }
     },
     onAwarenessChange(snapshot) {
@@ -1302,6 +1460,7 @@ function bootstrap() {
   const handleHashChange = () => {
     const nextHash = parseRoomSecurityFromHash();
     activeSecurityParams = withConfiguredPin(nextHash.securityParams);
+    activeE2eeKey = nextHash.e2eeKey || '';
     if (nextHash.role !== appState.get('role')) {
       collab?.setRole(nextHash.role);
       const nextReadOnly = nextHash.role === 'viewer' || Boolean(collab?.security?.isLockedDown());
@@ -1316,9 +1475,59 @@ function bootstrap() {
       activateBoard(nextHash.roomId, { flushCurrent: true, createIfMissing: true }).catch(() => {});
     } else {
       collab?.setSecurityParams(activeSecurityParams);
+      if (activeE2eeKey) {
+        docStore.setEncryptionKey(activeE2eeKey).then(() => {
+          appState.update({ isEncrypted: true, e2eeKeyFragment: activeE2eeKey });
+        }).catch(() => {});
+      } else if (docStore.isEncrypted()) {
+        docStore.clearEncryptionKey();
+        appState.update({ isEncrypted: false, e2eeKeyFragment: '' });
+      }
     }
   };
   window.addEventListener('hashchange', handleHashChange);
+
+  // Offline-first status & automatic flush on reconnect
+  const updateOnlineStatus = () => {
+    const offline = navigator.onLine === false;
+    appState.update({ isOffline: offline });
+    if (offline) {
+      shell.showToast('You are offline — edits are saved locally and sync on reconnect');
+    } else {
+      persistence.flush().catch(() => {});
+    }
+  };
+  appState.update({ isOffline: navigator.onLine === false });
+  window.addEventListener('online', updateOnlineStatus);
+  window.addEventListener('offline', updateOnlineStatus);
+
+  // PWA Install Prompt (Chromium) + standalone detection
+  const isStandalone =
+    window.matchMedia?.('(display-mode: standalone)')?.matches ||
+    window.navigator.standalone === true;
+  const handleBeforeInstallPrompt = (event) => {
+    event.preventDefault();
+    if (isStandalone) return;
+    deferredInstallPrompt = event;
+    appState.update({ pwaInstallAvailable: true });
+  };
+  const handleAppInstalled = () => {
+    deferredInstallPrompt = null;
+    appState.update({ pwaInstallAvailable: false });
+    shell.showToast('NYM Board installed');
+  };
+  window.addEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
+  window.addEventListener('appinstalled', handleAppInstalled);
+
+  // Register CSP-safe Service Worker in production builds for offline-first app shell caching
+  if (
+    typeof navigator !== 'undefined' &&
+    'serviceWorker' in navigator &&
+    typeof import.meta !== 'undefined' &&
+    import.meta.env?.PROD
+  ) {
+    navigator.serviceWorker.register('./sw.js', { scope: './' }).catch(() => {});
+  }
 
   function isEditableTarget(target) {
     if (!target || !(target instanceof HTMLElement)) {
@@ -1477,12 +1686,17 @@ function bootstrap() {
     document.removeEventListener('visibilitychange', handleVisibilityChange);
     window.removeEventListener('pagehide', handlePageHide);
     window.removeEventListener('hashchange', handleHashChange);
+    window.removeEventListener('online', updateOnlineStatus);
+    window.removeEventListener('offline', updateOnlineStatus);
+    window.removeEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
+    window.removeEventListener('appinstalled', handleAppInstalled);
     if (unsubDocRender) {
       unsubDocRender();
     }
     collab?.destroy();
     persistence.destroy();
     interactions.destroy();
+    minimap?.destroy();
     renderer.destroy();
     shell.destroy();
     docStore.destroy();

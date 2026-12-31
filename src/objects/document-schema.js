@@ -11,6 +11,7 @@ export const OBJECT_TYPES = Object.freeze({
   TEXT: 'text',
   STICKY: 'sticky',
   IMAGE: 'image',
+  FRAME: 'frame',
 });
 
 export function createBoardObject(type, props = {}) {
@@ -29,6 +30,9 @@ export function createBoardObject(type, props = {}) {
     createdAt: Number(props.createdAt ?? now),
     updatedAt: Number(props.updatedAt ?? now),
   };
+  if (props.locked === true) {
+    base.locked = true;
+  }
 
   let object;
   switch (type) {
@@ -102,6 +106,17 @@ export function createBoardObject(type, props = {}) {
       }
       break;
     }
+    case OBJECT_TYPES.FRAME:
+      object = {
+        ...base,
+        width: Number(props.width ?? 420),
+        height: Number(props.height ?? 280),
+        strokeColor: props.strokeColor ?? '#64748b',
+        fillColor: props.fillColor ?? 'transparent',
+        strokeWidth: clamp(Number(props.strokeWidth ?? 1.5), 0, 12),
+        label: String(props.label ?? 'Section').slice(0, 120),
+      };
+      break;
     default:
       throw new Error(`Unsupported object type: ${String(type)}`);
   }

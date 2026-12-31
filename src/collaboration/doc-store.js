@@ -1,5 +1,11 @@
 import * as Y from 'yjs';
 import { validateBoardObject } from '../utils/validation.js';
+import {
+  decryptAesGcm,
+  encryptAesGcm,
+  exportAesKeyRaw,
+  importAesKeyRaw,
+} from '../utils/crypto.js';
 
 const LOCAL_ORIGIN = 'local';
 
@@ -21,6 +27,8 @@ export class DocStore {
     this._listeners = new Set();
     this._updateListeners = new Set();
     this._readOnly = false;
+    this._encryptionKey = null;
+    this._encryptionKeyRaw = '';
 
     this._handleUpdate = (update, origin) => {
       this._emit(origin);
@@ -459,6 +467,71 @@ export class DocStore {
       throw new Error('Yjs update must be a Uint8Array.');
     }
     Y.applyUpdate(this.doc, update, origin);
+  }
+
+  /**
+   * Configures optional room-level Zero-Knowledge AES-GCM 256-bit E2EE.
+   * Accepts a CryptoKey or a 32-byte base64url key string (kept strictly in URL #k= fragment).
+   */
+  async setEncryptionKey(keyOrBase64Url) {
+    if (!keyOrBase64Url) {
+      this.clearEncryptionKey();
+      return '';
+    }
+    if (typeof keyOrBase64Url === 'string') {
+      const imported = await importAesKeyRaw(keyOrBase64Url);
+      this._encryptionKey = imported;
+      this._encryptionKeyRaw = keyOrBase64Url;
+    } else {
+      this._encryptionKey = keyOrBase64Url;
+      this._encryptionKeyRaw = await exportAesKeyRaw(keyOrBase64Url);
+    }
+    this._emit('security');
+    return this._encryptionKeyRaw;
+  }
+
+  clearEncryptionKey() {
+    this._encryptionKey = null;
+    this._encryptionKeyRaw = '';
+    this._emit('security');
+  }
+
+  isEncrypted() {
+    return Boolean(this._encryptionKey);
+  }
+
+  getEncryptionKeyRaw() {
+    return this._encryptionKeyRaw;
+  }
+
+  async encryptUpdate(update) {
+    if (!this._encryptionKey) {
+      throw new Error('Cannot encrypt update: room E2EE key is not configured.');
+    }
+    if (!(update instanceof Uint8Array)) {
+      throw new Error('Yjs update must be a Uint8Array.');
+    }
+    return encryptAesGcm(this._encryptionKey, update);
+  }
+
+  async encodeEncryptedState() {
+    return this.encryptUpdate(this.encodeState());
+  }
+
+  async encodeEncryptedDiff(remoteStateVector) {
+    return this.encryptUpdate(this.encodeStateDiff(remoteStateVector));
+  }
+
+  async applyEncryptedUpdate(wireBytes, origin = 'remote') {
+    if (!this._encryptionKey) {
+      throw new Error('Cannot decrypt update: missing room E2EE key (#k=).');
+    }
+    if (!(wireBytes instanceof Uint8Array)) {
+      throw new Error('Encrypted payload must be a Uint8Array.');
+    }
+    const plaintext = await decryptAesGcm(this._encryptionKey, wireBytes);
+    this.applyUpdate(plaintext, origin);
+    return plaintext.byteLength;
   }
 
   destroy() {

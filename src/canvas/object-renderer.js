@@ -242,6 +242,37 @@ function renderImage(ctx, obj, bitmapOverride = null) {
   ctx.stroke();
 }
 
+function renderFrame(ctx, obj) {
+  const b = getObjectLocalBounds(obj);
+  const strokeColor = obj.strokeColor && obj.strokeColor !== 'transparent' ? obj.strokeColor : '#64748b';
+  const hasFill = obj.fillColor && obj.fillColor !== 'transparent';
+
+  ctx.save();
+  drawRoundedRectPath(ctx, b.minX, b.minY, b.width, b.height, 10);
+  if (hasFill) {
+    ctx.fillStyle = obj.fillColor;
+    ctx.fill();
+  } else {
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.42)';
+    ctx.fill();
+  }
+  ctx.strokeStyle = strokeColor;
+  ctx.lineWidth = Math.max(1, obj.strokeWidth || 1.5);
+  ctx.setLineDash([6, 4]);
+  ctx.stroke();
+  ctx.restore();
+
+  // Frame title label above the top-left edge
+  const label = String(obj.label || 'Section').trim() || 'Section';
+  ctx.save();
+  ctx.font = `600 12px ${FONT_STACK}`;
+  ctx.textBaseline = 'bottom';
+  ctx.textAlign = 'left';
+  ctx.fillStyle = strokeColor;
+  ctx.fillText(label, b.minX + 4, b.minY - 6);
+  ctx.restore();
+}
+
 export function renderObject(ctx, obj, options = {}) {
   if (!obj) {
     return;
@@ -282,6 +313,9 @@ export function renderObject(ctx, obj, options = {}) {
       break;
     case 'image':
       renderImage(ctx, obj, options.bitmap || null);
+      break;
+    case 'frame':
+      renderFrame(ctx, obj);
       break;
     default:
       break;
@@ -342,11 +376,18 @@ export function renderSelectionOverlay(ctx, overlay, zoom = 1) {
     ctx.restore();
   }
 
-  // Selected objects outline + transform handles
+  // Selected objects outline + transform handles (locked objects show a padlock badge without handles)
   const selected = overlay.selectedObjects || [];
   if (selected.length === 1) {
     const obj = selected[0];
+    const isLocked = Boolean(obj.locked);
     if (obj.type === 'line' || obj.type === 'arrow') {
+      if (isLocked) {
+        const b = getObjectLocalBounds(obj);
+        drawBoundingOutline(ctx, b, safeZoom, '#64748b', [4 / safeZoom, 3 / safeZoom]);
+        drawLockBadge(ctx, b.maxX, b.minY, safeZoom);
+        return;
+      }
       const endpoints = getArrowEndpointHandles(obj);
       if (endpoints) {
         drawHandleBox(ctx, endpoints.start.x, endpoints.start.y, safeZoom, true);
@@ -356,8 +397,8 @@ export function renderSelectionOverlay(ctx, overlay, zoom = 1) {
     }
 
     const b = getObjectLocalBounds(obj);
-    const includeRotate = canRotateObject(obj);
-    const handles = getTransformHandles(b, safeZoom, includeRotate);
+    const includeRotate = !isLocked && canRotateObject(obj);
+    const handles = isLocked ? {} : getTransformHandles(b, safeZoom, includeRotate);
 
     ctx.save();
     if (obj.rotation) {
@@ -366,21 +407,31 @@ export function renderSelectionOverlay(ctx, overlay, zoom = 1) {
       ctx.translate(-b.cx, -b.cy);
     }
 
-    drawBoundingOutline(ctx, b, safeZoom, SELECTION_COLOR);
+    drawBoundingOutline(
+      ctx,
+      b,
+      safeZoom,
+      isLocked ? '#64748b' : SELECTION_COLOR,
+      isLocked ? [4 / safeZoom, 3 / safeZoom] : [],
+    );
 
-    if (includeRotate && handles.rotate) {
-      ctx.strokeStyle = SELECTION_COLOR;
-      ctx.lineWidth = 1.25 / safeZoom;
-      ctx.beginPath();
-      ctx.moveTo(b.cx, b.minY);
-      ctx.lineTo(handles.rotate.x, handles.rotate.y);
-      ctx.stroke();
-      drawHandleBox(ctx, handles.rotate.x, handles.rotate.y, safeZoom, true);
-    }
+    if (isLocked) {
+      drawLockBadge(ctx, b.maxX, b.minY, safeZoom);
+    } else {
+      if (includeRotate && handles.rotate) {
+        ctx.strokeStyle = SELECTION_COLOR;
+        ctx.lineWidth = 1.25 / safeZoom;
+        ctx.beginPath();
+        ctx.moveTo(b.cx, b.minY);
+        ctx.lineTo(handles.rotate.x, handles.rotate.y);
+        ctx.stroke();
+        drawHandleBox(ctx, handles.rotate.x, handles.rotate.y, safeZoom, true);
+      }
 
-    for (const [name, pt] of Object.entries(handles)) {
-      if (name === 'rotate') continue;
-      drawHandleBox(ctx, pt.x, pt.y, safeZoom, false);
+      for (const [name, pt] of Object.entries(handles)) {
+        if (name === 'rotate') continue;
+        drawHandleBox(ctx, pt.x, pt.y, safeZoom, false);
+      }
     }
     ctx.restore();
   } else if (selected.length > 1) {
@@ -511,4 +562,47 @@ export function renderSnapGuides(ctx, objects = [], activeAnchor = null, zoom = 
   }
   ctx.restore();
 }
+
+function drawLockBadge(ctx, x, y, zoom) {
+  const safeZoom = Math.max(0.1, zoom);
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.scale(1 / safeZoom, 1 / safeZoom);
+
+  drawRoundedRectPath(ctx, -18, -20, 18, 18, 4);
+  ctx.fillStyle = '#334155';
+  ctx.fill();
+
+  ctx.strokeStyle = '#ffffff';
+  ctx.lineWidth = 1.5;
+  ctx.strokeRect(-13, -10.5, 8, 5.5);
+  ctx.beginPath();
+  ctx.arc(-9, -10.5, 2.5, Math.PI, 0);
+  ctx.stroke();
+  ctx.restore();
+}
+
+export function renderAlignmentGuides(ctx, guides = [], zoom = 1) {
+  if (!Array.isArray(guides) || guides.length === 0) {
+    return;
+  }
+  const safeZoom = Math.max(0.1, zoom);
+  ctx.save();
+  ctx.strokeStyle = '#2563eb';
+  ctx.lineWidth = 1 / safeZoom;
+  ctx.setLineDash([4 / safeZoom, 3 / safeZoom]);
+  for (const guide of guides) {
+    ctx.beginPath();
+    if (guide.orientation === 'vertical') {
+      ctx.moveTo(guide.pos, guide.start);
+      ctx.lineTo(guide.pos, guide.end);
+    } else {
+      ctx.moveTo(guide.start, guide.pos);
+      ctx.lineTo(guide.end, guide.pos);
+    }
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
 

@@ -299,7 +299,26 @@ export async function exportAesKeyRaw(key) {
   return bytesToBase64Url(new Uint8Array(raw));
 }
 
+export function isValidAesKeyBase64Url(value) {
+  if (typeof value !== 'string' || !/^[A-Za-z0-9_-]{42,44}$/.test(value)) {
+    return false;
+  }
+  try {
+    return base64UrlToBytes(value).byteLength === 32;
+  } catch {
+    return false;
+  }
+}
+
+export async function generateRoomE2eeKeyString() {
+  const key = await generateRoomAesKey();
+  return exportAesKeyRaw(key);
+}
+
 export async function importAesKeyRaw(base64UrlKey) {
+  if (!isValidAesKeyBase64Url(base64UrlKey)) {
+    throw new Error('Invalid AES-256-GCM key (expected 32-byte base64url string).');
+  }
   const bytes = base64UrlToBytes(base64UrlKey);
   return subtle.importKey(
     'raw',

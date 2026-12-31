@@ -121,6 +121,30 @@ export class WorkspaceShell {
       [el('span', { className: 'room-badge__dot', attrs: { 'aria-hidden': 'true' } }), this.roomBadgeLabel],
     );
 
+    this.offlineBadge = el(
+      'span',
+      {
+        className: 'offline-badge',
+        attrs: { hidden: true, role: 'status', title: 'Editing offline — changes save locally and sync on reconnect' },
+      },
+      [createIcon('wifiOff'), el('span', { className: 'offline-badge__label', text: 'Offline' })],
+    );
+
+    this.installAppBtn = el(
+      'button',
+      {
+        className: 'install-app-btn',
+        attrs: {
+          type: 'button',
+          hidden: true,
+          title: 'Install NYM Board as an app',
+          'aria-label': 'Install NYM Board app',
+        },
+        events: { click: () => this.callbacks.onInstallPwa?.() },
+      },
+      [createIcon('installApp'), el('span', { className: 'install-app-btn__label', text: 'Install' })],
+    );
+
     this.inspectorToggleBtn = el(
       'button',
       {
@@ -323,9 +347,11 @@ export class WorkspaceShell {
         el('span', { className: 'tagline-caption', text: TAGLINE }),
       ]),
       el('div', { className: 'topbar__right' }, [
+        this.offlineBadge,
         this.securityBadge,
         this.saveStatusBtn,
         this.roomBadge,
+        this.installAppBtn,
         this.inspectorToggleBtn,
         el('div', { className: 'menu-anchor' }, [
           this.exportMenuBtn,
@@ -558,6 +584,20 @@ export class WorkspaceShell {
         [createIcon('plus')],
       ),
       el('div', { className: 'topbar-divider', attrs: { 'aria-hidden': 'true' } }),
+      (this.minimapToggleBtn = el(
+        'button',
+        {
+          className: 'btn btn--ghost btn--icon',
+          attrs: {
+            type: 'button',
+            title: 'Toggle minimap',
+            'aria-label': 'Toggle minimap',
+            'aria-pressed': 'true',
+          },
+          events: { click: () => this.callbacks.onToggleMinimap?.() },
+        },
+        [createIcon('map')],
+      )),
       el(
         'button',
         {
@@ -568,6 +608,12 @@ export class WorkspaceShell {
         [createIcon('keyboard')],
       ),
     ]);
+
+    this.minimapCanvas = el('canvas', {
+      className: 'minimap__canvas',
+      attrs: { id: 'board-minimap', 'aria-label': 'Canvas navigation minimap' },
+    });
+    this.minimap = el('div', { className: 'minimap' }, [this.minimapCanvas]);
 
     // Right Collapsible Inspector
     this.inspector = this._buildInspector();
@@ -590,6 +636,7 @@ export class WorkspaceShell {
       toolDock,
       this.inspector,
       bottomLeft,
+      this.minimap,
       bottomRight,
       this.roomModalBackdrop,
       this.boardsModalBackdrop,
@@ -667,6 +714,20 @@ export class WorkspaceShell {
           },
           [createIcon('layersDown')],
         ),
+        (this.selLockBtn = el(
+          'button',
+          {
+            className: 'sel-bar__btn',
+            attrs: {
+              type: 'button',
+              title: 'Lock / unlock selected object',
+              'aria-label': 'Lock or unlock selected',
+              'aria-pressed': 'false',
+            },
+            events: { click: () => this.callbacks.onToggleLockSelected?.() },
+          },
+          [createIcon('lock')],
+        )),
         el('div', { className: 'sel-bar__divider', attrs: { 'aria-hidden': 'true' } }),
         el(
           'button',
@@ -1228,9 +1289,27 @@ export class WorkspaceShell {
         ]),
       ]),
       this.hostFeedbackText,
+      el('div', { className: 'e2ee-panel-row' }, [
+        el('div', { className: 'e2ee-panel-row__info' }, [
+          el('span', { className: 'e2ee-panel-row__title' }, [
+            createIcon('shield'),
+            (this.e2eeStatusLabel = el('span', { text: 'Zero-Knowledge E2EE: Off' })),
+          ]),
+          el('span', {
+            className: 'e2ee-panel-row__desc',
+            text: 'AES-GCM 256-bit key stays strictly in the URL #k= fragment and is never sent to any server.',
+          }),
+        ]),
+        (this.toggleE2eeBtn = el('button', {
+          className: 'btn btn--secondary',
+          attrs: { type: 'button' },
+          text: 'Enable E2EE',
+          events: { click: () => this.callbacks.onToggleE2ee?.() },
+        })),
+      ]),
       el('p', {
         className: 'modal__hint',
-        text: 'Protected by Ed25519 SessionTickets, ECDSA P-256 non-extractable host keys, single-use signed invites (max 24h), and server key pinning.',
+        text: 'Protected by Ed25519 SessionTickets, ECDSA P-256 non-extractable host keys, single-use signed invites (max 24h), server key pinning, and optional AES-256-GCM E2EE.',
       }),
     ]);
   }
@@ -1701,8 +1780,26 @@ export class WorkspaceShell {
       this.securityBadge.dataset.mode = 'viewer';
       this.securityBadge.textContent = 'View Only';
       this.securityBadge.title = 'Read-only Viewer access';
+    } else if (state.isEncrypted) {
+      this.securityBadge.hidden = false;
+      this.securityBadge.dataset.mode = 'e2ee';
+      this.securityBadge.textContent = 'E2EE';
+      this.securityBadge.title = 'Zero-Knowledge AES-256-GCM encryption enabled (key kept in URL #k=)';
     } else {
       this.securityBadge.hidden = true;
+    }
+
+    if (this.offlineBadge) {
+      this.offlineBadge.hidden = !state.isOffline;
+    }
+    if (this.installAppBtn) {
+      this.installAppBtn.hidden = !state.pwaInstallAvailable;
+    }
+    if (this.minimap) {
+      this.minimap.hidden = !state.minimapOpen;
+    }
+    if (this.minimapToggleBtn) {
+      this.minimapToggleBtn.setAttribute('aria-pressed', String(Boolean(state.minimapOpen)));
     }
 
     for (const [toolId, button] of this._toolButtons.entries()) {
@@ -1776,7 +1873,16 @@ export class WorkspaceShell {
     this.selBarCount.textContent =
       selectedCount === 1 ? '1 selected' : `${selectedCount} selected`;
 
-    this.deleteSelectedBtn.disabled = isReadOnly || !hasSelection;
+    const selectedObjects = selectedIds.map((id) => this.docStore.getObject(id)).filter(Boolean);
+    const allLocked = selectedObjects.length > 0 && selectedObjects.every((obj) => Boolean(obj.locked));
+    if (this.selLockBtn) {
+      this.selLockBtn.setAttribute('aria-pressed', String(allLocked));
+      this.selLockBtn.title = allLocked ? 'Unlock selected object' : 'Lock selected object';
+      clearChildren(this.selLockBtn);
+      this.selLockBtn.append(createIcon(allLocked ? 'unlock' : 'lock'));
+    }
+
+    this.deleteSelectedBtn.disabled = isReadOnly || !hasSelection || allLocked;
     this.duplicateBtn.disabled = isReadOnly || !hasSelection;
     this.bringFrontBtn.disabled = isReadOnly || !hasSelection;
     this.sendBackBtn.disabled = isReadOnly || !hasSelection;
@@ -1818,7 +1924,15 @@ export class WorkspaceShell {
 
     this.roomModalBackdrop.hidden = !state.roomModalOpen;
     this.roomIdInput.value = state.roomId;
-    this.roomLinkInput.value = `${window.location.origin}${window.location.pathname}#room=${state.roomId}`;
+    const keyHashSuffix = state.e2eeKeyFragment ? `&k=${encodeURIComponent(state.e2eeKeyFragment)}` : '';
+    this.roomLinkInput.value = `${window.location.origin}${window.location.pathname}#room=${encodeURIComponent(state.roomId)}${keyHashSuffix}`;
+    if (this.e2eeStatusLabel && this.toggleE2eeBtn) {
+      this.e2eeStatusLabel.textContent = state.isEncrypted
+        ? 'Zero-Knowledge E2EE: On (AES-256-GCM)'
+        : 'Zero-Knowledge E2EE: Off';
+      this.toggleE2eeBtn.textContent = state.isEncrypted ? 'Disable E2EE' : 'Enable E2EE';
+      this.toggleE2eeBtn.disabled = isReadOnly;
+    }
     this._syncRoomModalDetails(state);
 
     this.boardsModalBackdrop.hidden = !state.boardsModalOpen;

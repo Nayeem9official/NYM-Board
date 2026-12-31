@@ -13,6 +13,7 @@ export const ALLOWED_OBJECT_TYPES = Object.freeze([
   'text',
   'sticky',
   'image',
+  'frame',
 ]);
 
 export const ALLOWED_ANCHOR_SIDES = Object.freeze([
@@ -145,6 +146,10 @@ export function validateBoardObject(candidate) {
     return { valid: false, reason: 'fontSize must be between 6 and 200.' };
   }
 
+  if (candidate.locked !== undefined && typeof candidate.locked !== 'boolean') {
+    return { valid: false, reason: 'locked must be a boolean.' };
+  }
+
   if (candidate.type === 'pen') {
     if (!Array.isArray(candidate.points) || candidate.points.length === 0) {
       return { valid: false, reason: 'Pen stroke requires at least one point.' };
@@ -173,10 +178,20 @@ export function validateBoardObject(candidate) {
     (candidate.type === 'rect' ||
       candidate.type === 'ellipse' ||
       candidate.type === 'sticky' ||
-      candidate.type === 'image') &&
+      candidate.type === 'image' ||
+      candidate.type === 'frame') &&
     (!isFiniteNumber(candidate.width) || !isFiniteNumber(candidate.height))
   ) {
     return { valid: false, reason: 'Bounded object requires finite width and height.' };
+  }
+
+  if (candidate.type === 'frame' && candidate.label !== undefined) {
+    if (typeof candidate.label !== 'string') {
+      return { valid: false, reason: 'Frame label must be a string.' };
+    }
+    if (candidate.label.length > 120) {
+      return { valid: false, reason: 'Frame label exceeds 120 characters.' };
+    }
   }
 
   if (candidate.type === 'image') {
@@ -251,6 +266,10 @@ export function sanitizeBoardObject(obj) {
     updatedAt: isFiniteNumber(obj.updatedAt) ? obj.updatedAt : Date.now(),
   };
 
+  if (obj.locked === true) {
+    clean.locked = true;
+  }
+
   if (obj.type === 'pen') {
     clean.points = obj.points.map((pt) => ({ x: pt.x, y: pt.y }));
   } else if (obj.type === 'line' || obj.type === 'arrow') {
@@ -269,6 +288,10 @@ export function sanitizeBoardObject(obj) {
   } else if (obj.type === 'rect' || obj.type === 'ellipse') {
     clean.width = obj.width;
     clean.height = obj.height;
+  } else if (obj.type === 'frame') {
+    clean.width = obj.width;
+    clean.height = obj.height;
+    clean.label = typeof obj.label === 'string' ? obj.label.slice(0, 120) : 'Section';
   } else if (obj.type === 'sticky') {
     clean.width = obj.width;
     clean.height = obj.height;
