@@ -38,8 +38,8 @@ jobs:
       - name: Build production bundle
         env:
           # Public non-secret variable configured in GitHub Repo Settings -> Variables.
-          # Leave unset to build in BroadcastChannel (cross-tab only) default mode.
-          VITE_SIGNALING_URL: ${{ vars.VITE_SIGNALING_URL }}
+          # Defaults to the deployed Cloudflare Signaling Worker URL.
+          VITE_SIGNALING_URL: ${{ vars.VITE_SIGNALING_URL || 'wss://nym-board-signaling.nym-tech.workers.dev' }}
           VITE_STUN_URLS: ${{ vars.VITE_STUN_URLS }}
         run: bun run build
 

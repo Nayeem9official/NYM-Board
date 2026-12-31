@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  DEFAULT_SIGNALING_URL,
   buildIceServers,
   buildSignalingWebSocketUrl,
   getSignalingConfig,
@@ -25,6 +26,13 @@ describe('networking/signaling-config', () => {
     expect(buildSignalingWebSocketUrl('wss://signal.example.com/ws', 'room-1234', 'peer_abcd')).toBe(
       'wss://signal.example.com/ws?room=room-1234&peerId=peer_abcd',
     );
+  });
+
+  it('defaults to live production Cloudflare Worker URL when no overrides are given', () => {
+    const defaultConfig = getSignalingConfig();
+    expect(defaultConfig.signalingUrl).toBe(DEFAULT_SIGNALING_URL);
+    expect(defaultConfig.signalingUrl).toBe('wss://nym-board-signaling.nym-tech.workers.dev');
+    expect(defaultConfig.isWorkerConfigured).toBe(true);
   });
 
   it('falls back to build-time VITE_SIGNALING_URL when runtime override is cleared', () => {

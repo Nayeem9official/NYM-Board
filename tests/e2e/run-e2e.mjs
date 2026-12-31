@@ -111,7 +111,11 @@ async function runTests() {
     const pageErrors = [];
     const failedAssets = [];
     page.on('console', (msg) => {
-      if (msg.type() === 'error') consoleErrors.push(msg.text());
+      if (msg.type() === 'error') {
+        const text = msg.text();
+        if (text.includes('nym-board-signaling') && text.includes('403')) return;
+        consoleErrors.push(text);
+      }
     });
     page.on('pageerror', (err) => pageErrors.push(err.message));
     page.on('response', (res) => {

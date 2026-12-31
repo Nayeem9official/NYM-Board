@@ -1,4 +1,5 @@
 export const RUNTIME_SIGNALING_STORAGE_KEY = 'nym-board:signaling-url';
+export const DEFAULT_SIGNALING_URL = 'wss://nym-board-signaling.nym-tech.workers.dev';
 
 const DEFAULT_ICE_SERVERS = Object.freeze([
   { urls: 'stun:stun.l.google.com:19302' },
@@ -144,7 +145,12 @@ export function getSignalingUrlUpdateMessage(runtimeUrl, nextConfig) {
 export function getSignalingConfig(overrides = {}) {
   const env =
     overrides.env ?? (typeof import.meta !== 'undefined' && import.meta.env ? import.meta.env : {});
-  const envUrl = typeof env.VITE_SIGNALING_URL === 'string' ? env.VITE_SIGNALING_URL.trim() : '';
+  const envUrl =
+    typeof env.VITE_SIGNALING_URL === 'string' && env.VITE_SIGNALING_URL.trim()
+      ? env.VITE_SIGNALING_URL.trim()
+      : overrides.env === undefined
+        ? DEFAULT_SIGNALING_URL
+        : '';
   const runtimeUrl =
     overrides.signalingUrl !== undefined ? overrides.signalingUrl : getRuntimeSignalingUrl();
   const chosenRaw = runtimeUrl || envUrl;
