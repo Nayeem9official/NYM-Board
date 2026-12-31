@@ -1,12 +1,13 @@
 import { describe, expect, it } from 'vitest';
+import * as signalingEntry from '../../worker/signaling.js';
 import worker, {
-  MAX_MESSAGE_BYTES,
   RateLimiter,
   SignalingRoom,
   isOriginAllowed,
   isValidRoomId,
   validateClientSignalingMessage,
 } from '../../worker/signaling.js';
+import { MAX_MESSAGE_BYTES } from '../../worker/constants.js';
 
 class MockWorkerSocket {
   constructor() {
@@ -46,6 +47,17 @@ class MockWorkerSocket {
 }
 
 describe('worker/signaling', () => {
+  it('only exports functions/classes and default ExportedHandler from the Worker entry module for workerd compatibility', () => {
+    for (const [name, value] of Object.entries(signalingEntry)) {
+      if (name === 'default') {
+        expect(typeof value).toBe('object');
+        expect(typeof value.fetch).toBe('function');
+      } else {
+        expect(typeof value).toBe('function');
+      }
+    }
+  });
+
   it('validates room IDs and optional Origin allow-lists', () => {
     expect(isValidRoomId('abcd-1234-efgh')).toBe(true);
     expect(isValidRoomId('ab')).toBe(false);

@@ -1,11 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { DatabaseSync } from 'node:sqlite';
-import {
-  SignalingRoom,
-  encodeInviteToken,
-  MAX_INVITE_TTL_SECONDS,
-  INVITE_CLOCK_SKEW_SECONDS,
-} from '../../worker/signaling.js';
+import { SignalingRoom, encodeInviteToken } from '../../worker/signaling.js';
+import { MAX_INVITE_TTL_SECONDS, INVITE_CLOCK_SKEW_SECONDS } from '../../worker/constants.js';
 import { PeerSecurityManager, UNLOCK_REPLAY_STORAGE_PREFIX } from '../../src/collaboration/peer-security.js';
 import {
   canonicalJson,
