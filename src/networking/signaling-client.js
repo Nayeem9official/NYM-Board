@@ -2,8 +2,9 @@ import { isValidRoomId } from '../utils/validation.js';
 import { buildSignalingWebSocketUrl } from './signaling-config.js';
 
 export const MAX_SIGNALING_MESSAGE_BYTES = 64 * 1024;
-export const DEFAULT_CONNECT_TIMEOUT_MS = 8000;
+export const DEFAULT_CONNECT_TIMEOUT_MS = 15000;
 export const DEFAULT_HEARTBEAT_INTERVAL_MS = 25000;
+export const DEFAULT_CHALLENGE_REQUEST_DELAY_MS = 1500;
 export const DEFAULT_MAX_RECONNECT_ATTEMPTS = 6;
 export const DEFAULT_BASE_BACKOFF_MS = 1000;
 export const DEFAULT_MAX_BACKOFF_MS = 15000;
@@ -88,9 +89,11 @@ export class SignalingClient {
     WebSocketImpl = globalThis.WebSocket,
     connectTimeoutMs = DEFAULT_CONNECT_TIMEOUT_MS,
     heartbeatIntervalMs = DEFAULT_HEARTBEAT_INTERVAL_MS,
+    challengeRequestDelayMs = DEFAULT_CHALLENGE_REQUEST_DELAY_MS,
     maxReconnectAttempts = DEFAULT_MAX_RECONNECT_ATTEMPTS,
     baseBackoffMs = DEFAULT_BASE_BACKOFF_MS,
     maxBackoffMs = DEFAULT_MAX_BACKOFF_MS,
+    prepareCredentials = null,
     onEvent = () => {},
   }) {
     if (!isValidRoomId(roomId)) {
@@ -107,9 +110,11 @@ export class SignalingClient {
     this._WebSocket = WebSocketImpl;
     this.connectTimeoutMs = connectTimeoutMs;
     this.heartbeatIntervalMs = heartbeatIntervalMs;
+    this.challengeRequestDelayMs = challengeRequestDelayMs;
     this.maxReconnectAttempts = maxReconnectAttempts;
     this.baseBackoffMs = baseBackoffMs;
     this.maxBackoffMs = maxBackoffMs;
+    this._prepareCredentials = typeof prepareCredentials === 'function' ? prepareCredentials : null;
     this._onEvent = onEvent;
 
     this._ws = null;
@@ -118,6 +123,9 @@ export class SignalingClient {
     this._connectTimer = null;
     this._heartbeatTimer = null;
     this._reconnectTimer = null;
+    this._challengeWaitTimer = null;
+    this._challengeReceived = false;
+    this._connectGeneration = 0;
     this._manualClose = false;
   }
 
@@ -141,12 +149,65 @@ export class SignalingClient {
       return true;
     }
 
+    const gen = ++this._connectGeneration;
+    this._clearTimers();
+    this._state = this._reconnectAttempts > 0 ? 'reconnecting' : 'connecting';
+    this._emit('state', { state: this._state });
+
+    if (this._prepareCredentials) {
+      Promise.resolve()
+        .then(() => this._prepareCredentials())
+        .then((patch) => {
+          if (gen !== this._connectGeneration || this._manualClose) {
+            return;
+          }
+          if (patch && typeof patch === 'object') {
+            this.setSecurityParams(patch);
+          }
+          this._openSocket();
+        })
+        .catch((error) => {
+          if (gen !== this._connectGeneration || this._manualClose) {
+            return;
+          }
+          this._handleSocketFailure(error?.message || 'Failed to prepare signaling credentials.');
+        });
+      return true;
+    }
+
+    return this._openSocket();
+  }
+
+  reconnectNow() {
+    this._connectGeneration += 1;
+    this._manualClose = false;
+    this._reconnectAttempts = 0;
+    this._clearTimers();
+    const existing = this._ws;
+    this._detachSocketListeners();
+    this._ws = null;
+    if (existing) {
+      try {
+        existing.close(1000, 'Reconnecting');
+      } catch {
+        // Ignore close errors.
+      }
+    }
+    this._state = 'idle';
+    return this.connect();
+  }
+
+  _openSocket() {
     let wsUrl;
     try {
       wsUrl = buildSignalingWebSocketUrl(this.signalingUrl, this.roomId, this.peerId);
       const sp = this.securityParams || {};
       const extraParams = [];
-      if (sp.invite) extraParams.push(`invite=${encodeURIComponent(sp.invite)}`);
+      if (sp.ticket) {
+        extraParams.push(`ticket=${encodeURIComponent(sp.ticket)}`);
+      } else if (sp.invite) {
+        extraParams.push(`invite=${encodeURIComponent(sp.invite)}`);
+      }
       if (sp.pubkey) extraParams.push(`pubkey=${encodeURIComponent(sp.pubkey)}`);
       if (sp.epoch !== undefined && sp.epoch !== null) {
         extraParams.push(`epoch=${encodeURIComponent(String(sp.epoch))}`);
@@ -159,10 +220,6 @@ export class SignalingClient {
       this._emit('error', { message: error.message });
       return false;
     }
-
-    this._clearTimers();
-    this._state = this._reconnectAttempts > 0 ? 'reconnecting' : 'connecting';
-    this._emit('state', { state: this._state });
 
     let ws;
     try {
@@ -194,9 +251,19 @@ export class SignalingClient {
 
   _onSocketOpen = () => {
     this._clearConnectTimer();
+    this._clearChallengeWaitTimer();
+    this._challengeReceived = false;
     this._state = 'open';
     this._reconnectAttempts = 0;
     this._startHeartbeat();
+    if (this.challengeRequestDelayMs > 0) {
+      this._challengeWaitTimer = setTimeout(() => {
+        this._challengeWaitTimer = null;
+        if (!this._challengeReceived && this.isOpen()) {
+          this._sendRaw({ type: 'auth-challenge-request' });
+        }
+      }, this.challengeRequestDelayMs);
+    }
     this._emit('state', { state: 'open' });
     this._emit('open', {});
   };
@@ -211,6 +278,10 @@ export class SignalingClient {
     }
 
     const msg = check.message;
+    if (msg.type === 'auth-challenge' || msg.type === 'welcome') {
+      this._challengeReceived = true;
+      this._clearChallengeWaitTimer();
+    }
     if (msg.type === 'pong') {
       return;
     }
@@ -361,13 +432,22 @@ export class SignalingClient {
     }
   }
 
+  _clearChallengeWaitTimer() {
+    if (this._challengeWaitTimer !== null) {
+      clearTimeout(this._challengeWaitTimer);
+      this._challengeWaitTimer = null;
+    }
+  }
+
   _clearTimers() {
     this._clearConnectTimer();
     this._clearHeartbeatTimer();
     this._clearReconnectTimer();
+    this._clearChallengeWaitTimer();
   }
 
   close() {
+    this._connectGeneration += 1;
     this._manualClose = true;
     this._clearTimers();
     const ws = this._ws;

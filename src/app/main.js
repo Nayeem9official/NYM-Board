@@ -36,6 +36,7 @@ import {
 } from '../networking/room-api-client.js';
 import {
   exportPublicKeySpki,
+  generateHostKeypair,
   generateRoomE2eeKeyString,
   isValidAesKeyBase64Url,
 } from '../utils/crypto.js';
@@ -206,6 +207,29 @@ function bootstrap() {
     });
   }
 
+  async function syncServerPublicKey(targetRoomId = docStore.roomId) {
+    if (!roomApi.getHttpBaseUrl()) {
+      await refreshSecurityMetadata(targetRoomId);
+      return;
+    }
+    try {
+      const res = await roomApi.fetchServerPublicKey(targetRoomId);
+      if (docStore.roomId !== targetRoomId) {
+        return;
+      }
+      if (typeof res?.serverPublicKey === 'string' && res.serverPublicKey.trim()) {
+        const pinRes = collab?.security?.verifyAndPinServerPublicKey?.(res.serverPublicKey);
+        if (pinRes && !pinRes.valid && pinRes.keyMismatch) {
+          appState.update({ collabError: pinRes.reason });
+          shell?.showToast(pinRes.reason);
+        }
+      }
+    } catch {
+      // Non-fatal when signaling worker is offline or unreachable; metadata stays honest.
+    }
+    await refreshSecurityMetadata(targetRoomId);
+  }
+
   function notifyReadOnlyBlocked() {
     const now = Date.now();
     if (now - lastReadOnlyToastAt < 1500) {
@@ -293,6 +317,14 @@ function bootstrap() {
       await nextStore.setEncryptionKey(activeE2eeKey).catch(() => {});
     }
 
+    const existingHostKeypair = await hostKeyStore.getHostKeypair(boardId).catch(() => null);
+    if (existingHostKeypair && !activeSecurityParams?.invite) {
+      activeSecurityParams = withConfiguredPin({
+        ...activeSecurityParams,
+        invite: null,
+      });
+    }
+
     docStore = nextStore;
     persistRoomPointer(boardId, activeSecurityParams, activeE2eeKey);
 
@@ -314,7 +346,9 @@ function bootstrap() {
     interactions.setDocStore(docStore);
     shell.setDocStore(docStore);
     attachRenderSubscription(docStore);
-    collab?.switchDocStore(docStore, activeSecurityParams);
+    collab?.switchDocStore(docStore, activeSecurityParams, {
+      hostKeypair: existingHostKeypair,
+    });
     const lockdownAfterSwitch = Boolean(collab?.security?.isLockedDown());
     const effectiveReadOnly = appState.get('role') === 'viewer' || lockdownAfterSwitch;
     docStore.setReadOnly(effectiveReadOnly);
@@ -345,6 +379,7 @@ function bootstrap() {
       activeTool: effectiveReadOnly ? TOOLS.HAND : appState.get('activeTool'),
     });
     await refreshSecurityMetadata(boardId);
+    syncServerPublicKey(boardId).catch(() => {});
 
     previousStore.destroy();
 
@@ -1004,7 +1039,12 @@ function bootstrap() {
         const roomId = docStore.roomId;
         appState.update({ hostBusy: true, hostFeedback: 'Registering room host key…', hostFeedbackTone: 'info' });
         try {
-          const keypair = await hostKeyStore.getOrCreateHostKeypair(roomId);
+          let keypair = await hostKeyStore.getHostKeypair(roomId);
+          let isNewKeypair = false;
+          if (!keypair) {
+            keypair = await generateHostKeypair(false);
+            isNewKeypair = true;
+          }
           if (!keypair) {
             throw new Error('Web Crypto API is unavailable in this browser.');
           }
@@ -1013,13 +1053,25 @@ function bootstrap() {
             title: docStore.getTitle(DEFAULT_BOARD_TITLE),
             hostKeypair: keypair,
           });
+          if (isNewKeypair) {
+            await hostKeyStore.saveHostKeypair(roomId, keypair);
+          }
+          await syncServerPublicKey(roomId).catch(() => {});
+          const registeredEpoch = res.epoch || 1;
+          activeSecurityParams = withConfiguredPin({
+            role: 'editor',
+            epoch: registeredEpoch,
+          });
+          persistRoomPointer(roomId, activeSecurityParams, activeE2eeKey);
+          collab?.setSecurityParams(activeSecurityParams);
+          collab?.setHostKeypair(keypair, { connect: true });
           const fp = await sha256ShortFingerprint(res.hostPublicKey);
           appState.update({
             hostBusy: false,
             hostKeyRegistered: true,
             hostKeyFingerprint: fp,
-            epoch: res.epoch || 1,
-            hostFeedback: 'Room registered. You can now issue single-use signed invites.',
+            epoch: registeredEpoch,
+            hostFeedback: 'Room registered & live signaling connecting. You can now issue single-use signed invites.',
             hostFeedbackTone: 'info',
           });
           shell.showToast('Room registered with ECDSA P-256 host key');
@@ -1097,14 +1149,20 @@ function bootstrap() {
             hostKeypair: keypair,
             epoch: collab?.security?.getCurrentEpoch?.() || appState.get('epoch') || 1,
           });
+          const nextEpoch = res.newEpoch || (appState.get('epoch') || 1) + 1;
+          activeSecurityParams = withConfiguredPin({
+            role: appState.get('role') || 'editor',
+            epoch: nextEpoch,
+          });
+          collab?.setSecurityParams(activeSecurityParams, { reconnect: true });
           appState.update({
             hostBusy: false,
-            epoch: res.newEpoch || (appState.get('epoch') || 1) + 1,
+            epoch: nextEpoch,
             generatedInviteLink: '',
-            hostFeedback: `Epoch revoked. All prior invites invalidated (new epoch: ${res.newEpoch}).`,
+            hostFeedback: `Epoch revoked. All prior invites invalidated (new epoch: ${nextEpoch}).`,
             hostFeedbackTone: 'info',
           });
-          shell.showToast(`Epoch rotated to ${res.newEpoch}`);
+          shell.showToast(`Epoch rotated to ${nextEpoch}`);
         } catch (err) {
           appState.update({
             hostBusy: false,
@@ -1132,11 +1190,19 @@ function bootstrap() {
             if (res.unlock) {
               await collab?.security?.verifyAndClearLockdown(res.unlock);
             }
+            const nextEpoch = res.newEpoch || epoch + 1;
+            activeSecurityParams = withConfiguredPin({
+              role: appState.get('role') || 'editor',
+              epoch: nextEpoch,
+            });
+            collab?.setSecurityParams(activeSecurityParams, {
+              reconnect: collab?.getStatus?.()?.mode !== 'connected',
+            });
             appState.update({
               hostBusy: false,
               isLockedDown: false,
               isReadOnly: appState.get('role') === 'viewer',
-              epoch: res.newEpoch || epoch + 1,
+              epoch: nextEpoch,
               hostFeedback: 'Room unlocked (epoch incremented).',
               hostFeedbackTone: 'info',
             });
@@ -1184,6 +1250,8 @@ function bootstrap() {
             epoch: collab?.security?.getCurrentEpoch?.() || appState.get('epoch') || 1,
             targetHostPublicKey: targetPublicKey,
           });
+          await hostKeyStore.deleteHostKeypair(roomId).catch(() => {});
+          collab?.setHostKeypair(null, { connect: false });
           appState.update({
             hostBusy: false,
             hostKeyRegistered: false,
@@ -1210,7 +1278,7 @@ function bootstrap() {
         const nextConfig = getSignalingConfig({ signalingUrl: result.url });
         roomApi.setSignalingUrl(nextConfig.signalingUrl);
         collab?.updateSignalingConfig(nextConfig);
-        refreshSecurityMetadata(docStore.roomId).catch(() => {});
+        syncServerPublicKey(docStore.roomId).catch(() => {});
         shell.showToast(getSignalingUrlUpdateMessage(result.url, nextConfig));
         return null;
       },
@@ -1355,6 +1423,7 @@ function bootstrap() {
         transport: status.transport,
         signalingConfigured: status.signalingConfigured,
         signalingUrl: status.signalingUrl,
+        authRequired: Boolean(status.authRequired),
         hasTurnServer: status.hasTurnServer,
         webrtcPeerCount: status.webrtcPeerCount,
         participantCount: status.participantCount,
@@ -1424,10 +1493,17 @@ function bootstrap() {
     appState.update({ isLockedDown: true, isReadOnly: true, activeTool: TOOLS.HAND });
   }
 
+  syncServerPublicKey(initialRoomId).catch(() => {});
+
   // Initialize IndexedDB persistence & recover last valid board
   persistence.initialize().then(async (ready) => {
     if (!ready) {
       persistence.attachDocStore(docStore);
+      const existingHost = await hostKeyStore.getHostKeypair(initialRoomId).catch(() => null);
+      if (existingHost) {
+        collab?.setHostKeypair(existingHost, { connect: !activeSecurityParams?.invite });
+      }
+      await refreshSecurityMetadata(initialRoomId);
       return;
     }
 

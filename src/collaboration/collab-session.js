@@ -30,6 +30,7 @@ export class CollabSession {
     profile = null,
     role = 'editor',
     securityParams = null,
+    hostKeypair = null,
     WebSocketImpl = globalThis.WebSocket,
     PeerConnectionImpl = globalThis.RTCPeerConnection,
     BroadcastChannelImpl = globalThis.BroadcastChannel,
@@ -82,6 +83,9 @@ export class CollabSession {
     this._webrtc = null;
 
     this._signalingState = 'idle'; // 'idle' | 'connecting' | 'open' | 'reconnecting' | 'closed'
+    this._signalingAuthenticated = false;
+    this._authRequired = false;
+    this._hostKeypair = hostKeypair || null;
     this._webrtcConnectedCount = 0;
     this._lastError = null;
     this._destroyed = false;
@@ -185,6 +189,7 @@ export class CollabSession {
         peerId: this.peerId,
         securityParams: this._securityParams,
         WebSocketImpl: this._WebSocketImpl,
+        prepareCredentials: () => this._prepareSignalingCredentials(),
         onEvent: (event) => this._handleSignalingEvent(event),
       });
 
@@ -223,17 +228,65 @@ export class CollabSession {
         },
       });
 
-      this.security.initSessionIdentity().then((pubkey) => {
-        if (!this._destroyed && this._signaling) {
-          if (pubkey) {
-            this._signaling.setSecurityParams({ pubkey });
-          }
-          this._signaling.connect();
-        }
-      });
+      if (this._hasSignalingCredential()) {
+        this._authRequired = false;
+        this._signaling.connect();
+      } else {
+        this._authRequired = true;
+        this.security.initSessionIdentity().catch(() => {});
+      }
     }
 
     this._emitStatus();
+  }
+
+  _hasSignalingCredential() {
+    if (this._securityParams?.invite || this._securityParams?.ticket) {
+      return true;
+    }
+    if (this._hostKeypair?.privateKey && this._hostKeypair?.publicKey) {
+      return true;
+    }
+    if (this.security?.getSessionTicketEnvelope?.()) {
+      return true;
+    }
+    return false;
+  }
+
+  async _prepareSignalingCredentials() {
+    const pubkey = await this.security.initSessionIdentity();
+    const ticketEnvelope = this.security.getSessionTicketEnvelope();
+    if (ticketEnvelope) {
+      return {
+        pubkey,
+        ticket: ticketEnvelope,
+        invite: '',
+        epoch: this.security.getCurrentEpoch(),
+      };
+    }
+    if (this._securityParams?.invite) {
+      return {
+        pubkey,
+        invite: this._securityParams.invite,
+        ticket: '',
+        epoch: this._securityParams.epoch ?? this.security.getCurrentEpoch(),
+      };
+    }
+    if (this._hostKeypair?.privateKey && this._hostKeypair?.publicKey) {
+      const epoch = this._securityParams?.epoch ?? this.security.getCurrentEpoch();
+      const issued = await this.security.createHostSignedInvite(this._hostKeypair, {
+        role: 'editor',
+        ttlSeconds: 3600,
+        epoch,
+      });
+      return {
+        pubkey,
+        invite: issued.inviteToken,
+        ticket: '',
+        epoch: issued.invite.epoch,
+      };
+    }
+    return { pubkey };
   }
 
   _stopTransports() {
@@ -253,6 +306,8 @@ export class CollabSession {
     this._syncedPeers.clear();
     this._webrtcConnectedCount = 0;
     this._signalingState = 'idle';
+    this._signalingAuthenticated = false;
+    this._authRequired = false;
   }
 
   _handleSignalingEvent(event) {
@@ -267,6 +322,7 @@ export class CollabSession {
         break;
       case 'open':
         this._lastError = null;
+        this._signalingAuthenticated = false;
         this._emitStatus();
         break;
       case 'auth-challenge':
@@ -283,9 +339,19 @@ export class CollabSession {
         this.security.processWelcomePayload(event).then((res) => {
           if (this._destroyed) return;
           if (!res.valid) {
-            this._onError(res.reason || 'Invalid server SessionTicket.');
+            this._signalingAuthenticated = false;
+            this._lastError = res.reason || 'Invalid server SessionTicket.';
+            this._onError(this._lastError);
             this._signaling?.close();
+            this._emitStatus();
             return;
+          }
+          this._signalingAuthenticated = true;
+          this._authRequired = false;
+          this._lastError = null;
+          if (this._securityParams?.invite) {
+            const { invite: _consumed, ...rest } = this._securityParams;
+            this._securityParams = { ...rest, epoch: this.security.getCurrentEpoch() };
           }
           this._syncDocReadOnly();
           if (this.security.isLockedDown()) {
@@ -357,6 +423,7 @@ export class CollabSession {
         this.awareness.clearRemote();
         this._syncedPeers.clear();
         this._webrtcConnectedCount = 0;
+        this._signalingAuthenticated = false;
         this._lastError = event.reason;
         this._onSecurityEvent({ type: 'session-terminated', code: event.code, reason: event.reason });
         this._emitStatus();
@@ -372,11 +439,13 @@ export class CollabSession {
         break;
       case 'reconnecting':
         this._signalingState = 'reconnecting';
+        this._signalingAuthenticated = false;
         this._lastError = event.reason || 'Reconnecting to signaling server…';
         this._emitStatus();
         break;
       case 'close':
         this._signalingState = 'closed';
+        this._signalingAuthenticated = false;
         if (event.exhausted && event.reason) {
           this._lastError = event.reason;
         }
@@ -746,7 +815,39 @@ export class CollabSession {
     this._emitStatus();
   }
 
-  setSecurityParams(nextParams) {
+  setHostKeypair(keypair, { connect = true } = {}) {
+    this._hostKeypair = keypair || null;
+    if (keypair && connect && this._signalingConfig.isWorkerConfigured) {
+      this.connectSignaling();
+    } else if (!keypair && !this._hasSignalingCredential() && this._signalingConfig.isWorkerConfigured) {
+      this._signaling?.close();
+      this._signalingState = 'idle';
+      this._signalingAuthenticated = false;
+      this._authRequired = true;
+      this._emitStatus();
+    }
+  }
+
+  connectSignaling() {
+    if (this._destroyed || !this._signalingConfig.isWorkerConfigured) {
+      return false;
+    }
+    if (!this._hasSignalingCredential()) {
+      this._authRequired = true;
+      this._emitStatus();
+      return false;
+    }
+    this._authRequired = false;
+    this._lastError = null;
+    if (!this._signaling) {
+      this._startTransports();
+      return true;
+    }
+    this._signaling.setSecurityParams(this._securityParams);
+    return this._signaling.reconnectNow();
+  }
+
+  setSecurityParams(nextParams, { reconnect = false } = {}) {
     if (!nextParams || typeof nextParams !== 'object') {
       return;
     }
@@ -763,13 +864,20 @@ export class CollabSession {
     if (this._signaling) {
       this._signaling.setSecurityParams(this._securityParams);
     }
+    if (
+      this._signalingConfig.isWorkerConfigured &&
+      (reconnect || (this._authRequired && this._hasSignalingCredential()))
+    ) {
+      this.connectSignaling();
+    }
   }
 
-  switchDocStore(nextDocStore, nextSecurityParams = null) {
+  switchDocStore(nextDocStore, nextSecurityParams = null, options = {}) {
     if (this._destroyed) {
       return;
     }
     this._stopTransports();
+    this._hostKeypair = options?.hostKeypair ?? null;
     if (nextSecurityParams && typeof nextSecurityParams === 'object') {
       const existingPin = this._securityParams?.pinnedServerPublicKey;
       this._securityParams = {
@@ -816,7 +924,7 @@ export class CollabSession {
   getStatus() {
     const broadcastOpen = Boolean(this._broadcast?.isOpen());
     const signalingConfigured = Boolean(this._signalingConfig.isWorkerConfigured);
-    const signalingConnected = this._signalingState === 'open';
+    const signalingConnected = this._signalingState === 'open' && this._signalingAuthenticated;
     const webrtcPeerCount = this._webrtcConnectedCount;
     const participants = this.awareness.getParticipants();
 
@@ -832,9 +940,13 @@ export class CollabSession {
       mode = 'connected';
       label = participants.length > 1 ? `Connected (${participants.length})` : 'Room ready';
       transport = broadcastOpen ? 'hybrid' : 'webrtc';
-    } else if (signalingConfigured && this._signalingState === 'connecting') {
+    } else if (
+      signalingConfigured &&
+      (this._signalingState === 'connecting' ||
+        (this._signalingState === 'open' && !this._signalingAuthenticated))
+    ) {
       mode = 'connecting';
-      label = 'Connecting…';
+      label = this._signalingState === 'open' ? 'Authenticating…' : 'Connecting…';
       transport = broadcastOpen ? 'broadcast' : 'none';
     } else if (signalingConfigured && this._signalingState === 'reconnecting') {
       mode = 'reconnecting';
@@ -843,6 +955,10 @@ export class CollabSession {
     } else if (signalingConfigured && this._signalingState === 'closed') {
       mode = 'fallback';
       label = broadcastOpen ? 'Cross-tab only' : 'Offline';
+      transport = broadcastOpen ? 'broadcast' : 'none';
+    } else if (signalingConfigured && this._authRequired) {
+      mode = broadcastOpen ? 'broadcast-only' : 'local-only';
+      label = participants.length > 1 ? `Cross-tab (${participants.length})` : 'Host setup needed';
       transport = broadcastOpen ? 'broadcast' : 'none';
     } else if (broadcastOpen) {
       mode = 'broadcast-only';
@@ -858,6 +974,8 @@ export class CollabSession {
       signalingConfigured,
       signalingUrl: this._signalingConfig.signalingUrl || '',
       signalingConnected,
+      signalingAuthenticated: this._signalingAuthenticated,
+      authRequired: this._authRequired,
       hasTurnServer: Boolean(this._signalingConfig.hasTurnServer),
       webrtcPeerCount,
       broadcastAvailable: broadcastOpen,

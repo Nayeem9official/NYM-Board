@@ -12,6 +12,8 @@
 import {
   canonicalJson,
   sha256Hex,
+  bytesToBase64Url,
+  utf8ToBytes,
   generateHostKeypair,
   generateSessionKeypair,
   exportPublicKeySpki,
@@ -135,6 +137,36 @@ export class HostKeyStore {
         req.onerror = () => reject(req.error || new Error('Failed to open host keystore.'));
       } catch (err) {
         reject(err);
+      }
+    });
+  }
+
+  async deleteHostKeypair(roomId) {
+    const key = String(roomId || '').toLowerCase();
+    if (!key) {
+      return false;
+    }
+    this._memory.delete(key);
+    if (!this._idb) {
+      return true;
+    }
+    return new Promise((resolve) => {
+      try {
+        const req = this._idb.open(HOST_KEY_DB_NAME, 1);
+        req.onsuccess = () => {
+          const db = req.result;
+          if (!db.objectStoreNames.contains(HOST_KEY_STORE_NAME)) {
+            resolve(true);
+            return;
+          }
+          const tx = db.transaction(HOST_KEY_STORE_NAME, 'readwrite');
+          tx.objectStore(HOST_KEY_STORE_NAME).delete(key);
+          tx.oncomplete = () => resolve(true);
+          tx.onerror = () => resolve(false);
+        };
+        req.onerror = () => resolve(false);
+      } catch {
+        resolve(false);
       }
     });
   }
@@ -314,6 +346,99 @@ export class PeerSecurityManager {
     this._serverPublicKey = '';
     this._serverKeyPinSource = 'none';
     return true;
+  }
+
+  verifyAndPinServerPublicKey(serverPublicKey) {
+    const incoming = typeof serverPublicKey === 'string' ? serverPublicKey.trim() : '';
+    if (!incoming) {
+      return {
+        valid: false,
+        reason: 'Empty server public key.',
+        ...this.getServerKeyStatus(),
+      };
+    }
+    if (this._serverPublicKey) {
+      if (!timingSafeEqualStrings(this._serverPublicKey, incoming)) {
+        return {
+          valid: false,
+          keyMismatch: true,
+          reason:
+            this._serverKeyPinSource === 'config'
+              ? 'Server public key does not match configured pin.'
+              : 'Server public key changed since last verified session (pin mismatch).',
+          ...this.getServerKeyStatus(),
+        };
+      }
+      return {
+        valid: true,
+        ...this.getServerKeyStatus(),
+      };
+    }
+    this._savePinnedServerKey(incoming);
+    return {
+      valid: true,
+      ...this.getServerKeyStatus(),
+    };
+  }
+
+  getSessionTicketEnvelope() {
+    if (!this._localTicket || !this._localTicketSig) {
+      return '';
+    }
+    const t = this._localTicket;
+    const normalizedRoom = this._getNormalizedRoomId();
+    const estimatedNow = Math.floor(Date.now() / 1000) + this._serverTimeOffsetSec;
+    if (
+      t.aud !== 'nym-board-client' ||
+      t.peerId !== this.peerId ||
+      (normalizedRoom && String(t.roomId || '').toLowerCase() !== normalizedRoom) ||
+      !this._sessionPubkeySpki ||
+      !timingSafeEqualStrings(String(t.peerPublicKey || '').trim(), this._sessionPubkeySpki.trim()) ||
+      t.epoch !== this._currentEpoch ||
+      !Number.isFinite(t.exp) ||
+      t.exp <= estimatedNow + 5
+    ) {
+      return '';
+    }
+    return bytesToBase64Url(
+      utf8ToBytes(
+        JSON.stringify({
+          ticket: t,
+          serverSignature: this._localTicketSig,
+        }),
+      ),
+    );
+  }
+
+  async createHostSignedInvite(hostKeypair, { role = 'editor', ttlSeconds = 3600, epoch = null } = {}) {
+    if (!hostKeypair?.privateKey || !hostKeypair?.publicKey) {
+      throw new Error('Valid host ECDSA keypair is required.');
+    }
+    const normalizedRoom = this._getNormalizedRoomId();
+    if (!normalizedRoom) {
+      throw new Error('Cannot create host invite without a room ID.');
+    }
+    const hostPublicKey = await exportPublicKeySpki(hostKeypair.publicKey);
+    const now = Math.floor(Date.now() / 1000) + this._serverTimeOffsetSec;
+    const safeRole = role === 'viewer' ? 'viewer' : 'editor';
+    const safeTtl = Math.max(60, Math.min(86400, Math.floor(Number(ttlSeconds) || 3600)));
+    const safeEpoch = Number.isSafeInteger(epoch) && epoch >= 1 ? epoch : this._currentEpoch;
+    const invite = {
+      iss: 'https://nym-board-signaling.nym-tech.workers.dev',
+      aud: 'nym-board-invite',
+      roomId: normalizedRoom,
+      hostPublicKey,
+      jti: `jti_${randomHex(12)}`,
+      role: safeRole,
+      epoch: safeEpoch,
+      iat: now,
+      exp: now + safeTtl,
+    };
+    const hostSignature = await signEcdsaCanonicalEnvelope(hostKeypair.privateKey, invite);
+    const inviteToken = bytesToBase64Url(
+      utf8ToBytes(JSON.stringify({ invite, hostSignature })),
+    );
+    return { invite, hostSignature, inviteToken };
   }
 
   _loadPersistedLockdown() {

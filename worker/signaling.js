@@ -155,6 +155,10 @@ export function validateClientSignalingMessage(rawText) {
     return { valid: true, message: { type: 'ping', ts: Date.now() } };
   }
 
+  if (parsed.type === 'auth-challenge-request') {
+    return { valid: true, message: { type: 'auth-challenge-request' } };
+  }
+
   if (parsed.type === 'auth-challenge-response') {
     if (typeof parsed.signature !== 'string' || !parsed.signature) {
       return { valid: false, reason: 'Invalid auth-challenge-response: signature is required.' };
@@ -844,6 +848,61 @@ export class SignalingRoom {
     return { valid: false, reason: 'Missing cryptographic signature on invite.' };
   }
 
+  async _verifySessionTicket(roomId, peerId, peerPubkey, rawTicketParam, currentEpoch, now) {
+    const decoded = decodeInviteParam(rawTicketParam);
+    if (!decoded || typeof decoded !== 'object' || Array.isArray(decoded)) {
+      return { valid: false, reason: 'Malformed session ticket parameter.' };
+    }
+    const ticket = decoded.ticket;
+    const serverSignature = decoded.serverSignature;
+    if (!ticket || typeof ticket !== 'object' || Array.isArray(ticket)) {
+      return { valid: false, reason: 'Malformed session ticket payload.' };
+    }
+    if (typeof serverSignature !== 'string' || !serverSignature) {
+      return { valid: false, reason: 'Missing server signature on session ticket.' };
+    }
+    if (ticket.aud !== 'nym-board-client') {
+      return { valid: false, reason: 'Invalid session ticket audience.' };
+    }
+    if (ticket.iss !== undefined && ticket.iss !== DEFAULT_ISSUER) {
+      return { valid: false, reason: 'Invalid session ticket issuer.' };
+    }
+    if (typeof ticket.roomId !== 'string' || ticket.roomId.trim().toLowerCase() !== roomId.toLowerCase()) {
+      return { valid: false, reason: 'Session ticket roomId mismatch.' };
+    }
+    if (ticket.peerId !== peerId) {
+      return { valid: false, reason: 'Session ticket peerId mismatch.' };
+    }
+    if (
+      typeof ticket.peerPublicKey !== 'string' ||
+      !timingSafeEqualStrings(ticket.peerPublicKey.trim(), peerPubkey.trim())
+    ) {
+      return { valid: false, reason: 'Session ticket peerPublicKey mismatch.' };
+    }
+    if (ticket.role !== 'editor' && ticket.role !== 'viewer') {
+      return { valid: false, reason: 'Invalid session ticket role.' };
+    }
+    if (!Number.isSafeInteger(ticket.epoch) || ticket.epoch !== currentEpoch) {
+      return { valid: false, reason: 'Session ticket epoch has been revoked.' };
+    }
+    if (typeof ticket.jti !== 'string' || ticket.jti.length < 4) {
+      return { valid: false, reason: 'Session ticket missing jti.' };
+    }
+    if (!Number.isSafeInteger(ticket.iat) || !Number.isSafeInteger(ticket.exp)) {
+      return { valid: false, reason: 'Invalid session ticket timestamps.' };
+    }
+    if (ticket.iat > now + INVITE_CLOCK_SKEW_SECONDS || ticket.exp <= now) {
+      return { valid: false, reason: 'Session ticket expired.' };
+    }
+
+    const sigOk = await verifyEd25519Canonical(this._serverPubkeySpki, ticket, serverSignature);
+    if (!sigOk) {
+      return { valid: false, reason: 'Invalid server signature on session ticket.' };
+    }
+
+    return { valid: true, ticket };
+  }
+
   async _createLockdownFrame(roomId, epoch, reason = 'maintenance_read_only', lockdownId = null) {
     const now = Math.floor(Date.now() / 1000);
     const payload = {
@@ -930,6 +989,7 @@ export class SignalingRoom {
     const peerId = (url.searchParams.get('peerId') || '').trim();
     const peerPubkey = (url.searchParams.get('pubkey') || '').trim();
     const inviteParam = url.searchParams.get('invite') || '';
+    const ticketParam = url.searchParams.get('ticket') || '';
     const rawEpoch = url.searchParams.get('epoch');
 
     if (!isValidRoomId(roomIdRaw)) {
@@ -959,20 +1019,48 @@ export class SignalingRoom {
     }
 
     const now = Math.floor(Date.now() / 1000);
-    const inviteCheck = await this._verifySignedInvite(
-      normalizedRoomId,
-      inviteParam,
-      currentEpoch,
-      meta?.host_public_key || '',
-      now,
-    );
-    if (!inviteCheck.valid) {
-      return textSecurityResponse(inviteCheck.reason || 'Unauthorized invite token.', 401);
-    }
+    let invitedRole = 'editor';
+    let reserveJti = '';
+    let resumedJti = '';
+    const socketId = generateSecureTokenId('sock');
 
-    const verifiedInvite = inviteCheck.invite;
-    if (parsedEpoch !== null && parsedEpoch !== verifiedInvite.epoch) {
-      return textSecurityResponse('Session epoch mismatch with invite.', 401);
+    if (inviteParam) {
+      const inviteCheck = await this._verifySignedInvite(
+        normalizedRoomId,
+        inviteParam,
+        currentEpoch,
+        meta?.host_public_key || '',
+        now,
+      );
+      if (!inviteCheck.valid) {
+        return textSecurityResponse(inviteCheck.reason || 'Unauthorized invite token.', 401);
+      }
+
+      const verifiedInvite = inviteCheck.invite;
+      if (parsedEpoch !== null && parsedEpoch !== verifiedInvite.epoch) {
+        return textSecurityResponse('Session epoch mismatch with invite.', 401);
+      }
+      invitedRole = verifiedInvite.role;
+      reserveJti = verifiedInvite.jti;
+    } else if (ticketParam) {
+      const ticketCheck = await this._verifySessionTicket(
+        normalizedRoomId,
+        peerId,
+        peerPubkey,
+        ticketParam,
+        currentEpoch,
+        now,
+      );
+      if (!ticketCheck.valid) {
+        return textSecurityResponse(ticketCheck.reason || 'Unauthorized session ticket.', 401);
+      }
+      if (parsedEpoch !== null && parsedEpoch !== ticketCheck.ticket.epoch) {
+        return textSecurityResponse('Session epoch mismatch with ticket.', 401);
+      }
+      invitedRole = ticketCheck.ticket.role;
+      resumedJti = ticketCheck.ticket.jti;
+    } else {
+      return textSecurityResponse('Signed invite token is required.', 401);
     }
 
     this._rehydrateSessions();
@@ -980,19 +1068,19 @@ export class SignalingRoom {
       return textSecurityResponse('Room is full.', 429);
     }
 
-    const effectiveRole = isLockedDown ? 'viewer' : verifiedInvite.role;
-    const socketId = generateSecureTokenId('sock');
-    const pubkeyHash = await sha256Hex(peerPubkey);
-
-    const reserveResult = this.reserveToken(
-      verifiedInvite.jti,
-      normalizedRoomId,
-      effectiveRole,
-      socketId,
-      pubkeyHash,
-    );
-    if (!reserveResult.success) {
-      return textSecurityResponse(reserveResult.reason || 'Token already in use or consumed.', 409);
+    const effectiveRole = isLockedDown ? 'viewer' : invitedRole;
+    if (reserveJti) {
+      const pubkeyHash = await sha256Hex(peerPubkey);
+      const reserveResult = this.reserveToken(
+        reserveJti,
+        normalizedRoomId,
+        effectiveRole,
+        socketId,
+        pubkeyHash,
+      );
+      if (!reserveResult.success) {
+        return textSecurityResponse(reserveResult.reason || 'Token already in use or consumed.', 409);
+      }
     }
 
     const WebSocketPairImpl = this.env?.WebSocketPairImpl || globalThis.WebSocketPair;
@@ -1003,9 +1091,10 @@ export class SignalingRoom {
     this.attachSocket(peerId, serverSocket, {
       roomId: normalizedRoomId,
       role: effectiveRole,
-      invitedRole: verifiedInvite.role,
+      invitedRole,
       epoch: currentEpoch,
-      jti: verifiedInvite.jti,
+      jti: reserveJti,
+      resumedJti,
       socketId,
       peerPublicKey: peerPubkey,
       requirePop: true,
@@ -1169,6 +1258,7 @@ export class SignalingRoom {
       invitedRole: sessionEntry.invitedRole,
       epoch: sessionEntry.epoch,
       jti: sessionEntry.jti || '',
+      resumedJti: sessionEntry.resumedJti || '',
       socketId: sessionEntry.socketId || '',
       sessionId: sessionEntry.sessionId,
       peerPublicKey: sessionEntry.peerPublicKey || '',
@@ -1246,6 +1336,7 @@ export class SignalingRoom {
         invitedRole: normalizedInvitedRole,
         epoch: Number.isInteger(att.epoch) && att.epoch >= 1 ? att.epoch : 1,
         jti: att.jti || '',
+        resumedJti: att.resumedJti || '',
         socketId: att.socketId || '',
         sessionId: att.sessionId || '',
         peerPublicKey: att.peerPublicKey || '',
@@ -1402,6 +1493,7 @@ export class SignalingRoom {
       invitedRole: normalizedInvitedRole,
       epoch: Number.isInteger(info.epoch) && info.epoch >= 1 ? info.epoch : 1,
       jti: info.jti || '',
+      resumedJti: info.resumedJti || '',
       socketId: info.socketId || '',
       sessionId,
       peerPublicKey: info.peerPublicKey || '',
@@ -1482,7 +1574,7 @@ export class SignalingRoom {
       sessionId: sessionEntry.sessionId,
       peerId,
       peerPublicKey: sessionEntry.peerPublicKey,
-      jti: sessionEntry.jti,
+      jti: sessionEntry.jti || sessionEntry.resumedJti || '',
       role: sessionEntry.role,
       epoch: sessionEntry.epoch,
       iat: now,
@@ -1597,6 +1689,19 @@ export class SignalingRoom {
       const existingPeers = existingEntries.map(([id]) => id);
       const peerRoles = Object.fromEntries(existingEntries.map(([id, s]) => [id, s.role]));
       await this._issueWelcomeAndTicket(peerId, ws, session, existingPeers, peerRoles);
+      return;
+    }
+
+    if (msg.type === 'auth-challenge-request') {
+      if (session.isChallengeSolved) {
+        return;
+      }
+      this._sendJson(ws, {
+        type: 'auth-challenge',
+        challengeNonce: session.challengeNonce,
+        sessionId: session.sessionId,
+        serverTime: Math.floor(Date.now() / 1000),
+      });
       return;
     }
 

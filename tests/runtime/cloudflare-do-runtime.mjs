@@ -240,7 +240,25 @@ async function runCloudflareRuntimeTests() {
     );
     assert.equal(replayWs.rejected, true);
     assert.equal(replayWs.statusCode, 409);
-    console.log('PASS  [workerd/SQLite] H-1, H-3, M-3 live WebSocket PoP handshake & SQLite single-use jti commit/replay block');
+
+    // Reconnecting the authenticated peer with its Ed25519-signed sessionTicket MUST succeed & solve fresh PoP
+    const ticketEnvelopeB64 = Buffer.from(
+      JSON.stringify({
+        ticket: aliceConn.welcome.sessionTicket,
+        serverSignature: aliceConn.welcome.serverSignature,
+      }),
+      'utf8',
+    ).toString('base64url');
+    const aliceResumed = await connectAndSolvePop(
+      `${baseWsUrl}/ws?room=${roomId}&peerId=peer_alice_cf&epoch=1&pubkey=${encodeURIComponent(alicePub)}&ticket=${encodeURIComponent(ticketEnvelopeB64)}`,
+      aliceKp,
+    );
+    assert.equal(aliceResumed.rejected, false);
+    assert.equal(aliceResumed.welcome.role, 'editor');
+    assert.ok(aliceResumed.welcome.sessionTicket.jti, 'Resumed sessionTicket MUST preserve jti for P2P AUTH_HELLO');
+    // Replace reference so downstream ping/transfer assertions use active resumed socket
+    aliceConn.ws = aliceResumed.ws;
+    console.log('PASS  [workerd/SQLite] H-1, H-3, M-3 live WebSocket PoP, jti replay block & sessionTicket resumption');
 
     // 6. Real DO SQLite Lockdown & Unlock persistence + Ownership transfer purge
     const lockReq = await signHostEnvelope(hostA.privateKey, roomId, 'lockdown', 1, { reason: 'cf_audit' }, 'req_cf_lock_1');

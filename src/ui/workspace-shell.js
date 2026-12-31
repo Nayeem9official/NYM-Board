@@ -2083,10 +2083,13 @@ export class WorkspaceShell {
         : 'Live peer-to-peer WebRTC DataChannel active (STUN only — strict firewalls may need TURN).';
     } else if (mode === 'connected') {
       this.roomStatusDetail.textContent =
-        'Signaling connected. Open this invite link on another device to establish a WebRTC DataChannel.';
+        'Signaling connected. Open a signed invite link on another device to establish a WebRTC DataChannel.';
     } else if (mode === 'connecting' || mode === 'reconnecting') {
       this.roomStatusDetail.textContent =
         'Attempting to connect to signaling server. Same-browser tabs still sync via BroadcastChannel.';
+    } else if (state.authRequired) {
+      this.roomStatusDetail.textContent =
+        'Signaling server ready. Click "Register as Host" below to connect this room live, or paste a signed invite link above to join.';
     } else if (mode === 'fallback') {
       this.roomStatusDetail.textContent =
         'Signaling server unreachable. Falling back to local storage and same-browser BroadcastChannel only (not cross-device).';

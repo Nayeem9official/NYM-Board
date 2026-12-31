@@ -37,6 +37,7 @@ export class AppState extends EventTarget {
       transport: 'none',
       signalingConfigured: Boolean(signalingConfigured),
       signalingUrl: '',
+      authRequired: false,
       hasTurnServer: false,
       webrtcPeerCount: 0,
       participantCount: 1,
