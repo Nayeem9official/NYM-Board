@@ -105,6 +105,9 @@ jobs:
           INPUT_URL: ${{ inputs.worker_url }}
           DEFAULT_WORKER_URL: https://nym-board-signaling.nym-tech.workers.dev
           ALLOWED_ORIGINS: https://nym-board.pages.dev,https://nayeem9official.github.io
+          # Allow Cloudflare edge/Durable Object propagation right after deploy before failing hard.
+          SMOKE_RETRY_ATTEMPTS: '12'
+          SMOKE_RETRY_DELAY_MS: '5000'
         run: |
           set -euo pipefail
           TARGET_URL="${INPUT_URL:-$DEFAULT_WORKER_URL}"

@@ -5,56 +5,107 @@ const PEER_ID = 'peer_smoke_1';
 const ROOM_ID = 'qa-smoke-01';
 const TIMEOUT_MS = 10000;
 
+const DEFAULT_RETRY_ATTEMPTS = 1;
+const DEFAULT_RETRY_DELAY_MS = 5000;
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function parsePositiveInt(rawValue, fallback) {
+  if (rawValue === undefined || rawValue === null || String(rawValue).trim() === '') {
+    return fallback;
+  }
+  const parsed = Number.parseInt(String(rawValue), 10);
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback;
+}
+
 function fail(message) {
   console.error(`FAIL  ${message}`);
   process.exit(1);
 }
 
-async function checkHttpStatus(label, url, expectedStatus, headers = {}, expectJson = null) {
-  const response = await fetch(url, { headers });
-  const contentType = response.headers.get('content-type') || '';
-  const body = await response.text();
-  console.log(`${response.status === expectedStatus ? 'PASS' : 'FAIL'}  ${label} -> HTTP ${response.status} (expected ${expectedStatus})`);
+async function checkHttpStatus(
+  label,
+  url,
+  expectedStatus,
+  headers = {},
+  expectJson = null,
+  { retryAttempts = 1, retryDelayMs = DEFAULT_RETRY_DELAY_MS, retryOnStatuses = [] } = {},
+) {
+  const maxAttempts = Math.max(1, retryAttempts);
+  const retryable = new Set(retryOnStatuses);
 
-  if (response.status !== expectedStatus) {
-    console.error(`Content-Type: ${contentType || '(missing)'}`);
-    console.error(`Body (first 500 chars): ${body.slice(0, 500)}`);
-    fail(`${label} returned HTTP ${response.status}, expected ${expectedStatus}`);
-  }
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    let response;
+    let body = '';
+    let contentType = '';
 
-  if (expectJson) {
-    if (!contentType.toLowerCase().includes('application/json')) {
-      console.error(`Content-Type: ${contentType || '(missing)'}`);
-      console.error(`Body (first 500 chars): ${body.slice(0, 500)}`);
-      fail(`${label} returned unexpected Content-Type: ${contentType || '(missing)'}`);
-    }
-
-    let parsed;
     try {
-      parsed = JSON.parse(body);
-    } catch {
-      console.error(`Content-Type: ${contentType || '(missing)'}`);
-      console.error(`Body (first 500 chars): ${body.slice(0, 500)}`);
-      fail(`${label} did not return valid JSON.`);
+      response = await fetch(url, { headers });
+      contentType = response.headers.get('content-type') || '';
+      body = await response.text();
+    } catch (err) {
+      if (attempt < maxAttempts) {
+        console.log(`WAIT  ${label} -> network error (${err?.message || err}) (attempt ${attempt}/${maxAttempts}), retrying in ${retryDelayMs}ms...`);
+        await sleep(retryDelayMs);
+        continue;
+      }
+      fail(`${label} network error after ${maxAttempts} attempt(s): ${err?.message || err}`);
     }
 
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    if (response.status !== expectedStatus) {
+      if (attempt < maxAttempts && retryable.has(response.status)) {
+        console.log(
+          `WAIT  ${label} -> HTTP ${response.status} (expected ${expectedStatus}, Content-Type: ${contentType || '(missing)'}) (attempt ${attempt}/${maxAttempts}), retrying in ${retryDelayMs}ms...`,
+        );
+        await sleep(retryDelayMs);
+        continue;
+      }
+      console.log(`FAIL  ${label} -> HTTP ${response.status} (expected ${expectedStatus})`);
       console.error(`Content-Type: ${contentType || '(missing)'}`);
       console.error(`Body (first 500 chars): ${body.slice(0, 500)}`);
-      fail(`${label} did not return a JSON object.`);
+      fail(`${label} returned HTTP ${response.status}, expected ${expectedStatus}`);
     }
 
-    for (const [key, value] of Object.entries(expectJson)) {
-      if (parsed[key] !== value) {
+    console.log(`PASS  ${label} -> HTTP ${response.status} (expected ${expectedStatus})`);
+
+    if (expectJson) {
+      if (!contentType.toLowerCase().includes('application/json')) {
         console.error(`Content-Type: ${contentType || '(missing)'}`);
         console.error(`Body (first 500 chars): ${body.slice(0, 500)}`);
-        fail(`${label} expected JSON ${key}=${JSON.stringify(value)}, got ${JSON.stringify(parsed[key])}`);
+        fail(`${label} returned unexpected Content-Type: ${contentType || '(missing)'}`);
       }
-    }
 
-    console.log(`PASS  ${label} Content-Type & JSON -> ${contentType} | ${JSON.stringify(parsed)}`);
-    return parsed;
+      let parsed;
+      try {
+        parsed = JSON.parse(body);
+      } catch {
+        console.error(`Content-Type: ${contentType || '(missing)'}`);
+        console.error(`Body (first 500 chars): ${body.slice(0, 500)}`);
+        fail(`${label} did not return valid JSON.`);
+      }
+
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        console.error(`Content-Type: ${contentType || '(missing)'}`);
+        console.error(`Body (first 500 chars): ${body.slice(0, 500)}`);
+        fail(`${label} did not return a JSON object.`);
+      }
+
+      for (const [key, value] of Object.entries(expectJson)) {
+        if (parsed[key] !== value) {
+          console.error(`Content-Type: ${contentType || '(missing)'}`);
+          console.error(`Body (first 500 chars): ${body.slice(0, 500)}`);
+          fail(`${label} expected JSON ${key}=${JSON.stringify(value)}, got ${JSON.stringify(parsed[key])}`);
+        }
+      }
+
+      console.log(`PASS  ${label} Content-Type & JSON -> ${contentType} | ${JSON.stringify(parsed)}`);
+      return parsed;
+    }
+    return null;
   }
+
   return null;
 }
 
@@ -130,13 +181,35 @@ async function main() {
   const wsProtocol = parsed.protocol === 'https:' ? 'wss:' : 'ws:';
   const wsUrl = `${wsProtocol}//${parsed.host}/ws?room=${ROOM_ID}&peerId=${PEER_ID}`;
 
-  await checkHttpStatus('GET /health', `${rawUrl}/health`, 200, {}, {
-    ok: true,
-    service: 'nym-board-signaling',
-  });
-  const pubkey = await checkHttpStatus('GET /api/auth/pubkey', `${rawUrl}/api/auth/pubkey?room=${ROOM_ID}`, 200, {}, {
-    ok: true,
-  });
+  const retryAttempts = parsePositiveInt(process.env.SMOKE_RETRY_ATTEMPTS, DEFAULT_RETRY_ATTEMPTS);
+  const retryDelayMs = parsePositiveInt(process.env.SMOKE_RETRY_DELAY_MS, DEFAULT_RETRY_DELAY_MS);
+  const readinessRetry = {
+    retryAttempts,
+    retryDelayMs,
+    retryOnStatuses: [404, 426, 502, 503, 504],
+  };
+
+  await checkHttpStatus(
+    'GET /health',
+    `${rawUrl}/health`,
+    200,
+    {},
+    {
+      ok: true,
+      service: 'nym-board-signaling',
+    },
+    readinessRetry,
+  );
+  const pubkey = await checkHttpStatus(
+    'GET /api/auth/pubkey',
+    `${rawUrl}/api/auth/pubkey?room=${ROOM_ID}`,
+    200,
+    {},
+    {
+      ok: true,
+    },
+    readinessRetry,
+  );
   if (typeof pubkey?.serverPublicKey !== 'string' || pubkey.serverPublicKey.length < 20) {
     fail('GET /api/auth/pubkey returned an empty or invalid serverPublicKey.');
   }
