@@ -1,6 +1,12 @@
 import { DEFAULT_BOARD_TITLE } from '../app/config.js';
 import { createRoomId } from '../utils/ids.js';
-import { normalizeRoomId, sanitizeBoardTitle } from '../utils/validation.js';
+import {
+  ALLOWED_IMAGE_MIME_TYPES,
+  MAX_ASSET_BYTES,
+  isValidAssetHash,
+  normalizeRoomId,
+  sanitizeBoardTitle,
+} from '../utils/validation.js';
 import { STORAGE_CONFIG } from './storage-constants.js';
 import { IndexedDBService, normalizeStorageError } from './indexeddb-service.js';
 import {
@@ -10,6 +16,24 @@ import {
 } from './document-record.js';
 
 const LAST_ACTIVE_BOARD_KEY = 'lastActiveBoardId';
+const ALLOWED_ASSET_MIME_SET = new Set(ALLOWED_IMAGE_MIME_TYPES);
+
+/**
+ * Computes lowercase hex SHA-256 digest of raw binary asset bytes for content addressing.
+ */
+export async function computeAssetHash(bytes) {
+  if (!(bytes instanceof Uint8Array) || bytes.byteLength === 0) {
+    throw new Error('Asset bytes must be a non-empty Uint8Array.');
+  }
+  if (!globalThis.crypto?.subtle?.digest) {
+    throw new Error('Web Crypto SHA-256 is unavailable in this environment.');
+  }
+  const copy = bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength
+    ? bytes
+    : bytes.slice();
+  const digest = await globalThis.crypto.subtle.digest('SHA-256', copy);
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
+}
 
 /**
  * Decoupled persistence adapter connecting Yjs DocStore to IndexedDB.
@@ -445,6 +469,110 @@ export class PersistenceAdapter {
     const lastActive = await this.getLastActiveBoardId();
     if (lastActive === safeId) {
       await this.db.delete(STORAGE_CONFIG.stores.meta, LAST_ACTIVE_BOARD_KEY);
+    }
+  }
+
+  /**
+   * Stores a deduplicated binary asset keyed by its verified SHA-256 digest.
+   * Rejects mismatched declared hashes, unsupported MIME types, and oversized blobs.
+   */
+  async putAsset({ bytes, mimeType, hash = null, createdAt = Date.now() } = {}) {
+    if (!(bytes instanceof Uint8Array) || bytes.byteLength === 0) {
+      throw new Error('Asset payload must be a non-empty Uint8Array.');
+    }
+    if (bytes.byteLength > MAX_ASSET_BYTES) {
+      throw new Error('Asset exceeds maximum allowed size (2 MB).');
+    }
+    const cleanMime = typeof mimeType === 'string' ? mimeType.trim().toLowerCase() : '';
+    if (!ALLOWED_ASSET_MIME_SET.has(cleanMime)) {
+      throw new Error('Unsupported asset MIME type.');
+    }
+
+    const computedHash = await computeAssetHash(bytes);
+    if (hash !== null && hash !== undefined && hash !== '') {
+      const normalizedHash = String(hash).trim().toLowerCase();
+      if (!isValidAssetHash(normalizedHash) || normalizedHash !== computedHash) {
+        throw new Error('Asset integrity verification failed (SHA-256 mismatch).');
+      }
+    }
+
+    if (this._status === 'unavailable' || !this.db.isSupported()) {
+      return { hash: computedHash, deduplicated: false, byteLength: bytes.byteLength, persisted: false };
+    }
+
+    const existing = await this.db.get(STORAGE_CONFIG.stores.assets, computedHash).catch(() => null);
+    if (existing && existing.hash === computedHash) {
+      return {
+        hash: computedHash,
+        deduplicated: true,
+        byteLength: existing.byteLength || bytes.byteLength,
+        persisted: true,
+      };
+    }
+
+    const record = {
+      hash: computedHash,
+      mimeType: cleanMime,
+      byteLength: bytes.byteLength,
+      bytes: new Uint8Array(bytes),
+      createdAt: Number.isFinite(createdAt) ? createdAt : Date.now(),
+    };
+    await this.db.put(STORAGE_CONFIG.stores.assets, record);
+    return { hash: computedHash, deduplicated: false, byteLength: bytes.byteLength, persisted: true };
+  }
+
+  async getAsset(hash) {
+    const normalizedHash = typeof hash === 'string' ? hash.trim().toLowerCase() : '';
+    if (!isValidAssetHash(normalizedHash) || this._status === 'unavailable' || !this.db.isSupported()) {
+      return null;
+    }
+    try {
+      const entry = await this.db.get(STORAGE_CONFIG.stores.assets, normalizedHash);
+      if (!entry || entry.hash !== normalizedHash) {
+        return null;
+      }
+      if (entry.bytes instanceof Uint8Array) {
+        return { ...entry, bytes: new Uint8Array(entry.bytes) };
+      }
+      if (ArrayBuffer.isView(entry.bytes)) {
+        return {
+          ...entry,
+          bytes: new Uint8Array(
+            entry.bytes.buffer.slice(entry.bytes.byteOffset, entry.bytes.byteOffset + entry.bytes.byteLength),
+          ),
+        };
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
+  async hasAsset(hash) {
+    const asset = await this.getAsset(hash);
+    return Boolean(asset);
+  }
+
+  async deleteAsset(hash) {
+    const normalizedHash = typeof hash === 'string' ? hash.trim().toLowerCase() : '';
+    if (!isValidAssetHash(normalizedHash) || this._status === 'unavailable' || !this.db.isSupported()) {
+      return false;
+    }
+    await this.db.delete(STORAGE_CONFIG.stores.assets, normalizedHash);
+    return true;
+  }
+
+  async listAssetHashes() {
+    if (this._status === 'unavailable' || !this.db.isSupported()) {
+      return [];
+    }
+    try {
+      const records = await this.db.getAll(STORAGE_CONFIG.stores.assets);
+      return records
+        .map((entry) => entry?.hash)
+        .filter((hash) => isValidAssetHash(hash));
+    } catch {
+      return [];
     }
   }
 

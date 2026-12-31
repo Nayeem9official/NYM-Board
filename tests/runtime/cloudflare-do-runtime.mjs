@@ -254,6 +254,23 @@ async function runCloudflareRuntimeTests() {
     assert.equal(lockJson.lockdown.roomId, roomId);
     assert.equal(lockJson.lockdown.epoch, 1);
 
+    const pongPromise = new Promise((resolve, reject) => {
+      const t = setTimeout(() => reject(new Error('Timed out waiting for hibernation pong')), 3000);
+      const onMsg = (raw) => {
+        const msg = JSON.parse(raw.toString());
+        if (msg.type === 'pong') {
+          clearTimeout(t);
+          aliceConn.ws.off('message', onMsg);
+          resolve(msg);
+        }
+      };
+      aliceConn.ws.on('message', onMsg);
+    });
+    aliceConn.ws.send(JSON.stringify({ type: 'ping' }));
+    const pongMsg = await pongPromise;
+    assert.equal(pongMsg.type, 'pong');
+    console.log('PASS  [workerd/SQLite] WebSocket Hibernation ping/pong round-trip');
+
     const unlockReq = await signHostEnvelope(hostA.privateKey, roomId, 'unlock', 1, {}, 'req_cf_unlock_1');
     const unlockRes = await fetch(`${baseHttpUrl}/api/rooms/${roomId}/unlock`, {
       method: 'POST',

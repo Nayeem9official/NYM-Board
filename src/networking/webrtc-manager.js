@@ -1,15 +1,98 @@
 import {
   MESSAGE_TYPES,
+  MAX_ASSET_CHUNK_RAW_BYTES,
   ChunkReassembler,
   MessageDeduplicator,
+  createEnvelope,
+  createMessageId,
   encodeForDataChannel,
+  uint8ToBase64,
   validateProtocolMessage,
 } from '../collaboration/message-protocol.js';
+import { ALLOWED_IMAGE_MIME_TYPES, MAX_ASSET_BYTES, isValidAssetHash } from '../utils/validation.js';
 
 export const DATA_CHANNEL_LABEL = 'nym-sync';
 export const DEFAULT_PEER_TIMEOUT_MS = 12000;
 export const DEFAULT_PEER_RECONNECT_MAX = 3;
 export const DEFAULT_PEER_RECONNECT_BASE_MS = 1500;
+export const DEFAULT_BUFFERED_AMOUNT_HIGH_WATER = 64 * 1024;
+export const DEFAULT_BUFFERED_AMOUNT_LOW_WATER = 16 * 1024;
+export const ASSET_RAW_CHUNK_BYTES = MAX_ASSET_CHUNK_RAW_BYTES;
+
+const ALLOWED_ASSET_MIME_SET = new Set(ALLOWED_IMAGE_MIME_TYPES);
+
+/**
+ * Waits until a WebRTC DataChannel drains below lowWater bytes so large chunked
+ * transfers respect SCTP backpressure without overflowing browser send buffers.
+ */
+export function waitForChannelDrain(
+  channel,
+  {
+    lowWater = DEFAULT_BUFFERED_AMOUNT_LOW_WATER,
+    timeoutMs = 5000,
+  } = {},
+) {
+  if (!channel || channel.readyState !== 'open') {
+    return Promise.resolve(false);
+  }
+  const currentBuffered = Number(channel.bufferedAmount || 0);
+  if (currentBuffered <= lowWater) {
+    return Promise.resolve(true);
+  }
+
+  return new Promise((resolve) => {
+    let settled = false;
+    let pollTimer = null;
+    let timeoutTimer = null;
+
+    const cleanup = () => {
+      if (pollTimer !== null) {
+        clearInterval(pollTimer);
+        pollTimer = null;
+      }
+      if (timeoutTimer !== null) {
+        clearTimeout(timeoutTimer);
+        timeoutTimer = null;
+      }
+      if (typeof channel.removeEventListener === 'function') {
+        channel.removeEventListener('bufferedamountlow', onLow);
+        channel.removeEventListener('close', onClose);
+      }
+    };
+
+    const finish = (ok) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(ok);
+    };
+
+    const onLow = () => finish(channel.readyState === 'open');
+    const onClose = () => finish(false);
+
+    if (typeof channel.bufferedAmountLowThreshold === 'number' || 'bufferedAmountLowThreshold' in channel) {
+      channel.bufferedAmountLowThreshold = lowWater;
+    }
+
+    if (typeof channel.addEventListener === 'function') {
+      channel.addEventListener('bufferedamountlow', onLow);
+      channel.addEventListener('close', onClose);
+    }
+
+    // Fallback poll keeps environments without bufferedamountlow events responsive.
+    pollTimer = setInterval(() => {
+      if (channel.readyState !== 'open') {
+        finish(false);
+      } else if (Number(channel.bufferedAmount || 0) <= lowWater) {
+        finish(true);
+      }
+    }, 15);
+
+    timeoutTimer = setTimeout(() => {
+      finish(channel.readyState === 'open' && Number(channel.bufferedAmount || 0) <= lowWater * 4);
+    }, timeoutMs);
+  });
+}
 
 /**
  * Manages WebRTC DataChannel peer-to-peer mesh connections for a single room.
@@ -387,6 +470,82 @@ export class WebRTCManager {
       }
     }
     return sentCount;
+  }
+
+  /**
+   * Streams a large binary asset over a peer DataChannel in paced 10 KB chunks,
+   * applying bufferedAmount backpressure so messages stay well below SCTP limits.
+   */
+  async sendAssetToPeer(
+    remotePeerId,
+    {
+      hash,
+      mimeType,
+      bytes,
+      transferId = createMessageId(this.peerId),
+      chunkSize = ASSET_RAW_CHUNK_BYTES,
+      highWater = DEFAULT_BUFFERED_AMOUNT_HIGH_WATER,
+      lowWater = DEFAULT_BUFFERED_AMOUNT_LOW_WATER,
+      drainTimeoutMs = 5000,
+    } = {},
+  ) {
+    const entry = this._peers.get(remotePeerId);
+    if (!entry || !entry.channel || entry.channel.readyState !== 'open') {
+      return { ok: false, reason: 'Peer channel is not open.' };
+    }
+    if (!isValidAssetHash(hash) || !ALLOWED_ASSET_MIME_SET.has(mimeType)) {
+      return { ok: false, reason: 'Invalid asset metadata.' };
+    }
+    if (!(bytes instanceof Uint8Array) || bytes.byteLength === 0 || bytes.byteLength > MAX_ASSET_BYTES) {
+      return { ok: false, reason: 'Invalid asset byte payload.' };
+    }
+
+    const safeChunkSize = Math.max(256, Math.min(ASSET_RAW_CHUNK_BYTES, Math.floor(chunkSize)));
+    const totalChunks = Math.ceil(bytes.byteLength / safeChunkSize);
+
+    const metaEnv = createEnvelope(MESSAGE_TYPES.ASSET_META, this.peerId, {
+      transferId,
+      hash,
+      mimeType,
+      byteLength: bytes.byteLength,
+      totalChunks,
+    });
+    if (!this.sendToPeer(remotePeerId, metaEnv)) {
+      return { ok: false, reason: 'Failed to send asset metadata.' };
+    }
+
+    let backpressureWaits = 0;
+    for (let index = 0; index < totalChunks; index += 1) {
+      if (this._destroyed || entry.channel?.readyState !== 'open') {
+        return { ok: false, reason: 'Peer disconnected during asset transfer.', backpressureWaits };
+      }
+
+      if (Number(entry.channel.bufferedAmount || 0) > highWater) {
+        backpressureWaits += 1;
+        const drained = await waitForChannelDrain(entry.channel, {
+          lowWater,
+          timeoutMs: drainTimeoutMs,
+        });
+        if (!drained || this._destroyed || entry.channel?.readyState !== 'open') {
+          return { ok: false, reason: 'Channel backpressure drain failed.', backpressureWaits };
+        }
+      }
+
+      const start = index * safeChunkSize;
+      const slice = bytes.subarray(start, Math.min(start + safeChunkSize, bytes.byteLength));
+      const chunkEnv = createEnvelope(MESSAGE_TYPES.ASSET_CHUNK, this.peerId, {
+        transferId,
+        hash,
+        index,
+        totalChunks,
+        data: uint8ToBase64(slice),
+      });
+      if (!this.sendToPeer(remotePeerId, chunkEnv)) {
+        return { ok: false, reason: 'Failed to send asset chunk.', backpressureWaits };
+      }
+    }
+
+    return { ok: true, totalChunks, byteLength: bytes.byteLength, backpressureWaits };
   }
 
   _setPeerState(entry, nextState) {

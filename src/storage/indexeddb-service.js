@@ -46,6 +46,13 @@ export function migrateSchema(db, oldVersion) {
       db.createObjectStore(STORAGE_CONFIG.stores.meta, { keyPath: 'key' });
     }
   }
+
+  if (oldVersion < 2) {
+    if (!db.objectStoreNames.contains(STORAGE_CONFIG.stores.assets)) {
+      const assets = db.createObjectStore(STORAGE_CONFIG.stores.assets, { keyPath: 'hash' });
+      assets.createIndex('createdAt', 'createdAt', { unique: false });
+    }
+  }
 }
 
 /**

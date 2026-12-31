@@ -7,6 +7,7 @@ import {
 import { AppState } from './app-state.js';
 import { Viewport, ZOOM_STEP } from '../canvas/viewport.js';
 import { CanvasRenderer } from '../canvas/canvas-renderer.js';
+import { imageCache } from '../canvas/image-cache.js';
 import {
   downloadDocumentJson,
   downloadDocumentPng,
@@ -17,6 +18,7 @@ import { createBoardObject, OBJECT_TYPES } from '../objects/document-schema.js';
 import { prepareImageBlobForBoard } from '../utils/image-import.js';
 import { DocStore } from '../collaboration/doc-store.js';
 import { CollabSession } from '../collaboration/collab-session.js';
+import { base64ToUint8 } from '../collaboration/message-protocol.js';
 import { HostKeyStore } from '../collaboration/peer-security.js';
 import {
   getSignalingConfig,
@@ -136,6 +138,7 @@ function bootstrap() {
       });
     },
   });
+  imageCache.setAssetStore(persistence);
 
   const viewport = new Viewport();
 
@@ -1059,6 +1062,7 @@ function bootstrap() {
 
   renderer = new CanvasRenderer({
     canvas: shell.canvas,
+    overlayCanvas: shell.cursorCanvas,
     viewport,
     docStore,
   });
@@ -1105,6 +1109,7 @@ function bootstrap() {
 
   collab = new CollabSession({
     docStore,
+    assetStore: persistence,
     signalingConfig,
     role: hashInfo.role,
     securityParams: activeSecurityParams,
@@ -1199,6 +1204,13 @@ function bootstrap() {
     }
     try {
       const prepared = await prepareImageBlobForBoard(blob);
+      const imageBytes = base64ToUint8(prepared.imageData);
+      const stored = await persistence.putAsset({
+        bytes: imageBytes,
+        mimeType: prepared.mimeType,
+      });
+      await imageCache.storeAssetBytes(stored.hash, prepared.mimeType, imageBytes);
+
       const center = worldPt || viewport.screenToWorld(renderer.width / 2, renderer.height / 2);
       const imageObj = createBoardObject(OBJECT_TYPES.IMAGE, {
         x: center.x - prepared.width / 2,
@@ -1206,14 +1218,15 @@ function bootstrap() {
         width: prepared.width,
         height: prepared.height,
         mimeType: prepared.mimeType,
-        imageData: prepared.imageData,
+        assetHash: stored.hash,
+        assetByteLength: stored.byteLength,
         naturalWidth: prepared.naturalWidth,
         naturalHeight: prepared.naturalHeight,
       });
       docStore.addObject(imageObj);
       appState.update({ selectedIds: [imageObj.id], activeTool: TOOLS.SELECT });
       interactions.syncSelectionOverlay();
-      shell.showToast('Image added to board');
+      shell.showToast(stored.deduplicated ? 'Reused existing image from local store' : 'Image added to board');
     } catch (err) {
       shell.showToast(err?.message || 'Could not import image');
     }

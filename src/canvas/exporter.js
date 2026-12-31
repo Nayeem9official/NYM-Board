@@ -253,11 +253,16 @@ function renderObjectToSvg(obj, index) {
       break;
     }
     case 'image': {
-      if (!ALLOWED_IMAGE_MIME_SET.has(obj.mimeType) || !isValidImageBase64(obj.imageData)) {
+      const inlineData = isValidImageBase64(obj.imageData)
+        ? obj.imageData
+        : obj.assetHash
+          ? imageCache.getAssetBase64(obj.assetHash)
+          : null;
+      if (!ALLOWED_IMAGE_MIME_SET.has(obj.mimeType) || !inlineData || !isValidImageBase64(inlineData)) {
         return '';
       }
       const clipId = `nym-img-clip-${index}`;
-      const href = `data:${obj.mimeType};base64,${obj.imageData}`;
+      const href = `data:${obj.mimeType};base64,${inlineData}`;
       body = [
         `<defs><clipPath id="${clipId}"><rect x="${roundNum(b.minX)}" y="${roundNum(b.minY)}" width="${roundNum(b.width)}" height="${roundNum(b.height)}" rx="4" ry="4" /></clipPath></defs>`,
         `<image x="${roundNum(b.minX)}" y="${roundNum(b.minY)}" width="${roundNum(b.width)}" height="${roundNum(b.height)}" preserveAspectRatio="none" clip-path="url(#${clipId})" href="${href}" />`,

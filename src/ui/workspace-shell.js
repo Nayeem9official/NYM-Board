@@ -346,6 +346,14 @@ export class WorkspaceShell {
       },
     });
 
+    this.cursorCanvas = el('canvas', {
+      className: 'canvas-stage__overlay',
+      attrs: {
+        id: 'board-cursor-canvas',
+        'aria-hidden': 'true',
+      },
+    });
+
     this.inlineEditor = el('textarea', {
       className: 'inline-editor',
       attrs: {
@@ -428,6 +436,7 @@ export class WorkspaceShell {
 
     this.canvasStage = el('main', { className: 'canvas-stage' }, [
       this.canvas,
+      this.cursorCanvas,
       this.canvasEmpty,
       this.inlineEditor,
     ]);

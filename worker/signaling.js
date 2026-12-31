@@ -975,6 +975,7 @@ export class SignalingRoom {
       return textSecurityResponse('Session epoch mismatch with invite.', 401);
     }
 
+    this._rehydrateSessions();
     if (this._sessions.size >= MAX_PEERS_PER_ROOM && !this._sessions.has(peerId)) {
       return textSecurityResponse('Room is full.', 429);
     }
@@ -1153,23 +1154,238 @@ export class SignalingRoom {
     }
   }
 
-  attachSocket(peerId, ws, info = {}) {
-    if (typeof ws.accept === 'function') {
-      ws.accept();
+  _useHibernation() {
+    return Boolean(
+      typeof this.state?.acceptWebSocket === 'function' &&
+        typeof this.state?.getWebSockets === 'function',
+    );
+  }
+
+  _serializeAttachment(peerId, sessionEntry) {
+    return {
+      peerId: String(peerId || ''),
+      roomId: sessionEntry.roomId,
+      role: sessionEntry.role,
+      invitedRole: sessionEntry.invitedRole,
+      epoch: sessionEntry.epoch,
+      jti: sessionEntry.jti || '',
+      socketId: sessionEntry.socketId || '',
+      sessionId: sessionEntry.sessionId,
+      peerPublicKey: sessionEntry.peerPublicKey || '',
+      challengeNonce: sessionEntry.challengeNonce || '',
+      requirePop: Boolean(sessionEntry.requirePop),
+      isChallengeSolved: Boolean(sessionEntry.isChallengeSolved),
+      challengeExpiresAt: sessionEntry.challengeExpiresAt || 0,
+      lockedDown: Boolean(sessionEntry.lockedDown),
+      lockdownReason: sessionEntry.lockdownReason || 'maintenance_read_only',
+    };
+  }
+
+  _persistSocketAttachment(peerId, sessionEntry) {
+    if (!sessionEntry?.ws || typeof sessionEntry.ws.serializeAttachment !== 'function') {
+      return;
     }
+    try {
+      sessionEntry.ws.serializeAttachment(this._serializeAttachment(peerId, sessionEntry));
+    } catch {
+      // Ignore attachment serialization failures in non-hibernating mock sockets.
+    }
+  }
+
+  _rehydrateSessions() {
+    if (!this._useHibernation()) {
+      return;
+    }
+    let sockets = [];
+    try {
+      sockets = this.state.getWebSockets() || [];
+    } catch {
+      return;
+    }
+
+    const activeWsSet = new Set(sockets);
+    for (const [peerId, entry] of this._sessions.entries()) {
+      if (!activeWsSet.has(entry.ws)) {
+        if (entry.authTimer !== null) {
+          clearTimeout(entry.authTimer);
+          entry.authTimer = null;
+        }
+        this._sessions.delete(peerId);
+      }
+    }
+
+    for (const ws of sockets) {
+      if (typeof ws.deserializeAttachment !== 'function') {
+        continue;
+      }
+      let att = null;
+      try {
+        att = ws.deserializeAttachment();
+      } catch {
+        continue;
+      }
+      if (!att || !isValidPeerId(att.peerId)) {
+        continue;
+      }
+      const existing = this._sessions.get(att.peerId);
+      if (existing && existing.ws === ws) {
+        continue;
+      }
+      const normalizedRole = att.role === 'viewer' ? 'viewer' : 'editor';
+      const normalizedInvitedRole = att.invitedRole === 'viewer'
+        ? 'viewer'
+        : att.invitedRole === 'editor'
+          ? 'editor'
+          : normalizedRole;
+
+      this._sessions.set(att.peerId, {
+        ws,
+        limiter: new RateLimiter(),
+        roomId: String(att.roomId || 'nym-room').toLowerCase(),
+        role: normalizedRole,
+        invitedRole: normalizedInvitedRole,
+        epoch: Number.isInteger(att.epoch) && att.epoch >= 1 ? att.epoch : 1,
+        jti: att.jti || '',
+        socketId: att.socketId || '',
+        sessionId: att.sessionId || '',
+        peerPublicKey: att.peerPublicKey || '',
+        challengeNonce: att.challengeNonce || '',
+        requirePop: Boolean(att.requirePop),
+        isChallengeSolved: Boolean(att.isChallengeSolved),
+        challengeExpiresAt: Number.isFinite(att.challengeExpiresAt) ? att.challengeExpiresAt : 0,
+        authTimer: null,
+        lockedDown: Boolean(att.lockedDown),
+        lockdownReason: att.lockdownReason || 'maintenance_read_only',
+      });
+    }
+  }
+
+  _scheduleAuthTimeoutAlarm(deadlineMs) {
+    if (typeof this.state?.storage?.setAlarm !== 'function') {
+      return false;
+    }
+    try {
+      Promise.resolve(this.state.storage.setAlarm(deadlineMs)).catch(() => {});
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async alarm() {
+    await this._initPromise;
+    this._rehydrateSessions();
+    const now = Date.now();
+    let nextAlarmAt = null;
+
+    for (const [peerId, sess] of Array.from(this._sessions.entries())) {
+      if (sess.isChallengeSolved || !sess.challengeExpiresAt) {
+        continue;
+      }
+      if (sess.challengeExpiresAt <= now) {
+        if (sess.jti && sess.socketId) {
+          this.revokeToken(sess.jti, sess.socketId);
+        }
+        try {
+          sess.ws.close(4403, 'Authentication challenge timed out.');
+        } catch {
+          // Ignore close errors
+        }
+        this._removePeer(peerId, sess.ws, { closeSocket: false });
+      } else if (nextAlarmAt === null || sess.challengeExpiresAt < nextAlarmAt) {
+        nextAlarmAt = sess.challengeExpiresAt;
+      }
+    }
+
+    if (nextAlarmAt !== null) {
+      this._scheduleAuthTimeoutAlarm(nextAlarmAt);
+    }
+  }
+
+  async webSocketMessage(ws, message) {
+    await this._initPromise;
+    this._rehydrateSessions();
+    let att = null;
+    try {
+      att = typeof ws?.deserializeAttachment === 'function' ? ws.deserializeAttachment() : null;
+    } catch {
+      return;
+    }
+    const peerId = att?.peerId;
+    if (!isValidPeerId(peerId)) {
+      try {
+        ws.close(4403, 'Missing session attachment.');
+      } catch {
+        // Ignore close errors
+      }
+      return;
+    }
+    const session = this._sessions.get(peerId);
+    if (
+      session &&
+      !session.isChallengeSolved &&
+      session.challengeExpiresAt > 0 &&
+      Date.now() > session.challengeExpiresAt
+    ) {
+      if (session.jti && session.socketId) {
+        this.revokeToken(session.jti, session.socketId);
+      }
+      try {
+        ws.close(4403, 'Authentication challenge timed out.');
+      } catch {
+        // Ignore close errors
+      }
+      this._removePeer(peerId, ws, { closeSocket: false });
+      return;
+    }
+    await this.handleMessage(peerId, ws, message);
+  }
+
+  async webSocketClose(ws) {
+    await this._initPromise;
+    this._rehydrateSessions();
+    let att = null;
+    try {
+      att = typeof ws?.deserializeAttachment === 'function' ? ws.deserializeAttachment() : null;
+    } catch {
+      return;
+    }
+    if (att?.peerId) {
+      this._removePeer(att.peerId, ws, { closeSocket: false });
+    }
+  }
+
+  async webSocketError(ws) {
+    await this._initPromise;
+    this._rehydrateSessions();
+    let att = null;
+    try {
+      att = typeof ws?.deserializeAttachment === 'function' ? ws.deserializeAttachment() : null;
+    } catch {
+      return;
+    }
+    if (att?.peerId) {
+      this._removePeer(att.peerId, ws, { closeSocket: true });
+    }
+  }
+
+  attachSocket(peerId, ws, info = {}) {
+    const useHibernation = this._useHibernation();
+    this._rehydrateSessions();
 
     const existing = this._sessions.get(peerId);
     if (existing) {
       this._removePeer(peerId, existing.ws, { closeCode: 1000, closeReason: 'Replaced by new connection' });
     }
 
-    const existingPeerEntries = Array.from(this._sessions.entries());
+    const existingPeerEntries = Array.from(this._sessions.entries()).filter(([, s]) => s.isChallengeSolved);
     const existingPeers = existingPeerEntries.map(([id]) => id);
     const peerRoles = Object.fromEntries(existingPeerEntries.map(([id, sess]) => [id, sess.role]));
     const limiter = new RateLimiter();
     const sessionId = generateSecureTokenId('sess');
     const challengeNonce = generateSecureTokenId('chal');
     const requirePop = Boolean(info.requirePop || info.peerPublicKey);
+    const challengeExpiresAt = requirePop ? Date.now() + AUTH_CHALLENGE_TIMEOUT_MS : 0;
 
     const normalizedRole = info.role === 'viewer' ? 'viewer' : 'editor';
     const normalizedInvitedRole = info.invitedRole === 'viewer'
@@ -1192,39 +1408,51 @@ export class SignalingRoom {
       challengeNonce,
       requirePop,
       isChallengeSolved: !requirePop,
+      challengeExpiresAt,
       authTimer: null,
       lockedDown: Boolean(info.lockedDown),
       lockdownReason: info.lockdownReason || 'maintenance_read_only',
     };
 
+    if (useHibernation) {
+      this.state.acceptWebSocket(ws, [peerId, sessionEntry.roomId]);
+      this._persistSocketAttachment(peerId, sessionEntry);
+    } else {
+      if (typeof ws.accept === 'function') {
+        ws.accept();
+      }
+      ws.addEventListener('message', (event) => {
+        this.handleMessage(peerId, ws, event.data);
+      });
+      ws.addEventListener('close', () => {
+        this._removePeer(peerId, ws, { closeSocket: false });
+      });
+      ws.addEventListener('error', () => {
+        this._removePeer(peerId, ws, { closeSocket: true });
+      });
+    }
+
     this._sessions.set(peerId, sessionEntry);
 
-    ws.addEventListener('message', (event) => {
-      this.handleMessage(peerId, ws, event.data);
-    });
-    ws.addEventListener('close', () => {
-      this._removePeer(peerId, ws, { closeSocket: false });
-    });
-    ws.addEventListener('error', () => {
-      this._removePeer(peerId, ws, { closeSocket: true });
-    });
-
     if (requirePop) {
-      sessionEntry.authTimer = setTimeout(() => {
-        sessionEntry.authTimer = null;
-        const active = this._sessions.get(peerId);
-        if (active === sessionEntry && !active.isChallengeSolved) {
-          if (active.jti && active.socketId) {
-            this.revokeToken(active.jti, active.socketId);
+      const alarmScheduled = useHibernation && this._scheduleAuthTimeoutAlarm(challengeExpiresAt);
+      if (!alarmScheduled) {
+        sessionEntry.authTimer = setTimeout(() => {
+          sessionEntry.authTimer = null;
+          const active = this._sessions.get(peerId);
+          if (active === sessionEntry && !active.isChallengeSolved) {
+            if (active.jti && active.socketId) {
+              this.revokeToken(active.jti, active.socketId);
+            }
+            try {
+              ws.close(4403, 'Authentication challenge timed out.');
+            } catch {
+              // Ignore close errors
+            }
+            this._removePeer(peerId, ws, { closeSocket: false });
           }
-          try {
-            ws.close(4403, 'Authentication challenge timed out.');
-          } catch {
-            // Ignore close errors
-          }
-          this._removePeer(peerId, ws, { closeSocket: false });
-        }
-      }, AUTH_CHALLENGE_TIMEOUT_MS);
+        }, AUTH_CHALLENGE_TIMEOUT_MS);
+      }
       this._sendJson(ws, {
         type: 'auth-challenge',
         challengeNonce,
@@ -1363,6 +1591,8 @@ export class SignalingRoom {
         session.authTimer = null;
       }
       session.isChallengeSolved = true;
+      session.challengeExpiresAt = 0;
+      this._persistSocketAttachment(peerId, session);
       const existingEntries = Array.from(this._sessions.entries()).filter(([id, s]) => id !== peerId && s.isChallengeSolved);
       const existingPeers = existingEntries.map(([id]) => id);
       const peerRoles = Object.fromEntries(existingEntries.map(([id, s]) => [id, s.role]));
@@ -1841,10 +2071,12 @@ export class SignalingRoom {
         return { epoch: freshMeta.token_epoch };
       });
 
-      // Enforce read-only role on active sockets in-memory too
-      for (const sess of this._sessions.values()) {
+      // Enforce read-only role on active & hibernated sockets and persist attachments
+      this._rehydrateSessions();
+      for (const [peerId, sess] of this._sessions.entries()) {
         sess.role = 'viewer';
         sess.lockedDown = true;
+        this._persistSocketAttachment(peerId, sess);
       }
 
       const frame = await this._createLockdownFrame(auth.roomId, txRes.epoch, reason);
@@ -1924,11 +2156,13 @@ export class SignalingRoom {
         return { newEpoch: nextEpoch, unlockId };
       });
 
-      // Restore eligible in-memory sockets back to their invitedRole and bump epoch after unlock
-      for (const sess of this._sessions.values()) {
+      // Restore eligible active & hibernated sockets back to their invitedRole and bump epoch after unlock
+      this._rehydrateSessions();
+      for (const [peerId, sess] of this._sessions.entries()) {
         sess.lockedDown = false;
         sess.epoch = txRes.newEpoch;
         sess.role = sess.invitedRole === 'viewer' ? 'viewer' : 'editor';
+        this._persistSocketAttachment(peerId, sess);
       }
 
       const frame = await this._createUnlockFrame(auth.roomId, txRes.newEpoch, txRes.unlockId, auth.now);
@@ -1942,6 +2176,7 @@ export class SignalingRoom {
   }
 
   _purgeAllSessions(closeCode = 1000, closeReason = 'Session purged') {
+    this._rehydrateSessions();
     for (const [, session] of this._sessions.entries()) {
       if (session.authTimer !== null) {
         clearTimeout(session.authTimer);
@@ -1996,6 +2231,7 @@ export class SignalingRoom {
   }
 
   _broadcastExcept(excludePeerId, payload) {
+    this._rehydrateSessions();
     const encoded = JSON.stringify(payload);
     for (const [peerId, session] of this._sessions.entries()) {
       if (peerId === excludePeerId || !session.isChallengeSolved) {

@@ -1,9 +1,17 @@
-import { isFiniteNumber, isValidColor } from '../utils/validation.js';
+import {
+  ALLOWED_IMAGE_MIME_TYPES,
+  MAX_ASSET_BYTES,
+  isFiniteNumber,
+  isValidAssetHash,
+  isValidColor,
+} from '../utils/validation.js';
 
 export const PROTOCOL_VERSION = 1;
 export const MAX_PROTOCOL_MESSAGE_BYTES = 2 * 1024 * 1024; // 2 MB assembled cap
 export const MAX_DATACHANNEL_CHUNK_BYTES = 14000; // Safe below typical 16 KB SCTP limit
 export const MAX_SINGLE_BINARY_BYTES = 1024 * 1024; // 1 MB decoded Yjs payload cap
+export const MAX_ASSET_CHUNK_RAW_BYTES = 10 * 1024; // 10 KB raw -> ~13.3 KB base64 per chunk
+export const MAX_ASSET_CHUNKS = 256;
 export const MAX_PENDING_TRANSFERS = 16;
 export const CHUNK_TIMEOUT_MS = 15000;
 
@@ -14,6 +22,10 @@ export const MESSAGE_TYPES = Object.freeze({
   AWARENESS: 'awareness',
   LEAVE: 'leave',
   CHUNK: 'chunk',
+  ASSET_REQUEST: 'asset-request',
+  ASSET_META: 'asset-meta',
+  ASSET_CHUNK: 'asset-chunk',
+  ASSET_NOT_FOUND: 'asset-not-found',
   AUTH_HELLO: 'auth-hello',
   AUTH_CHALLENGE: 'auth-challenge',
   AUTH_PROOF: 'auth-proof',
@@ -22,6 +34,7 @@ export const MESSAGE_TYPES = Object.freeze({
 });
 
 const ALLOWED_TYPES = new Set(Object.values(MESSAGE_TYPES));
+const ALLOWED_ASSET_MIME_SET = new Set(ALLOWED_IMAGE_MIME_TYPES);
 const ID_PATTERN = /^[a-zA-Z0-9_-]{4,80}$/;
 
 let messageSeq = 0;
@@ -178,6 +191,68 @@ export function validateProtocolMessage(raw) {
     return { valid: true, message: raw };
   }
 
+  if (raw.type === MESSAGE_TYPES.ASSET_REQUEST || raw.type === MESSAGE_TYPES.ASSET_NOT_FOUND) {
+    const p = raw.payload;
+    if (!p || typeof p !== 'object' || Array.isArray(p) || !isValidAssetHash(p.hash)) {
+      return { valid: false, reason: 'Invalid asset hash in asset control message.' };
+    }
+    return { valid: true, message: raw };
+  }
+
+  if (raw.type === MESSAGE_TYPES.ASSET_META) {
+    const p = raw.payload;
+    if (
+      !p ||
+      typeof p !== 'object' ||
+      Array.isArray(p) ||
+      typeof p.transferId !== 'string' ||
+      !ID_PATTERN.test(p.transferId) ||
+      !isValidAssetHash(p.hash) ||
+      !ALLOWED_ASSET_MIME_SET.has(p.mimeType) ||
+      !Number.isInteger(p.byteLength) ||
+      p.byteLength < 1 ||
+      p.byteLength > MAX_ASSET_BYTES ||
+      !Number.isInteger(p.totalChunks) ||
+      p.totalChunks < 1 ||
+      p.totalChunks > MAX_ASSET_CHUNKS
+    ) {
+      return { valid: false, reason: 'Invalid asset-meta payload.' };
+    }
+    return { valid: true, message: raw };
+  }
+
+  if (raw.type === MESSAGE_TYPES.ASSET_CHUNK) {
+    const p = raw.payload;
+    if (
+      !p ||
+      typeof p !== 'object' ||
+      Array.isArray(p) ||
+      typeof p.transferId !== 'string' ||
+      !ID_PATTERN.test(p.transferId) ||
+      !isValidAssetHash(p.hash) ||
+      !Number.isInteger(p.index) ||
+      !Number.isInteger(p.totalChunks) ||
+      p.totalChunks < 1 ||
+      p.totalChunks > MAX_ASSET_CHUNKS ||
+      p.index < 0 ||
+      p.index >= p.totalChunks ||
+      typeof p.data !== 'string' ||
+      p.data.length === 0 ||
+      p.data.length > MAX_DATACHANNEL_CHUNK_BYTES + 2048
+    ) {
+      return { valid: false, reason: 'Invalid asset-chunk payload.' };
+    }
+    try {
+      const bytes = base64ToUint8(p.data);
+      if (bytes.byteLength === 0 || bytes.byteLength > MAX_ASSET_CHUNK_RAW_BYTES) {
+        return { valid: false, reason: 'Decoded asset chunk exceeds size limit.' };
+      }
+      return { valid: true, message: raw, bytes };
+    } catch {
+      return { valid: false, reason: 'Malformed base64 asset chunk payload.' };
+    }
+  }
+
   return { valid: true, message: raw };
 }
 
@@ -323,5 +398,94 @@ export class MessageDeduplicator {
   clear() {
     this._seen.clear();
     this._order = [];
+  }
+}
+
+/**
+ * Reassembles chunked binary image assets safely with strict byte caps and expiry cleanup.
+ */
+export class AssetTransferReassembler {
+  constructor({ maxTransfers = MAX_PENDING_TRANSFERS, timeoutMs = CHUNK_TIMEOUT_MS } = {}) {
+    this.maxTransfers = maxTransfers;
+    this.timeoutMs = timeoutMs;
+    this._transfers = new Map();
+  }
+
+  ingestMeta(senderId, meta, now = Date.now()) {
+    this.prune(now);
+    const key = `${senderId}:${meta.transferId}`;
+    if (this._transfers.size >= this.maxTransfers && !this._transfers.has(key)) {
+      const oldestKey = this._transfers.keys().next().value;
+      this._transfers.delete(oldestKey);
+    }
+    this._transfers.set(key, {
+      senderId,
+      transferId: meta.transferId,
+      hash: meta.hash,
+      mimeType: meta.mimeType,
+      expectedByteLength: meta.byteLength,
+      totalChunks: meta.totalChunks,
+      parts: new Array(meta.totalChunks).fill(null),
+      receivedChunks: 0,
+      receivedBytes: 0,
+      createdAt: now,
+    });
+    return { accepted: true };
+  }
+
+  ingestChunk(senderId, chunk, decodedBytes, now = Date.now()) {
+    this.prune(now);
+    const key = `${senderId}:${chunk.transferId}`;
+    const transfer = this._transfers.get(key);
+    if (!transfer) {
+      return { complete: false, error: 'Received asset chunk without active metadata.' };
+    }
+    if (transfer.hash !== chunk.hash || transfer.totalChunks !== chunk.totalChunks) {
+      this._transfers.delete(key);
+      return { complete: false, error: 'Asset chunk metadata mismatch.' };
+    }
+    if (transfer.parts[chunk.index] === null) {
+      transfer.receivedBytes += decodedBytes.byteLength;
+      if (transfer.receivedBytes > transfer.expectedByteLength || transfer.receivedBytes > MAX_ASSET_BYTES) {
+        this._transfers.delete(key);
+        return { complete: false, error: 'Asset transfer exceeded declared byte length.' };
+      }
+      transfer.parts[chunk.index] = decodedBytes;
+      transfer.receivedChunks += 1;
+    }
+    if (transfer.receivedChunks < transfer.totalChunks) {
+      return { complete: false };
+    }
+
+    this._transfers.delete(key);
+    if (transfer.receivedBytes !== transfer.expectedByteLength) {
+      return { complete: false, error: 'Reassembled asset byte length mismatch.' };
+    }
+
+    const assembled = new Uint8Array(transfer.receivedBytes);
+    let offset = 0;
+    for (const part of transfer.parts) {
+      assembled.set(part, offset);
+      offset += part.byteLength;
+    }
+
+    return {
+      complete: true,
+      hash: transfer.hash,
+      mimeType: transfer.mimeType,
+      bytes: assembled,
+    };
+  }
+
+  prune(now = Date.now()) {
+    for (const [key, transfer] of this._transfers.entries()) {
+      if (now - transfer.createdAt > this.timeoutMs) {
+        this._transfers.delete(key);
+      }
+    }
+  }
+
+  clear() {
+    this._transfers.clear();
   }
 }

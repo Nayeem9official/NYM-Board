@@ -1,15 +1,19 @@
 import { AwarenessStore } from './awareness.js';
 import {
   MESSAGE_TYPES,
+  AssetTransferReassembler,
   base64ToUint8,
   createEnvelope,
   uint8ToBase64,
 } from './message-protocol.js';
 import { PeerSecurityManager } from './peer-security.js';
+import { imageCache } from '../canvas/image-cache.js';
 import { BroadcastTransport } from '../networking/broadcast-transport.js';
 import { SignalingClient } from '../networking/signaling-client.js';
 import { getSignalingConfig } from '../networking/signaling-config.js';
 import { WebRTCManager } from '../networking/webrtc-manager.js';
+import { computeAssetHash } from '../storage/persistence-adapter.js';
+import { isValidAssetHash } from '../utils/validation.js';
 
 /**
  * Coordinates real-time collaboration for the active DocStore room.
@@ -21,6 +25,7 @@ import { WebRTCManager } from '../networking/webrtc-manager.js';
 export class CollabSession {
   constructor({
     docStore,
+    assetStore = null,
     signalingConfig = null,
     profile = null,
     role = 'editor',
@@ -35,6 +40,7 @@ export class CollabSession {
     onError = () => {},
   }) {
     this.docStore = docStore;
+    this._assetStore = assetStore;
     this._signalingConfig = signalingConfig || getSignalingConfig();
     this._securityParams = securityParams || {};
     this._WebSocketImpl = WebSocketImpl;
@@ -80,6 +86,11 @@ export class CollabSession {
     this._lastError = null;
     this._destroyed = false;
     this._syncedPeers = new Set();
+    this._assetReassembler = new AssetTransferReassembler();
+    this._pendingAssetRequests = new Set();
+    this._unsubMissingAsset = imageCache.onAssetMissing((hash) => {
+      this.requestAsset(hash);
+    });
 
     this._attachDocStore(docStore);
     this._startTransports();
@@ -459,6 +470,48 @@ export class CollabSession {
       return;
     }
 
+    if (message.type === MESSAGE_TYPES.ASSET_REQUEST) {
+      if (transport === 'webrtc' && !this.security.isPeerVerified(senderId)) {
+        this._webrtc?.removePeer(senderId);
+        return;
+      }
+      const hash = message.payload?.hash;
+      if (isValidAssetHash(hash)) {
+        this._serveAssetToPeer(senderId, hash, transport).catch(() => {});
+      }
+      return;
+    }
+
+    if (message.type === MESSAGE_TYPES.ASSET_META) {
+      if (transport === 'webrtc' && !this.security.isPeerVerified(senderId)) {
+        this._webrtc?.removePeer(senderId);
+        return;
+      }
+      this._assetReassembler.ingestMeta(senderId, message.payload);
+      return;
+    }
+
+    if (message.type === MESSAGE_TYPES.ASSET_CHUNK) {
+      if (transport === 'webrtc' && !this.security.isPeerVerified(senderId)) {
+        this._webrtc?.removePeer(senderId);
+        return;
+      }
+      const decodedBytes = preDecodedBytes || base64ToUint8(message.payload.data);
+      const result = this._assetReassembler.ingestChunk(senderId, message.payload, decodedBytes);
+      if (result.error) {
+        this._onError(result.error);
+        return;
+      }
+      if (result.complete) {
+        this._persistVerifiedIncomingAsset(senderId, result).catch(() => {});
+      }
+      return;
+    }
+
+    if (message.type === MESSAGE_TYPES.ASSET_NOT_FOUND) {
+      return;
+    }
+
     if (message.type === MESSAGE_TYPES.AWARENESS) {
       if (transport === 'webrtc' && !this.security.isPeerVerified(senderId)) {
         this._webrtc?.removePeer(senderId);
@@ -737,11 +790,116 @@ export class CollabSession {
     this._onStatusChange(this.getStatus());
   }
 
+  async _serveAssetToPeer(senderId, hash, transport) {
+    let asset = null;
+    if (this._assetStore && typeof this._assetStore.getAsset === 'function') {
+      asset = await this._assetStore.getAsset(hash);
+    }
+    if (!asset) {
+      const mem = imageCache.getAssetRecord(hash);
+      if (mem) {
+        asset = mem;
+      }
+    }
+    if (!asset || !(asset.bytes instanceof Uint8Array)) {
+      if (transport === 'webrtc' && this._webrtc) {
+        this._webrtc.sendToPeer(senderId, createEnvelope(MESSAGE_TYPES.ASSET_NOT_FOUND, this.peerId, { hash }));
+      }
+      return;
+    }
+
+    if (transport === 'webrtc' && this._webrtc) {
+      await this._webrtc.sendAssetToPeer(senderId, {
+        hash,
+        mimeType: asset.mimeType,
+        bytes: asset.bytes,
+      });
+    } else if (this._broadcast?.isOpen()) {
+      const chunkSize = 10 * 1024;
+      const totalChunks = Math.ceil(asset.bytes.byteLength / chunkSize);
+      const transferId = `bc_${Date.now().toString(36)}_${hash.slice(0, 12)}`;
+      this._broadcast.send(
+        createEnvelope(MESSAGE_TYPES.ASSET_META, this.peerId, {
+          transferId,
+          hash,
+          mimeType: asset.mimeType,
+          byteLength: asset.bytes.byteLength,
+          totalChunks,
+        }),
+      );
+      for (let i = 0; i < totalChunks; i += 1) {
+        const start = i * chunkSize;
+        const slice = asset.bytes.subarray(start, Math.min(start + chunkSize, asset.bytes.byteLength));
+        this._broadcast.send(
+          createEnvelope(MESSAGE_TYPES.ASSET_CHUNK, this.peerId, {
+            transferId,
+            hash,
+            index: i,
+            totalChunks,
+            data: uint8ToBase64(slice),
+          }),
+        );
+      }
+    }
+  }
+
+  async _persistVerifiedIncomingAsset(senderId, assembled) {
+    const computed = await computeAssetHash(assembled.bytes).catch(() => null);
+    if (!computed || computed !== assembled.hash) {
+      this._onSecurityEvent({
+        type: 'asset-hash-mismatch',
+        senderId,
+        reason: 'Rejected incoming image asset whose SHA-256 digest did not match its hash.',
+      });
+      this._onError('Rejected corrupted image asset from peer (SHA-256 mismatch).');
+      return false;
+    }
+
+    this._pendingAssetRequests.delete(assembled.hash);
+    if (this._assetStore && typeof this._assetStore.putAsset === 'function') {
+      await this._assetStore.putAsset({
+        bytes: assembled.bytes,
+        mimeType: assembled.mimeType,
+        hash: assembled.hash,
+      }).catch(() => {});
+    }
+    await imageCache.storeAssetBytes(assembled.hash, assembled.mimeType, assembled.bytes);
+    return true;
+  }
+
+  requestAsset(hash) {
+    if (this._destroyed || !isValidAssetHash(hash) || this._pendingAssetRequests.has(hash)) {
+      return false;
+    }
+    this._pendingAssetRequests.add(hash);
+    const req = createEnvelope(MESSAGE_TYPES.ASSET_REQUEST, this.peerId, { hash });
+    let requested = false;
+    if (this._webrtc) {
+      for (const peerId of this._webrtc.getConnectedPeerIds()) {
+        if (this.security.isPeerVerified(peerId) && this._webrtc.sendToPeer(peerId, req)) {
+          requested = true;
+        }
+      }
+    }
+    if (this._broadcast?.isOpen()) {
+      this._broadcast.send(req);
+      requested = true;
+    }
+    if (!requested) {
+      this._pendingAssetRequests.delete(hash);
+    }
+    return requested;
+  }
+
   destroy() {
     if (this._destroyed) {
       return;
     }
     this._destroyed = true;
+    this._unsubMissingAsset?.();
+    this._unsubMissingAsset = null;
+    this._assetReassembler.clear();
+    this._pendingAssetRequests.clear();
     this._stopTransports();
     if (this._unsubDocUpdate) {
       this._unsubDocUpdate();

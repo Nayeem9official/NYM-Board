@@ -77,7 +77,7 @@ export function createBoardObject(type, props = {}) {
         fontSize: clamp(Number(props.fontSize ?? 15), 10, 48),
       };
       break;
-    case OBJECT_TYPES.IMAGE:
+    case OBJECT_TYPES.IMAGE: {
       object = {
         ...base,
         width: Number(props.width ?? 240),
@@ -86,11 +86,22 @@ export function createBoardObject(type, props = {}) {
         fillColor: 'transparent',
         strokeWidth: 0,
         mimeType: String(props.mimeType ?? ''),
-        imageData: String(props.imageData ?? ''),
         naturalWidth: Number(props.naturalWidth ?? props.width ?? 240),
         naturalHeight: Number(props.naturalHeight ?? props.height ?? 180),
       };
+      if (props.assetHash) {
+        object.assetHash = String(props.assetHash).toLowerCase();
+      }
+      if (props.assetByteLength !== undefined && props.assetByteLength !== null) {
+        object.assetByteLength = Number(props.assetByteLength);
+      }
+      if (props.imageData) {
+        object.imageData = String(props.imageData);
+      } else if (!object.assetHash) {
+        object.imageData = '';
+      }
       break;
+    }
     default:
       throw new Error(`Unsupported object type: ${String(type)}`);
   }

@@ -32,7 +32,13 @@ export const ALLOWED_IMAGE_MIME_TYPES = Object.freeze([
 
 export const MAX_IMAGE_BASE64_LENGTH = 640 * 1024;
 export const MAX_IMAGE_DIMENSION = 4096;
+export const MAX_ASSET_BYTES = 2 * 1024 * 1024;
+export const ASSET_HASH_PATTERN = /^[a-f0-9]{64}$/;
 const BASE64_PATTERN = /^[A-Za-z0-9+/]*={0,2}$/;
+
+export function isValidAssetHash(value) {
+  return typeof value === 'string' && ASSET_HASH_PATTERN.test(value);
+}
 
 export function isValidAnchorRef(anchor) {
   if (anchor === null || anchor === undefined) {
@@ -180,8 +186,21 @@ export function validateBoardObject(candidate) {
     if (!ALLOWED_IMAGE_MIME_TYPES.includes(candidate.mimeType)) {
       return { valid: false, reason: 'Unsupported image MIME type (PNG, JPEG, WebP, or GIF only).' };
     }
-    if (!isValidImageBase64(candidate.imageData)) {
+    const hasValidHash = isValidAssetHash(candidate.assetHash);
+    const hasInlineData = candidate.imageData !== undefined && candidate.imageData !== '';
+    if (!hasValidHash && !isValidImageBase64(candidate.imageData)) {
       return { valid: false, reason: 'Invalid or oversized image payload.' };
+    }
+    if (hasValidHash && hasInlineData && !isValidImageBase64(candidate.imageData)) {
+      return { valid: false, reason: 'Invalid inline image payload.' };
+    }
+    if (
+      candidate.assetByteLength !== undefined &&
+      (!isFiniteNumber(candidate.assetByteLength) ||
+        candidate.assetByteLength < 1 ||
+        candidate.assetByteLength > MAX_ASSET_BYTES)
+    ) {
+      return { valid: false, reason: 'Invalid image assetByteLength.' };
     }
     if (
       candidate.naturalWidth !== undefined &&
@@ -262,7 +281,17 @@ export function sanitizeBoardObject(obj) {
     clean.width = clamp(obj.width, 1, 10000);
     clean.height = clamp(obj.height, 1, 10000);
     clean.mimeType = obj.mimeType;
-    clean.imageData = obj.imageData;
+    if (isValidAssetHash(obj.assetHash)) {
+      clean.assetHash = obj.assetHash;
+    }
+    if (isValidImageBase64(obj.imageData)) {
+      clean.imageData = obj.imageData;
+    } else if (!clean.assetHash) {
+      clean.imageData = obj.imageData || '';
+    }
+    if (isFiniteNumber(obj.assetByteLength) && obj.assetByteLength >= 1 && obj.assetByteLength <= MAX_ASSET_BYTES) {
+      clean.assetByteLength = Math.floor(obj.assetByteLength);
+    }
     clean.naturalWidth = isFiniteNumber(obj.naturalWidth)
       ? Math.round(clamp(obj.naturalWidth, 1, MAX_IMAGE_DIMENSION))
       : Math.round(clean.width);

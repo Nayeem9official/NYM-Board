@@ -4,28 +4,73 @@ import {
   renderRemoteCursors,
   renderSnapGuides,
 } from './object-renderer.js';
+import { getObjectBounds } from '../objects/object-geometry.js';
 import { imageCache } from './image-cache.js';
 
 const GRID_BASE_STEP = 24;
 const GRID_MAJOR_MULTIPLIER = 5;
+const CULL_BASE_PADDING_PX = 28;
+
+export function boundsIntersect(a, b) {
+  if (!a || !b) {
+    return false;
+  }
+  return a.maxX >= b.minX && a.minX <= b.maxX && a.maxY >= b.minY && a.minY <= b.maxY;
+}
+
+export function expandBounds(bounds, padding) {
+  const pad = Math.max(0, Number(padding) || 0);
+  return {
+    minX: bounds.minX - pad,
+    minY: bounds.minY - pad,
+    maxX: bounds.maxX + pad,
+    maxY: bounds.maxY + pad,
+  };
+}
 
 /**
- * High-DPI HTML5 Canvas 2D renderer using dirty-flag requestAnimationFrame scheduling.
- * Document geometry is read strictly from DocStore; ephemeral drag/draft previews live
- * in overlayState so interactions stay smooth without spamming CRDT updates.
+ * Filters board objects to only those whose world bounding box intersects the active viewport.
+ */
+export function cullObjectsToBounds(objects, viewBounds, padding = 0) {
+  if (!Array.isArray(objects) || objects.length === 0 || !viewBounds) {
+    return [];
+  }
+  const padded = padding > 0 ? expandBounds(viewBounds, padding) : viewBounds;
+  const visible = [];
+  for (const obj of objects) {
+    if (!obj) {
+      continue;
+    }
+    const worldBounds = getObjectBounds(obj);
+    if (boundsIntersect(worldBounds, padded)) {
+      visible.push(obj);
+    }
+  }
+  return visible;
+}
+
+/**
+ * High-DPI HTML5 Canvas 2D renderer using dirty-flag requestAnimationFrame scheduling,
+ * bounding-box viewport culling, and an isolated overlay canvas layer for remote cursors.
+ * Moving remote cursors only redraws the lightweight overlay layer—never the full board.
  */
 export class CanvasRenderer {
-  constructor({ canvas, viewport, docStore }) {
+  constructor({ canvas, overlayCanvas = null, viewport, docStore }) {
     this.canvas = canvas;
     this.ctx = canvas.getContext('2d');
+    this.overlayCanvas = overlayCanvas;
+    this.overlayCtx = overlayCanvas ? overlayCanvas.getContext('2d') : null;
     this.viewport = viewport;
     this.docStore = docStore;
     this.width = 0;
     this.height = 0;
     this.dpr = 1;
     this._dirty = true;
+    this._cursorDirty = false;
     this._rafId = null;
+    this._cursorRafId = null;
     this._destroyed = false;
+    this._lastViewportKey = '';
     this._overlay = {
       draftObject: null,
       previewOverrides: null,
@@ -37,6 +82,13 @@ export class CanvasRenderer {
       remoteCursors: [],
       showSnapAnchors: false,
       activeAnchor: null,
+    };
+    this.lastRenderStats = {
+      totalObjects: 0,
+      renderedObjects: 0,
+      culledObjects: 0,
+      boardRenderCount: 0,
+      cursorRenderCount: 0,
     };
 
     this._unsubImageCache = imageCache.onReady(() => this.requestRender());
@@ -54,7 +106,13 @@ export class CanvasRenderer {
   }
 
   setOverlay(patch) {
+    const keys = Object.keys(patch || {});
     this._overlay = { ...this._overlay, ...patch };
+    const cursorsOnly = keys.length > 0 && keys.every((k) => k === 'remoteCursors');
+    if (cursorsOnly && this.overlayCtx) {
+      this.requestCursorRender();
+      return;
+    }
     this.requestRender();
   }
 
@@ -79,6 +137,10 @@ export class CanvasRenderer {
 
     this.canvas.width = Math.floor(width * dpr);
     this.canvas.height = Math.floor(height * dpr);
+    if (this.overlayCanvas) {
+      this.overlayCanvas.width = Math.floor(width * dpr);
+      this.overlayCanvas.height = Math.floor(height * dpr);
+    }
     this.requestRender();
   }
 
@@ -93,6 +155,26 @@ export class CanvasRenderer {
         if (this._dirty) {
           this._dirty = false;
           this.render();
+        }
+      });
+    }
+  }
+
+  requestCursorRender() {
+    if (this._destroyed) {
+      return;
+    }
+    if (!this.overlayCtx) {
+      this.requestRender();
+      return;
+    }
+    this._cursorDirty = true;
+    if (this._cursorRafId === null) {
+      this._cursorRafId = window.requestAnimationFrame(() => {
+        this._cursorRafId = null;
+        if (this._cursorDirty) {
+          this._cursorDirty = false;
+          this.renderCursors();
         }
       });
     }
@@ -121,6 +203,36 @@ export class CanvasRenderer {
     ctx.restore();
 
     ctx.restore();
+    this.lastRenderStats.boardRenderCount += 1;
+
+    // Keep the isolated cursor layer synced whenever viewport pan/zoom/size changes
+    if (this.overlayCtx) {
+      const vpKey = `${this.viewport.offsetX}:${this.viewport.offsetY}:${this.viewport.zoom}:${this.width}x${this.height}`;
+      if (vpKey !== this._lastViewportKey) {
+        this._lastViewportKey = vpKey;
+        this.renderCursors();
+      }
+    }
+  }
+
+  renderCursors() {
+    const octx = this.overlayCtx;
+    if (!octx) {
+      return;
+    }
+    octx.save();
+    octx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+    octx.clearRect(0, 0, this.width, this.height);
+
+    const cursors = this._overlay.remoteCursors;
+    if (Array.isArray(cursors) && cursors.length > 0) {
+      octx.translate(this.viewport.offsetX, this.viewport.offsetY);
+      octx.scale(this.viewport.zoom, this.viewport.zoom);
+      renderRemoteCursors(octx, cursors, this.viewport.zoom);
+    }
+
+    octx.restore();
+    this.lastRenderStats.cursorRenderCount += 1;
   }
 
   _renderDotGrid(ctx) {
@@ -192,21 +304,36 @@ export class CanvasRenderer {
 
   _renderObjectsAndOverlays(ctx) {
     const objects = this.getRenderedObjects();
+    const viewBounds = this.viewport.getVisibleBounds(this.width, this.height);
+    const cullPadding = Math.max(16, CULL_BASE_PADDING_PX / Math.max(0.1, this.viewport.zoom));
+    const visibleObjects = cullObjectsToBounds(objects, viewBounds, cullPadding);
+
     const hiddenId = this._overlay.hiddenObjectId;
     const selectedSet = new Set(this._overlay.selectedIds || []);
     const selectedObjects = [];
+    let renderedCount = 0;
 
-    for (const obj of objects) {
+    for (const obj of visibleObjects) {
       if (obj.id !== hiddenId) {
         renderObject(ctx, obj);
-      }
-      if (selectedSet.has(obj.id)) {
-        selectedObjects.push(obj);
+        renderedCount += 1;
       }
     }
 
+    if (selectedSet.size > 0) {
+      for (const obj of objects) {
+        if (selectedSet.has(obj.id)) {
+          selectedObjects.push(obj);
+        }
+      }
+    }
+
+    this.lastRenderStats.totalObjects = objects.length;
+    this.lastRenderStats.renderedObjects = renderedCount;
+    this.lastRenderStats.culledObjects = Math.max(0, objects.length - visibleObjects.length);
+
     if (this._overlay.showSnapAnchors || this._overlay.activeAnchor) {
-      renderSnapGuides(ctx, objects, this._overlay.activeAnchor, this.viewport.zoom);
+      renderSnapGuides(ctx, visibleObjects, this._overlay.activeAnchor, this.viewport.zoom);
     }
 
     if (this._overlay.draftObject) {
@@ -224,7 +351,10 @@ export class CanvasRenderer {
       this.viewport.zoom,
     );
 
-    renderRemoteCursors(ctx, this._overlay.remoteCursors, this.viewport.zoom);
+    if (!this.overlayCtx) {
+      renderRemoteCursors(ctx, this._overlay.remoteCursors, this.viewport.zoom);
+      this.lastRenderStats.cursorRenderCount += 1;
+    }
   }
 
   destroy() {
@@ -234,6 +364,10 @@ export class CanvasRenderer {
     if (this._rafId !== null) {
       window.cancelAnimationFrame(this._rafId);
       this._rafId = null;
+    }
+    if (this._cursorRafId !== null) {
+      window.cancelAnimationFrame(this._cursorRafId);
+      this._cursorRafId = null;
     }
   }
 }
