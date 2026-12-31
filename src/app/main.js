@@ -17,17 +17,25 @@ import { createBoardObject, OBJECT_TYPES } from '../objects/document-schema.js';
 import { prepareImageBlobForBoard } from '../utils/image-import.js';
 import { DocStore } from '../collaboration/doc-store.js';
 import { CollabSession } from '../collaboration/collab-session.js';
+import { HostKeyStore } from '../collaboration/peer-security.js';
 import {
   getSignalingConfig,
   getSignalingUrlUpdateMessage,
   saveRuntimeSignalingUrl,
 } from '../networking/signaling-config.js';
+import {
+  RoomApiClient,
+  buildSignedInviteLink,
+  parseInviteInput,
+  sha256ShortFingerprint,
+} from '../networking/room-api-client.js';
+import { exportPublicKeySpki } from '../utils/crypto.js';
 import { PersistenceAdapter } from '../storage/persistence-adapter.js';
 import { InteractionController } from '../tools/interaction-controller.js';
 import { SHORTCUT_TO_TOOL, TOOLS } from '../tools/tool-constants.js';
 import { WorkspaceShell } from '../ui/workspace-shell.js';
 import { createRoomId, createId } from '../utils/ids.js';
-import { clamp, normalizeRoomId, sanitizeBoardTitle } from '../utils/validation.js';
+import { normalizeRoomId, sanitizeBoardTitle } from '../utils/validation.js';
 
 const INLINE_EDITOR_STROKE_COLORS = new Set(STROKE_PALETTE);
 const INLINE_EDITOR_FILL_COLORS = new Set(FILL_PALETTE.filter((c) => c !== 'transparent'));
@@ -92,6 +100,17 @@ function bootstrap() {
   persistRoomPointer(initialRoomId, activeSecurityParams);
 
   const signalingConfig = getSignalingConfig();
+  const configuredServerPin =
+    typeof import.meta !== 'undefined' && import.meta.env?.VITE_SERVER_ED25519_PUBLIC_KEY
+      ? String(import.meta.env.VITE_SERVER_ED25519_PUBLIC_KEY).trim()
+      : '';
+  const withConfiguredPin = (params) =>
+    configuredServerPin ? { ...params, pinnedServerPublicKey: configuredServerPin } : { ...params };
+  if (configuredServerPin) {
+    activeSecurityParams = withConfiguredPin(activeSecurityParams);
+  }
+  const hostKeyStore = new HostKeyStore();
+  const roomApi = new RoomApiClient({ signalingUrl: signalingConfig.signalingUrl });
   const appState = new AppState({
     roomId: initialRoomId,
     signalingConfigured: signalingConfig.isWorkerConfigured,
@@ -128,6 +147,39 @@ function bootstrap() {
   let editingInitialText = '';
   let lastReadOnlyToastAt = 0;
   let pendingImageWorldPt = null;
+
+  async function refreshSecurityMetadata(targetRoomId = docStore.roomId) {
+    const keyStatus = collab?.security?.getServerKeyStatus?.() || {
+      serverPublicKey: '',
+      pinned: false,
+      source: 'none',
+    };
+    const serverKeyFingerprint = keyStatus.serverPublicKey
+      ? await sha256ShortFingerprint(keyStatus.serverPublicKey).catch(() => 'Unavailable')
+      : 'None';
+
+    let hostKeyFingerprint = 'Not registered';
+    let hostKeyRegistered = false;
+    try {
+      const existingHost = await hostKeyStore.getHostKeypair(targetRoomId);
+      if (existingHost?.publicKey) {
+        const spki = await exportPublicKeySpki(existingHost.publicKey);
+        hostKeyFingerprint = await sha256ShortFingerprint(spki);
+        hostKeyRegistered = true;
+      }
+    } catch {
+      hostKeyFingerprint = 'Unavailable';
+    }
+
+    appState.update({
+      serverKeyPinned: Boolean(keyStatus.pinned),
+      serverKeySource: keyStatus.source || 'none',
+      serverKeyFingerprint,
+      hostKeyFingerprint,
+      hostKeyRegistered,
+      epoch: collab?.security?.getCurrentEpoch?.() || 1,
+    });
+  }
 
   function notifyReadOnlyBlocked() {
     const now = Date.now();
@@ -222,7 +274,7 @@ function bootstrap() {
     interactions.setDocStore(docStore);
     shell.setDocStore(docStore);
     attachRenderSubscription(docStore);
-    collab?.switchDocStore(docStore);
+    collab?.switchDocStore(docStore, activeSecurityParams);
     const lockdownAfterSwitch = Boolean(collab?.security?.isLockedDown());
     const effectiveReadOnly = appState.get('role') === 'viewer' || lockdownAfterSwitch;
     docStore.setReadOnly(effectiveReadOnly);
@@ -246,8 +298,11 @@ function bootstrap() {
       zoom: viewport.zoom,
       isLockedDown: lockdownAfterSwitch,
       isReadOnly: effectiveReadOnly,
+      generatedInviteLink: '',
+      hostFeedback: '',
       activeTool: effectiveReadOnly ? TOOLS.HAND : appState.get('activeTool'),
     });
+    await refreshSecurityMetadata(boardId);
 
     previousStore.destroy();
 
@@ -271,23 +326,15 @@ function bootstrap() {
     if (!obj || (obj.type !== 'text' && obj.type !== 'sticky')) {
       shell.inlineEditor.hidden = true;
       appState.update({ editingObjectId: null });
-      renderer.setOverlay({ hiddenObjectId: null });
+      renderer.setOverlay({ previewOverrides: null });
       return;
     }
 
-    const pos = viewport.worldToScreen(obj.x, obj.y);
-    const zoom = clamp(viewport.zoom, 0.05, 20);
-    const rotation = clamp(obj.rotation || 0, -Math.PI * 4, Math.PI * 4);
-    const safeX = Math.round(clamp(pos.x, -100000, 100000) * 100) / 100;
-    const safeY = Math.round(clamp(pos.y, -100000, 100000) * 100) / 100;
     const isSticky = obj.type === 'sticky';
     const editor = shell.inlineEditor;
 
+    // Pure-CSS docked composer: zero inline style assignments for strict CSP compliance.
     editor.classList.toggle('inline-editor--sticky', isSticky);
-    editor.style.left = `${safeX}px`;
-    editor.style.top = `${safeY}px`;
-    editor.style.transform = `scale(${zoom}) rotate(${rotation}rad)`;
-
     if (isSticky) {
       const normalizedFill = typeof obj.fillColor === 'string' ? obj.fillColor.trim().toLowerCase() : '';
       delete editor.dataset.strokeColor;
@@ -296,12 +343,6 @@ function bootstrap() {
       } else {
         delete editor.dataset.fillColor;
       }
-      const width = Math.round(clamp(Math.abs(obj.width || 180), 120, 4096));
-      const height = Math.round(clamp(Math.abs(obj.height || 140), 96, 4096));
-      const fontSize = Math.round(clamp(obj.fontSize || 15, 6, 200));
-      editor.style.width = `${width}px`;
-      editor.style.height = `${height}px`;
-      editor.style.fontSize = `${fontSize}px`;
     } else {
       const normalizedStroke = typeof obj.strokeColor === 'string' ? obj.strokeColor.trim().toLowerCase() : '';
       delete editor.dataset.fillColor;
@@ -310,11 +351,21 @@ function bootstrap() {
       } else {
         delete editor.dataset.strokeColor;
       }
-      const fontSize = Math.round(clamp(obj.fontSize || 18, 6, 200));
-      editor.style.width = '';
-      editor.style.height = `${Math.round(Math.max(40, fontSize * 2.2))}px`;
-      editor.style.fontSize = `${fontSize}px`;
     }
+  }
+
+  function previewTextEdit(nextText) {
+    const editingId = appState.get('editingObjectId');
+    if (!editingId) {
+      return;
+    }
+    const obj = docStore.getObject(editingId);
+    if (!obj || (obj.type !== 'text' && obj.type !== 'sticky')) {
+      return;
+    }
+    const overrides = new Map();
+    overrides.set(editingId, { ...obj, text: nextText });
+    renderer.setOverlay({ previewOverrides: overrides, selectedIds: [editingId] });
   }
 
   function beginTextEdit(objectId, isNew) {
@@ -326,7 +377,7 @@ function bootstrap() {
     editingIsNew = Boolean(isNew);
     editingInitialText = obj.text || '';
     appState.update({ editingObjectId: objectId, exportMenuOpen: false });
-    renderer.setOverlay({ hiddenObjectId: objectId, selectedIds: [objectId] });
+    renderer.setOverlay({ hiddenObjectId: null, selectedIds: [objectId], previewOverrides: null });
 
     shell.inlineEditor.value = editingInitialText;
     shell.inlineEditor.hidden = false;
@@ -348,7 +399,7 @@ function bootstrap() {
 
     shell.inlineEditor.hidden = true;
     appState.update({ editingObjectId: null });
-    renderer.setOverlay({ hiddenObjectId: null });
+    renderer.setOverlay({ hiddenObjectId: null, previewOverrides: null });
 
     if (!obj) {
       return;
@@ -375,7 +426,7 @@ function bootstrap() {
     const obj = docStore.getObject(editingId);
     shell.inlineEditor.hidden = true;
     appState.update({ editingObjectId: null });
-    renderer.setOverlay({ hiddenObjectId: null });
+    renderer.setOverlay({ hiddenObjectId: null, previewOverrides: null });
 
     if (obj && editingIsNew && obj.type === 'text' && editingInitialText.trim() === '') {
       docStore.deleteObject(editingId);
@@ -705,7 +756,7 @@ function bootstrap() {
           shell.showToast('Already in this room');
           return;
         }
-        activeSecurityParams = { role: 'editor' };
+        activeSecurityParams = withConfiguredPin({ role: 'editor' });
         appState.update({ role: 'editor', isLockedDown: false, isReadOnly: false });
         await activateBoard(roomId, { flushCurrent: true, createIfMissing: true });
         appState.update({ roomModalOpen: false });
@@ -713,18 +764,240 @@ function bootstrap() {
       },
       async onCreateNewRoom() {
         const nextId = createRoomId();
-        activeSecurityParams = { role: 'editor' };
+        activeSecurityParams = withConfiguredPin({ role: 'editor' });
         appState.update({ role: 'editor', isLockedDown: false, isReadOnly: false });
         await activateBoard(nextId, { flushCurrent: true, createIfMissing: true });
         shell.showToast(`Created room ${nextId}`);
       },
       async onLeaveRoom() {
         const nextId = createRoomId();
-        activeSecurityParams = { role: 'editor' };
+        activeSecurityParams = withConfiguredPin({ role: 'editor' });
         appState.update({ role: 'editor', isLockedDown: false, isReadOnly: false });
         await activateBoard(nextId, { flushCurrent: true, createIfMissing: true });
         appState.update({ roomModalOpen: false });
         shell.showToast('Left room and opened a new local board');
+      },
+      onJoinRoomInput(rawInput) {
+        const parsed = parseInviteInput(rawInput);
+        if (!parsed.valid) {
+          return parsed.reason;
+        }
+        activeSecurityParams = withConfiguredPin(parsed.securityParams);
+        const nextReadOnly = parsed.role === 'viewer';
+        appState.update({
+          role: parsed.role,
+          isLockedDown: false,
+          isReadOnly: nextReadOnly,
+          activeTool: nextReadOnly ? TOOLS.HAND : TOOLS.SELECT,
+          roomModalOpen: false,
+        });
+        activateBoard(parsed.roomId, { flushCurrent: true, createIfMissing: true })
+          .then(() => {
+            shell.showToast(`Joined room ${parsed.roomId}${parsed.securityParams.invite ? ' with signed invite' : ''}`);
+          })
+          .catch(() => shell.showToast('Failed to join room'));
+        return null;
+      },
+      async onRegisterHost() {
+        const roomId = docStore.roomId;
+        appState.update({ hostBusy: true, hostFeedback: 'Registering room host key…', hostFeedbackTone: 'info' });
+        try {
+          const keypair = await hostKeyStore.getOrCreateHostKeypair(roomId);
+          if (!keypair) {
+            throw new Error('Web Crypto API is unavailable in this browser.');
+          }
+          const res = await roomApi.registerRoom({
+            roomId,
+            title: docStore.getTitle(DEFAULT_BOARD_TITLE),
+            hostKeypair: keypair,
+          });
+          const fp = await sha256ShortFingerprint(res.hostPublicKey);
+          appState.update({
+            hostBusy: false,
+            hostKeyRegistered: true,
+            hostKeyFingerprint: fp,
+            epoch: res.epoch || 1,
+            hostFeedback: 'Room registered. You can now issue single-use signed invites.',
+            hostFeedbackTone: 'info',
+          });
+          shell.showToast('Room registered with ECDSA P-256 host key');
+        } catch (err) {
+          appState.update({
+            hostBusy: false,
+            hostFeedback: err?.message || 'Failed to register room host key.',
+            hostFeedbackTone: 'error',
+          });
+        }
+      },
+      async onGenerateSignedInvite({ role, ttlSeconds }) {
+        const roomId = docStore.roomId;
+        appState.update({ hostBusy: true, hostFeedback: 'Signing invite token…', hostFeedbackTone: 'info' });
+        try {
+          const keypair = await hostKeyStore.getHostKeypair(roomId);
+          if (!keypair) {
+            throw new Error('Register this room as Host first.');
+          }
+          const res = await roomApi.issueInvite({
+            roomId,
+            hostKeypair: keypair,
+            epoch: collab?.security?.getCurrentEpoch?.() || appState.get('epoch') || 1,
+            role,
+            ttlSeconds,
+          });
+          const link = buildSignedInviteLink({
+            origin: window.location.origin,
+            pathname: window.location.pathname,
+            roomId,
+            role: res.invite?.role || role,
+            inviteToken: res.inviteToken,
+            epoch: res.invite?.epoch || appState.get('epoch') || 1,
+          });
+          appState.update({
+            hostBusy: false,
+            generatedInviteLink: link,
+            hostFeedback: `Single-use ${res.invite?.role || role} invite generated (expires in ${Math.round(ttlSeconds / 3600)}h).`,
+            hostFeedbackTone: 'info',
+          });
+          shell.showToast('Signed invite link generated');
+        } catch (err) {
+          appState.update({
+            hostBusy: false,
+            hostFeedback: err?.message || 'Failed to generate signed invite.',
+            hostFeedbackTone: 'error',
+          });
+        }
+      },
+      onCopySignedInvite() {
+        const link = appState.get('generatedInviteLink');
+        if (!link) {
+          return;
+        }
+        if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+          navigator.clipboard
+            .writeText(link)
+            .then(() => shell.showToast('Signed invite link copied'))
+            .catch(() => shell.showToast('Select and copy the signed invite link manually'));
+        } else {
+          shell.showToast('Select and copy the signed invite link manually');
+        }
+      },
+      async onRevokeEpoch() {
+        const roomId = docStore.roomId;
+        appState.update({ hostBusy: true, hostFeedback: 'Revoking current epoch…', hostFeedbackTone: 'info' });
+        try {
+          const keypair = await hostKeyStore.getHostKeypair(roomId);
+          if (!keypair) {
+            throw new Error('Register this room as Host first.');
+          }
+          const res = await roomApi.revokeEpoch({
+            roomId,
+            hostKeypair: keypair,
+            epoch: collab?.security?.getCurrentEpoch?.() || appState.get('epoch') || 1,
+          });
+          appState.update({
+            hostBusy: false,
+            epoch: res.newEpoch || (appState.get('epoch') || 1) + 1,
+            generatedInviteLink: '',
+            hostFeedback: `Epoch revoked. All prior invites invalidated (new epoch: ${res.newEpoch}).`,
+            hostFeedbackTone: 'info',
+          });
+          shell.showToast(`Epoch rotated to ${res.newEpoch}`);
+        } catch (err) {
+          appState.update({
+            hostBusy: false,
+            hostFeedback: err?.message || 'Failed to revoke epoch.',
+            hostFeedbackTone: 'error',
+          });
+        }
+      },
+      async onToggleLockdown() {
+        const roomId = docStore.roomId;
+        const currentlyLocked = Boolean(appState.get('isLockedDown'));
+        appState.update({
+          hostBusy: true,
+          hostFeedback: currentlyLocked ? 'Lifting room lockdown…' : 'Locking room to read-only…',
+          hostFeedbackTone: 'info',
+        });
+        try {
+          const keypair = await hostKeyStore.getHostKeypair(roomId);
+          if (!keypair) {
+            throw new Error('Register this room as Host first.');
+          }
+          const epoch = collab?.security?.getCurrentEpoch?.() || appState.get('epoch') || 1;
+          if (currentlyLocked) {
+            const res = await roomApi.triggerUnlock({ roomId, hostKeypair: keypair, epoch });
+            if (res.unlock) {
+              await collab?.security?.verifyAndClearLockdown(res.unlock);
+            }
+            appState.update({
+              hostBusy: false,
+              isLockedDown: false,
+              isReadOnly: appState.get('role') === 'viewer',
+              epoch: res.newEpoch || epoch + 1,
+              hostFeedback: 'Room unlocked (epoch incremented).',
+              hostFeedbackTone: 'info',
+            });
+            shell.showToast('Room unlocked');
+          } else {
+            const res = await roomApi.triggerLockdown({ roomId, hostKeypair: keypair, epoch });
+            if (res.lockdown) {
+              await collab?.security?.verifyAndApplyLockdown(res.lockdown);
+            }
+            appState.update({
+              hostBusy: false,
+              isLockedDown: true,
+              isReadOnly: true,
+              hostFeedback: 'Room locked in read-only mode.',
+              hostFeedbackTone: 'info',
+            });
+            shell.showToast('Room locked down');
+          }
+        } catch (err) {
+          appState.update({
+            hostBusy: false,
+            hostFeedback: err?.message || 'Lockdown action failed.',
+            hostFeedbackTone: 'error',
+          });
+        }
+      },
+      async onTransferOwnership(targetPublicKey) {
+        const roomId = docStore.roomId;
+        if (!targetPublicKey) {
+          appState.update({
+            hostFeedback: 'Paste the target host ECDSA P-256 SPKI public key first.',
+            hostFeedbackTone: 'error',
+          });
+          return;
+        }
+        appState.update({ hostBusy: true, hostFeedback: 'Transferring room ownership…', hostFeedbackTone: 'info' });
+        try {
+          const keypair = await hostKeyStore.getHostKeypair(roomId);
+          if (!keypair) {
+            throw new Error('Register this room as Host first.');
+          }
+          const res = await roomApi.transferOwnership({
+            roomId,
+            hostKeypair: keypair,
+            epoch: collab?.security?.getCurrentEpoch?.() || appState.get('epoch') || 1,
+            targetHostPublicKey: targetPublicKey,
+          });
+          appState.update({
+            hostBusy: false,
+            hostKeyRegistered: false,
+            hostKeyFingerprint: 'Transferred',
+            generatedInviteLink: '',
+            epoch: res.newEpoch || (appState.get('epoch') || 1) + 1,
+            hostFeedback: 'Ownership transferred and prior sessions purged.',
+            hostFeedbackTone: 'info',
+          });
+          shell.showToast('Room ownership transferred');
+        } catch (err) {
+          appState.update({
+            hostBusy: false,
+            hostFeedback: err?.message || 'Ownership transfer failed.',
+            hostFeedbackTone: 'error',
+          });
+        }
       },
       onUpdateSignalingUrl(rawUrl) {
         const result = saveRuntimeSignalingUrl(rawUrl);
@@ -732,9 +1005,14 @@ function bootstrap() {
           return result.reason;
         }
         const nextConfig = getSignalingConfig({ signalingUrl: result.url });
+        roomApi.setSignalingUrl(nextConfig.signalingUrl);
         collab?.updateSignalingConfig(nextConfig);
+        refreshSecurityMetadata(docStore.roomId).catch(() => {});
         shell.showToast(getSignalingUrlUpdateMessage(result.url, nextConfig));
         return null;
+      },
+      onTextEditInput(nextText) {
+        previewTextEdit(nextText);
       },
       onCommitTextEdit() {
         commitTextEdit();
@@ -844,10 +1122,12 @@ function bootstrap() {
         participantCount: status.participantCount,
         participants: status.participants,
         role: status.role || 'editor',
+        epoch: status.epoch || 1,
         isLockedDown: Boolean(status.isLockedDown),
         isReadOnly: nextReadOnly,
         collabError: status.lastError,
       });
+      refreshSecurityMetadata(docStore.roomId).catch(() => {});
     },
     onSecurityEvent(ev) {
       if (ev.type === 'lockdown') {
@@ -1008,7 +1288,7 @@ function bootstrap() {
 
   const handleHashChange = () => {
     const nextHash = parseRoomSecurityFromHash();
-    activeSecurityParams = nextHash.securityParams;
+    activeSecurityParams = withConfiguredPin(nextHash.securityParams);
     if (nextHash.role !== appState.get('role')) {
       collab?.setRole(nextHash.role);
       const nextReadOnly = nextHash.role === 'viewer' || Boolean(collab?.security?.isLockedDown());
@@ -1021,6 +1301,8 @@ function bootstrap() {
     }
     if (nextHash.roomId && nextHash.roomId !== docStore.roomId) {
       activateBoard(nextHash.roomId, { flushCurrent: true, createIfMissing: true }).catch(() => {});
+    } else {
+      collab?.setSecurityParams(activeSecurityParams);
     }
   };
   window.addEventListener('hashchange', handleHashChange);

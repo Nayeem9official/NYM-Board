@@ -354,6 +354,7 @@ export class WorkspaceShell {
         spellcheck: 'true',
       },
       events: {
+        input: () => this.callbacks.onTextEditInput?.(this.inlineEditor.value),
         blur: () => this.callbacks.onCommitTextEdit(),
         keydown: (event) => {
           if (event.key === 'Escape') {
@@ -988,9 +989,10 @@ export class WorkspaceShell {
                 ),
               ]),
             ]),
+            this._buildHostSecurityPanel(),
             el('div', { className: 'room-divider', attrs: { 'aria-hidden': 'true' } }),
             el('div', { className: 'modal__field' }, [
-              el('label', { className: 'modal__label', text: 'Join Room by ID' }),
+              el('label', { className: 'modal__label', text: 'Join Room by ID or Signed Invite Link' }),
               el('div', { className: 'modal__input-row' }, [
                 this.joinRoomInput,
                 el('button', {
@@ -1029,10 +1031,6 @@ export class WorkspaceShell {
                 text: 'Leave blank to run in local + same-browser cross-tab mode (BroadcastChannel does NOT sync across different devices). Deploy worker/signaling.js on Cloudflare Workers for cross-device WebRTC DataChannel sync.',
               }),
             ]),
-            el('p', {
-              className: 'modal__note modal__note--compact',
-              text: 'Security note: Room IDs are shareable links without user accounts or server-side access control. Only share invite links with trusted collaborators.',
-            }),
           ]),
           el('div', { className: 'modal__footer modal__footer--split' }, [
             el('div', { className: 'modal__footer-group' }, [
@@ -1076,12 +1074,175 @@ export class WorkspaceShell {
     return backdrop;
   }
 
+  _buildHostSecurityPanel() {
+    this.serverKeyPinPill = el('span', {
+      className: 'security-status-pill',
+      text: 'Unverified',
+    });
+    this.securityEpochValue = el('span', { className: 'security-meta-item__value', text: '1' });
+    this.serverKeyFpValue = el('span', { className: 'security-meta-item__value', text: 'None' });
+    this.hostKeyFpValue = el('span', { className: 'security-meta-item__value', text: 'Not registered' });
+
+    this.registerHostBtn = el('button', {
+      className: 'btn btn--secondary',
+      attrs: { type: 'button' },
+      text: 'Register as Host',
+      events: { click: () => this.callbacks.onRegisterHost?.() },
+    });
+    this.revokeEpochBtn = el('button', {
+      className: 'btn btn--secondary',
+      attrs: { type: 'button' },
+      text: 'Revoke Epoch',
+      events: { click: () => this.callbacks.onRevokeEpoch?.() },
+    });
+    this.toggleLockdownBtn = el('button', {
+      className: 'btn btn--danger',
+      attrs: { type: 'button' },
+      text: 'Lock Room',
+      events: { click: () => this.callbacks.onToggleLockdown?.() },
+    });
+
+    this.inviteRoleSelect = el(
+      'select',
+      {
+        className: 'security-select',
+        attrs: { 'aria-label': 'Signed invite role' },
+      },
+      [
+        el('option', { attrs: { value: 'editor' }, text: 'Editor' }),
+        el('option', { attrs: { value: 'viewer' }, text: 'Viewer (read-only)' }),
+      ],
+    );
+    this.inviteTtlSelect = el(
+      'select',
+      {
+        className: 'security-select',
+        attrs: { 'aria-label': 'Signed invite expiration' },
+      },
+      [
+        el('option', { attrs: { value: '3600' }, text: '1 hour' }),
+        el('option', { attrs: { value: '21600' }, text: '6 hours' }),
+        el('option', { attrs: { value: '86400' }, text: '24 hours (max)' }),
+      ],
+    );
+    this.generateInviteBtn = el('button', {
+      className: 'btn btn--primary',
+      attrs: { type: 'button' },
+      text: 'Generate Signed Invite',
+      events: {
+        click: () =>
+          this.callbacks.onGenerateSignedInvite?.({
+            role: this.inviteRoleSelect.value,
+            ttlSeconds: Number(this.inviteTtlSelect.value) || 3600,
+          }),
+      },
+    });
+    this.signedInviteOutput = el('input', {
+      className: 'text-input text-input--mono',
+      attrs: {
+        type: 'text',
+        readonly: true,
+        placeholder: 'Generate a single-use Ed25519 signed invite link…',
+        'aria-label': 'Generated signed invite link',
+      },
+    });
+    this.copySignedInviteBtn = el('button', {
+      className: 'btn btn--secondary',
+      attrs: { type: 'button', 'aria-label': 'Copy signed invite link' },
+      events: { click: () => this.callbacks.onCopySignedInvite?.() },
+    }, [createIcon('copy'), el('span', { text: 'Copy' })]);
+
+    this.transferKeyInput = el('input', {
+      className: 'text-input text-input--mono',
+      attrs: {
+        type: 'text',
+        placeholder: 'Target host ECDSA P-256 SPKI public key',
+        'aria-label': 'Target host public key',
+        spellcheck: 'false',
+      },
+    });
+    this.transferOwnershipBtn = el('button', {
+      className: 'btn btn--danger',
+      attrs: { type: 'button' },
+      text: 'Transfer',
+      events: {
+        click: () => {
+          const target = this.transferKeyInput.value.trim();
+          this.callbacks.onTransferOwnership?.(target);
+        },
+      },
+    });
+
+    this.hostFeedbackText = el('p', {
+      className: 'security-feedback',
+      attrs: { hidden: true, role: 'status' },
+    });
+
+    return el('div', { className: 'security-panel' }, [
+      el('div', { className: 'security-panel__header' }, [
+        el('h3', { className: 'security-panel__title', text: 'Room Security & Host Controls' }),
+        this.serverKeyPinPill,
+      ]),
+      el('div', { className: 'security-meta-grid' }, [
+        el('div', { className: 'security-meta-item' }, [
+          el('span', { className: 'security-meta-item__label', text: 'Epoch' }),
+          this.securityEpochValue,
+        ]),
+        el('div', { className: 'security-meta-item' }, [
+          el('span', { className: 'security-meta-item__label', text: 'Server Key' }),
+          this.serverKeyFpValue,
+        ]),
+        el('div', { className: 'security-meta-item' }, [
+          el('span', { className: 'security-meta-item__label', text: 'Host Key' }),
+          this.hostKeyFpValue,
+        ]),
+      ]),
+      el('div', { className: 'security-controls-row' }, [
+        this.registerHostBtn,
+        this.revokeEpochBtn,
+        this.toggleLockdownBtn,
+      ]),
+      el('div', { className: 'security-controls-row' }, [
+        this.inviteRoleSelect,
+        this.inviteTtlSelect,
+        this.generateInviteBtn,
+      ]),
+      el('div', { className: 'modal__input-row' }, [
+        this.signedInviteOutput,
+        this.copySignedInviteBtn,
+      ]),
+      el('details', { className: 'room-signaling-details' }, [
+        el('summary', { text: 'Transfer Room Ownership' }),
+        el('div', { className: 'modal__input-row' }, [
+          this.transferKeyInput,
+          this.transferOwnershipBtn,
+        ]),
+      ]),
+      this.hostFeedbackText,
+      el('p', {
+        className: 'modal__hint',
+        text: 'Protected by Ed25519 SessionTickets, ECDSA P-256 non-extractable host keys, single-use signed invites (max 24h), and server key pinning.',
+      }),
+    ]);
+  }
+
   _submitJoinRoom() {
     const raw = this.joinRoomInput.value;
+    if (raw.includes('#') || raw.includes('invite=') || raw.includes('room=')) {
+      const err = this.callbacks.onJoinRoomInput?.(raw);
+      if (err) {
+        this.joinRoomError.textContent = err;
+        this.joinRoomError.hidden = false;
+        return;
+      }
+      this.joinRoomError.hidden = true;
+      this.joinRoomInput.value = '';
+      return;
+    }
     const normalized = normalizeRoomId(raw);
     if (!normalized) {
       this.joinRoomError.textContent =
-        'Enter a valid room ID (4–48 characters: letters, numbers, hyphens, underscores).';
+        'Enter a valid room ID (4–48 characters) or paste a signed invite link.';
       this.joinRoomError.hidden = false;
       return;
     }
@@ -1719,6 +1880,46 @@ export class WorkspaceShell {
 
     if (document.activeElement !== this.signalingUrlInput) {
       this.signalingUrlInput.value = state.signalingUrl || '';
+    }
+
+    // Sync Host Security Panel
+    if (this.securityEpochValue) {
+      this.securityEpochValue.textContent = String(state.epoch || 1);
+      this.serverKeyFpValue.textContent = state.serverKeyFingerprint || 'None';
+      this.hostKeyFpValue.textContent = state.hostKeyFingerprint || 'Not registered';
+
+      if (state.isLockedDown) {
+        this.serverKeyPinPill.textContent = 'Lockdown';
+        this.serverKeyPinPill.dataset.state = 'lockdown';
+      } else if (state.serverKeySource === 'config') {
+        this.serverKeyPinPill.textContent = 'Pinned';
+        this.serverKeyPinPill.dataset.state = 'pinned';
+      } else if (state.serverKeySource === 'tofu' && state.serverKeyPinned) {
+        this.serverKeyPinPill.textContent = 'TOFU Pinned';
+        this.serverKeyPinPill.dataset.state = 'tofu';
+      } else {
+        this.serverKeyPinPill.textContent = 'Unverified';
+        delete this.serverKeyPinPill.dataset.state;
+      }
+
+      const busy = Boolean(state.hostBusy);
+      const hasWorker = Boolean(state.signalingConfigured);
+      this.registerHostBtn.disabled = busy || !hasWorker;
+      this.revokeEpochBtn.disabled = busy || !hasWorker || !state.hostKeyRegistered;
+      this.toggleLockdownBtn.disabled = busy || !hasWorker || !state.hostKeyRegistered;
+      this.toggleLockdownBtn.textContent = state.isLockedDown ? 'Unlock Room' : 'Lock Room';
+      this.generateInviteBtn.disabled = busy || !hasWorker || !state.hostKeyRegistered;
+      this.transferOwnershipBtn.disabled = busy || !hasWorker || !state.hostKeyRegistered;
+      this.signedInviteOutput.value = state.generatedInviteLink || '';
+      this.copySignedInviteBtn.disabled = !state.generatedInviteLink;
+
+      if (state.hostFeedback) {
+        this.hostFeedbackText.textContent = state.hostFeedback;
+        this.hostFeedbackText.dataset.tone = state.hostFeedbackTone || 'info';
+        this.hostFeedbackText.hidden = false;
+      } else {
+        this.hostFeedbackText.hidden = true;
+      }
     }
 
     if (!state.roomModalOpen) {

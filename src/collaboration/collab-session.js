@@ -59,6 +59,8 @@ export class CollabSession {
     this.security = new PeerSecurityManager({
       roomId: docStore.roomId,
       peerId: this.peerId,
+      pinnedServerPublicKey: this._securityParams.pinnedServerPublicKey || '',
+      serverPinScope: this._signalingConfig.signalingUrl || '',
     });
     this.security.setLocalRole(role);
     this._syncDocReadOnly();
@@ -270,7 +272,10 @@ export class CollabSession {
           if (event.role) {
             this.security.setPeerRoleFromSignaling(event.peerId, event.role);
           }
-          this._webrtc?.ensurePeer(event.peerId, { initiator: false });
+          // Fix viewer-initiator bug: joining viewers cannot send offers (4403), so existing unlocked editors initiate.
+          const localCanInitiate = this.security.getLocalRole() !== 'viewer' && !this.security.isLockedDown();
+          const shouldInitiate = localCanInitiate && event.role === 'viewer';
+          this._webrtc?.ensurePeer(event.peerId, { initiator: shouldInitiate });
         }
         break;
       case 'peer-left':
@@ -535,6 +540,16 @@ export class CollabSession {
         return;
       }
 
+      // BROADCASTCHANNEL WRITE-GUARD: Reject cross-tab Yjs mutations while room is in lockdown.
+      if (transport === 'broadcast' && this.security.isLockedDown()) {
+        this._onSecurityEvent({
+          type: 'lockdown-mutation-blocked',
+          senderId,
+          reason: 'Blocked cross-tab Yjs mutation while security lockdown is active.',
+        });
+        return;
+      }
+
       // Fail-closed over WebRTC: require verified PoP AND explicit 'editor' role
       if (transport === 'webrtc' && (!this.security.isPeerVerified(senderId) || senderRole !== 'editor')) {
         this._webrtc?.removePeer(senderId);
@@ -593,12 +608,43 @@ export class CollabSession {
     this._emitStatus();
   }
 
-  switchDocStore(nextDocStore) {
+  setSecurityParams(nextParams) {
+    if (!nextParams || typeof nextParams !== 'object') {
+      return;
+    }
+    const existingPin = this._securityParams?.pinnedServerPublicKey;
+    this._securityParams = {
+      ...nextParams,
+      ...(existingPin && !nextParams.pinnedServerPublicKey
+        ? { pinnedServerPublicKey: existingPin }
+        : {}),
+    };
+    if (this._securityParams.role) {
+      this.security.setLocalRole(this._securityParams.role);
+    }
+    if (this._signaling) {
+      this._signaling.setSecurityParams(this._securityParams);
+    }
+  }
+
+  switchDocStore(nextDocStore, nextSecurityParams = null) {
     if (this._destroyed) {
       return;
     }
     this._stopTransports();
+    if (nextSecurityParams && typeof nextSecurityParams === 'object') {
+      const existingPin = this._securityParams?.pinnedServerPublicKey;
+      this._securityParams = {
+        ...nextSecurityParams,
+        ...(existingPin && !nextSecurityParams.pinnedServerPublicKey
+          ? { pinnedServerPublicKey: existingPin }
+          : {}),
+      };
+    }
     this.security.switchRoom(nextDocStore.roomId);
+    if (nextSecurityParams?.role) {
+      this.security.setLocalRole(nextSecurityParams.role);
+    }
     this._attachDocStore(nextDocStore);
     this._syncDocReadOnly();
     this._startTransports();
@@ -609,6 +655,7 @@ export class CollabSession {
       return;
     }
     this._signalingConfig = nextConfig || getSignalingConfig();
+    this.security.setServerPinScope(this._signalingConfig.signalingUrl || '');
     this._startTransports();
   }
 
@@ -681,6 +728,7 @@ export class CollabSession {
       role: this.security.getLocalRole(),
       epoch: this.security.getCurrentEpoch(),
       isLockedDown: this.security.isLockedDown(),
+      serverKeyStatus: this.security.getServerKeyStatus(),
       lastError: this._lastError,
     };
   }

@@ -39,6 +39,13 @@ import {
   MAX_MESSAGE_BYTES,
   RATE_LIMIT_MAX_MESSAGES,
   RATE_LIMIT_WINDOW_MS,
+  AUTH_CHALLENGE_TIMEOUT_MS,
+  ROOM_CREATE_RATE_LIMIT_MAX,
+  ROOM_CREATE_RATE_LIMIT_WINDOW_MS,
+  WS_CONNECT_RATE_LIMIT_MAX,
+  WS_CONNECT_RATE_LIMIT_WINDOW_MS,
+  API_RATE_LIMIT_MAX,
+  API_RATE_LIMIT_WINDOW_MS,
   TOKEN_RESERVATION_TTL_SECONDS,
   HOST_ACTION_FRESHNESS_WINDOW_SECONDS,
   DEFAULT_INVITE_TTL_SECONDS,
@@ -90,6 +97,39 @@ export function isOriginAllowed(originHeader, allowedOriginsEnv = '') {
     return false;
   }
   return configured.includes(originHeader.trim());
+}
+
+function buildExactOriginCorsHeaders(originHeader, allowedOriginsEnv = '') {
+  const trimmed = String(originHeader || '').trim();
+  const configured = String(allowedOriginsEnv || '')
+    .split(',')
+    .map((entry) => entry.trim())
+    .filter(Boolean);
+  if (!trimmed || (configured.length > 0 && !configured.includes(trimmed))) {
+    return {};
+  }
+  return {
+    'Access-Control-Allow-Origin': trimmed,
+    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+    'Access-Control-Max-Age': '86400',
+    Vary: 'Origin',
+  };
+}
+
+function withCorsHeaders(response, corsHeaders) {
+  if (!corsHeaders || Object.keys(corsHeaders).length === 0) {
+    return response;
+  }
+  const headers = new Headers(response.headers);
+  for (const [k, v] of Object.entries(corsHeaders)) {
+    headers.set(k, v);
+  }
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
 }
 
 export function validateClientSignalingMessage(rawText) {
@@ -176,6 +216,45 @@ export class RateLimiter {
   }
 }
 
+class KeyedRateLimiter {
+  constructor(maxRequests, windowMs, maxKeys = 512) {
+    this.maxRequests = maxRequests;
+    this.windowMs = windowMs;
+    this.maxKeys = maxKeys;
+    this._buckets = new Map();
+  }
+
+  allow(key, now = Date.now()) {
+    const bucketKey = String(key || 'unknown').slice(0, 128);
+    let entry = this._buckets.get(bucketKey);
+    if (!entry) {
+      if (this._buckets.size >= this.maxKeys) {
+        const oldestKey = this._buckets.keys().next().value;
+        this._buckets.delete(oldestKey);
+      }
+      entry = { limiter: new RateLimiter(this.maxRequests, this.windowMs), lastSeen: now };
+      this._buckets.set(bucketKey, entry);
+    } else {
+      entry.lastSeen = now;
+      this._buckets.delete(bucketKey);
+      this._buckets.set(bucketKey, entry);
+    }
+    return entry.limiter.allow(now);
+  }
+}
+
+const edgeWsConnectLimiter = new KeyedRateLimiter(WS_CONNECT_RATE_LIMIT_MAX, WS_CONNECT_RATE_LIMIT_WINDOW_MS);
+const edgeApiLimiter = new KeyedRateLimiter(API_RATE_LIMIT_MAX, API_RATE_LIMIT_WINDOW_MS);
+const edgeRoomCreateLimiter = new KeyedRateLimiter(ROOM_CREATE_RATE_LIMIT_MAX, ROOM_CREATE_RATE_LIMIT_WINDOW_MS);
+
+function getClientRateKey(request) {
+  return (
+    request.headers.get('CF-Connecting-IP') ||
+    request.headers.get('X-Forwarded-For')?.split(',')[0]?.trim() ||
+    'unknown'
+  );
+}
+
 function generateSecureTokenId(prefix = 'id') {
   const bytes = new Uint8Array(12);
   if (globalThis.crypto?.getRandomValues) {
@@ -240,8 +319,11 @@ export class SignalingRoom {
     this.state = state;
     this.env = env || {};
     this._sessions = new Map();
+    this._createRoomLimiter = new RateLimiter(ROOM_CREATE_RATE_LIMIT_MAX, ROOM_CREATE_RATE_LIMIT_WINDOW_MS);
+    this._wsUpgradeLimiter = new RateLimiter(WS_CONNECT_RATE_LIMIT_MAX, WS_CONNECT_RATE_LIMIT_WINDOW_MS);
     this._serverKeypair = null;
     this._serverPubkeySpki = null;
+    this._serverKeySource = 'room-do';
     // In-memory fallback tables for unit mock environments without DO SQLite
     this._memRoomMeta = new Map();
     this._memConsumedTokens = new Map();
@@ -262,6 +344,7 @@ export class SignalingRoom {
         if (pubSpki) {
           this._serverKeypair = { privateKey: priv };
           this._serverPubkeySpki = pubSpki;
+          this._serverKeySource = 'env';
         }
       } catch {
         // Fall through to stored or newly generated keypair
@@ -798,7 +881,12 @@ export class SignalingRoom {
 
     if (request.method === 'GET' && url.pathname === '/api/auth/pubkey') {
       return jsonResponse(
-        { ok: true, serverPublicKey: this._serverPubkeySpki || '' },
+        {
+          ok: true,
+          algorithm: 'Ed25519',
+          keySource: this._serverKeySource,
+          serverPublicKey: this._serverPubkeySpki || '',
+        },
         200,
         { 'Access-Control-Allow-Origin': '*' },
       );
@@ -830,6 +918,12 @@ export class SignalingRoom {
     const upgrade = request.headers.get('Upgrade');
     if (!upgrade || upgrade.toLowerCase() !== 'websocket') {
       return textSecurityResponse('Expected WebSocket upgrade.', 426);
+    }
+
+    if (!this._wsUpgradeLimiter.allow()) {
+      return textSecurityResponse('Too many WebSocket connection attempts.', 429, {
+        'Retry-After': String(Math.ceil(WS_CONNECT_RATE_LIMIT_WINDOW_MS / 1000)),
+      });
     }
 
     const roomIdRaw = url.searchParams.get('room') || '';
@@ -908,6 +1002,7 @@ export class SignalingRoom {
     this.attachSocket(peerId, serverSocket, {
       roomId: normalizedRoomId,
       role: effectiveRole,
+      invitedRole: verifiedInvite.role,
       epoch: currentEpoch,
       jti: verifiedInvite.jti,
       socketId,
@@ -1076,11 +1171,19 @@ export class SignalingRoom {
     const challengeNonce = generateSecureTokenId('chal');
     const requirePop = Boolean(info.requirePop || info.peerPublicKey);
 
+    const normalizedRole = info.role === 'viewer' ? 'viewer' : 'editor';
+    const normalizedInvitedRole = info.invitedRole === 'viewer'
+      ? 'viewer'
+      : info.invitedRole === 'editor'
+        ? 'editor'
+        : normalizedRole;
+
     const sessionEntry = {
       ws,
       limiter,
       roomId: (info.roomId || 'nym-room').toLowerCase(),
-      role: info.role === 'viewer' ? 'viewer' : 'editor',
+      role: normalizedRole,
+      invitedRole: normalizedInvitedRole,
       epoch: Number.isInteger(info.epoch) && info.epoch >= 1 ? info.epoch : 1,
       jti: info.jti || '',
       socketId: info.socketId || '',
@@ -1089,6 +1192,7 @@ export class SignalingRoom {
       challengeNonce,
       requirePop,
       isChallengeSolved: !requirePop,
+      authTimer: null,
       lockedDown: Boolean(info.lockedDown),
       lockdownReason: info.lockdownReason || 'maintenance_read_only',
     };
@@ -1106,6 +1210,21 @@ export class SignalingRoom {
     });
 
     if (requirePop) {
+      sessionEntry.authTimer = setTimeout(() => {
+        sessionEntry.authTimer = null;
+        const active = this._sessions.get(peerId);
+        if (active === sessionEntry && !active.isChallengeSolved) {
+          if (active.jti && active.socketId) {
+            this.revokeToken(active.jti, active.socketId);
+          }
+          try {
+            ws.close(4403, 'Authentication challenge timed out.');
+          } catch {
+            // Ignore close errors
+          }
+          this._removePeer(peerId, ws, { closeSocket: false });
+        }
+      }, AUTH_CHALLENGE_TIMEOUT_MS);
       this._sendJson(ws, {
         type: 'auth-challenge',
         challengeNonce,
@@ -1239,6 +1358,10 @@ export class SignalingRoom {
         return;
       }
 
+      if (session.authTimer !== null) {
+        clearTimeout(session.authTimer);
+        session.authTimer = null;
+      }
       session.isChallengeSolved = true;
       const existingEntries = Array.from(this._sessions.entries()).filter(([id, s]) => id !== peerId && s.isChallengeSolved);
       const existingPeers = existingEntries.map(([id]) => id);
@@ -1284,6 +1407,13 @@ export class SignalingRoom {
   }
 
   async handleCreateRoom(request) {
+    if (!this._createRoomLimiter.allow()) {
+      return jsonResponse(
+        { error: 'Too many room creation requests. Please retry shortly.' },
+        429,
+        { 'Retry-After': String(Math.ceil(ROOM_CREATE_RATE_LIMIT_WINDOW_MS / 1000)) },
+      );
+    }
     try {
       const body = await request.json();
       const { roomId, title, hostPublicKey, recoveryKeyHash } = body || {};
@@ -1794,6 +1924,13 @@ export class SignalingRoom {
         return { newEpoch: nextEpoch, unlockId };
       });
 
+      // Restore eligible in-memory sockets back to their invitedRole and bump epoch after unlock
+      for (const sess of this._sessions.values()) {
+        sess.lockedDown = false;
+        sess.epoch = txRes.newEpoch;
+        sess.role = sess.invitedRole === 'viewer' ? 'viewer' : 'editor';
+      }
+
       const frame = await this._createUnlockFrame(auth.roomId, txRes.newEpoch, txRes.unlockId, auth.now);
       this._broadcastExcept(null, frame);
 
@@ -1806,6 +1943,10 @@ export class SignalingRoom {
 
   _purgeAllSessions(closeCode = 1000, closeReason = 'Session purged') {
     for (const [, session] of this._sessions.entries()) {
+      if (session.authTimer !== null) {
+        clearTimeout(session.authTimer);
+        session.authTimer = null;
+      }
       try {
         session.ws.close(closeCode, closeReason);
       } catch {
@@ -1821,6 +1962,10 @@ export class SignalingRoom {
       return;
     }
     this._sessions.delete(peerId);
+    if (current.authTimer !== null) {
+      clearTimeout(current.authTimer);
+      current.authTimer = null;
+    }
 
     if (!current.isChallengeSolved && current.jti && current.socketId) {
       this.revokeToken(current.jti, current.socketId);
@@ -1875,9 +2020,26 @@ export default {
     }
 
     if (url.pathname === '/api/auth/pubkey') {
+      if (request.method === 'OPTIONS') {
+        return new Response(null, {
+          status: 204,
+          headers: {
+            ...WORKER_SECURITY_HEADERS,
+            'Access-Control-Allow-Origin': '*',
+            'Access-Control-Allow-Methods': 'GET, OPTIONS',
+            'Access-Control-Allow-Headers': 'Content-Type',
+            'Access-Control-Max-Age': '86400',
+          },
+        });
+      }
       if (env?.ED25519_PUBLIC_KEY) {
         return jsonResponse(
-          { ok: true, serverPublicKey: env.ED25519_PUBLIC_KEY },
+          {
+            ok: true,
+            algorithm: 'Ed25519',
+            keySource: 'env',
+            serverPublicKey: env.ED25519_PUBLIC_KEY,
+          },
           200,
           { 'Access-Control-Allow-Origin': '*' },
         );
@@ -1887,7 +2049,12 @@ export default {
           const priv = await importEd25519PrivateKeyPkcs8(env.ED25519_PRIVATE_KEY);
           const derived = await deriveEd25519PublicKeySpkiFromPrivateKey(priv);
           return jsonResponse(
-            { ok: true, serverPublicKey: derived },
+            {
+              ok: true,
+              algorithm: 'Ed25519',
+              keySource: 'env',
+              serverPublicKey: derived,
+            },
             200,
             { 'Access-Control-Allow-Origin': '*' },
           );
@@ -1901,15 +2068,54 @@ export default {
         const stub = env.SIGNALING_ROOM.get(env.SIGNALING_ROOM.idFromName(keyRoom));
         return stub.fetch(request);
       }
-      return jsonResponse({ ok: true, serverPublicKey: '' }, 200, { 'Access-Control-Allow-Origin': '*' });
+      return jsonResponse(
+        { ok: true, algorithm: 'Ed25519', keySource: 'unconfigured', serverPublicKey: '' },
+        200,
+        { 'Access-Control-Allow-Origin': '*' },
+      );
     }
 
-    if (!url.pathname.startsWith('/ws') && !url.pathname.startsWith('/api/rooms')) {
+    const isRoomApi = url.pathname === '/api/rooms' || url.pathname.startsWith('/api/rooms/');
+    const isWsRoute = url.pathname.startsWith('/ws');
+    if (!isWsRoute && !isRoomApi) {
       return textSecurityResponse('Not found.', 404);
     }
 
-    if (!isOriginAllowed(origin, env?.ALLOWED_ORIGINS ?? ALLOWED_ORIGINS)) {
+    const allowedOriginsEnv = env?.ALLOWED_ORIGINS ?? ALLOWED_ORIGINS;
+    if (!isOriginAllowed(origin, allowedOriginsEnv)) {
       return textSecurityResponse('Origin not allowed.', 403);
+    }
+
+    const corsHeaders = isRoomApi ? buildExactOriginCorsHeaders(origin, allowedOriginsEnv) : {};
+    if (isRoomApi && request.method === 'OPTIONS') {
+      return new Response(null, {
+        status: 204,
+        headers: {
+          ...WORKER_SECURITY_HEADERS,
+          ...corsHeaders,
+        },
+      });
+    }
+
+    const clientRateKey = getClientRateKey(request);
+    if (isWsRoute && !edgeWsConnectLimiter.allow(clientRateKey)) {
+      return textSecurityResponse('Too many WebSocket connection attempts.', 429, {
+        'Retry-After': String(Math.ceil(WS_CONNECT_RATE_LIMIT_WINDOW_MS / 1000)),
+      });
+    }
+    if (isRoomApi && request.method === 'POST') {
+      const limiter = url.pathname === '/api/rooms' ? edgeRoomCreateLimiter : edgeApiLimiter;
+      const retrySec = Math.ceil(
+        (url.pathname === '/api/rooms' ? ROOM_CREATE_RATE_LIMIT_WINDOW_MS : API_RATE_LIMIT_WINDOW_MS) / 1000,
+      );
+      if (!limiter.allow(clientRateKey)) {
+        return withCorsHeaders(
+          jsonResponse({ error: 'Rate limit exceeded. Please try again shortly.' }, 429, {
+            'Retry-After': String(retrySec),
+          }),
+          corsHeaders,
+        );
+      }
     }
 
     const pathParts = url.pathname.split('/').filter(Boolean);
@@ -1929,15 +2135,19 @@ export default {
     }
 
     if (!isValidRoomId(roomId)) {
-      return textSecurityResponse('Invalid room ID.', 400);
+      return withCorsHeaders(textSecurityResponse('Invalid room ID.', 400), corsHeaders);
     }
 
     if (!env?.SIGNALING_ROOM) {
-      return textSecurityResponse('Durable Object binding SIGNALING_ROOM is not configured.', 500);
+      return withCorsHeaders(
+        textSecurityResponse('Durable Object binding SIGNALING_ROOM is not configured.', 500),
+        corsHeaders,
+      );
     }
 
     const stubId = env.SIGNALING_ROOM.idFromName(roomId.trim().toLowerCase());
     const stub = env.SIGNALING_ROOM.get(stubId);
-    return stub.fetch(request);
+    const stubResponse = await stub.fetch(request);
+    return isRoomApi ? withCorsHeaders(stubResponse, corsHeaders) : stubResponse;
   },
 };

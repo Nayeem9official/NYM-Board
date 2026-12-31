@@ -51,10 +51,7 @@ describe('NYM Board — CSP Hardening, Style Hygiene, Worker Headers & CI Verifi
     expect(shell).not.toMatch(/\.style\./);
 
     const main = fs.readFileSync(path.join(ROOT, 'src/app/main.js'), 'utf8');
-    expect(main).not.toContain('editor.style.backgroundColor');
-    expect(main).not.toContain('editor.style.color');
-    expect(main).not.toContain('editor.style.fontWeight');
-    expect(main).not.toContain('editor.style.padding');
+    expect(main).not.toMatch(/\.style\./);
     expect(main).toContain('editor.dataset.fillColor');
     expect(main).toContain('editor.dataset.strokeColor');
   });

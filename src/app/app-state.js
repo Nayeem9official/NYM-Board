@@ -42,8 +42,18 @@ export class AppState extends EventTarget {
       participantCount: 1,
       participants: [],
       role: 'editor',
+      epoch: 1,
       isLockedDown: false,
       isReadOnly: false,
+      serverKeyPinned: false,
+      serverKeySource: 'none',
+      serverKeyFingerprint: 'None',
+      hostKeyFingerprint: 'Not registered',
+      hostKeyRegistered: false,
+      hostBusy: false,
+      hostFeedback: '',
+      hostFeedbackTone: 'info',
+      generatedInviteLink: '',
       collabError: null,
     };
   }

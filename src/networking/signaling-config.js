@@ -128,6 +128,15 @@ export function buildSignalingWebSocketUrl(baseUrl, roomId, peerId) {
   return `${normalizedBase}${sep}room=${encodeURIComponent(roomId)}&peerId=${encodeURIComponent(peerId)}`;
 }
 
+export function getSignalingHttpUrl(baseUrl) {
+  const check = validateSignalingUrl(baseUrl);
+  if (!check.valid || !check.url) {
+    return '';
+  }
+  const withoutWs = check.url.replace(/\/ws$/i, '').replace(/\/+$/, '');
+  return withoutWs.replace(/^wss:/i, 'https:').replace(/^ws:/i, 'http:');
+}
+
 export function getSignalingUrlUpdateMessage(runtimeUrl, nextConfig) {
   if (runtimeUrl) {
     return 'Signaling URL updated';

@@ -18,6 +18,7 @@ import {
   signEcdsaCanonicalEnvelope,
   verifyEcdsaCanonicalEnvelope,
   verifyEd25519Canonical,
+  timingSafeEqualStrings,
 } from '../utils/crypto.js';
 
 import { IndexedDBService } from '../storage/indexeddb-service.js';
@@ -25,6 +26,7 @@ import { STORAGE_CONFIG } from '../storage/storage-constants.js';
 
 export const LOCKDOWN_STORAGE_PREFIX = 'nym-board:lockdown:';
 export const UNLOCK_REPLAY_STORAGE_PREFIX = 'nym-board:unlock-replay:';
+export const SERVER_KEY_PIN_PREFIX = 'nym-board:server-pubkey-pin:';
 export const HOST_KEY_DB_NAME = 'nym-board-keystore';
 export const HOST_KEY_STORE_NAME = 'host_keys';
 const MAX_PERSISTED_UNLOCK_RECORDS = 100;
@@ -110,9 +112,9 @@ export class HostKeyStore {
     const key = roomId.toLowerCase();
     this._memory.set(key, keypair);
     if (!this._idb) {
-      return;
+      return false;
     }
-    return new Promise((resolve) => {
+    return new Promise((resolve, reject) => {
       try {
         const req = this._idb.open(HOST_KEY_DB_NAME, 1);
         req.onupgradeneeded = () => {
@@ -126,12 +128,13 @@ export class HostKeyStore {
           const tx = db.transaction(HOST_KEY_STORE_NAME, 'readwrite');
           const store = tx.objectStore(HOST_KEY_STORE_NAME);
           store.put({ roomId: key, keypair, savedAt: Date.now() });
-          tx.oncomplete = () => resolve();
-          tx.onerror = () => resolve();
+          tx.oncomplete = () => resolve(true);
+          tx.onerror = () => reject(tx.error || new Error('Failed to persist host keypair.'));
+          tx.onabort = () => reject(tx.error || new Error('Host keypair transaction aborted.'));
         };
-        req.onerror = () => resolve();
-      } catch {
-        resolve();
+        req.onerror = () => reject(req.error || new Error('Failed to open host keystore.'));
+      } catch (err) {
+        reject(err);
       }
     });
   }
@@ -148,15 +151,20 @@ export class PeerSecurityManager {
     storage = globalThis.localStorage,
     indexedDB = globalThis.indexedDB,
     dbService = null,
+    pinnedServerPublicKey = '',
+    serverPinScope = '',
   } = {}) {
     this.roomId = roomId;
     this.peerId = peerId;
     this._storage = storage;
     this._dbService = dbService || new IndexedDBService({ indexedDB });
+    this._explicitPinKey = typeof pinnedServerPublicKey === 'string' ? pinnedServerPublicKey.trim() : '';
+    this._serverPinScope = typeof serverPinScope === 'string' ? serverPinScope.trim().toLowerCase() : '';
 
     this._sessionKeypair = null;
     this._sessionPubkeySpki = '';
-    this._serverPublicKey = '';
+    this._serverPublicKey = this._explicitPinKey || '';
+    this._serverKeyPinSource = this._explicitPinKey ? 'config' : 'none';
     this._localTicket = null;
     this._localTicketSig = '';
     this._localRole = 'editor';
@@ -174,6 +182,7 @@ export class PeerSecurityManager {
     this._hydratedRoomKey = null;
     this._lockdownState = this._loadPersistedLockdown();
     this._loadSyncUnlockReplayState();
+    this._loadPinnedServerKey();
   }
 
   async initSessionIdentity() {
@@ -231,6 +240,80 @@ export class PeerSecurityManager {
     this._hydratedRoomKey = null;
     this._lockdownState = this._loadPersistedLockdown();
     this._loadSyncUnlockReplayState();
+    this._loadPinnedServerKey();
+  }
+
+  _getServerPinStorageKey() {
+    const scope = this._serverPinScope || this._getNormalizedRoomId() || 'default';
+    return `${SERVER_KEY_PIN_PREFIX}${scope}`;
+  }
+
+  _loadPinnedServerKey() {
+    if (this._explicitPinKey) {
+      this._serverPublicKey = this._explicitPinKey;
+      this._serverKeyPinSource = 'config';
+      return;
+    }
+    try {
+      if (!this._storage || typeof this._storage.getItem !== 'function') {
+        return;
+      }
+      const stored = this._storage.getItem(this._getServerPinStorageKey());
+      if (typeof stored === 'string' && stored.trim().length >= 32) {
+        this._serverPublicKey = stored.trim();
+        this._serverKeyPinSource = 'tofu';
+      } else {
+        this._serverPublicKey = '';
+        this._serverKeyPinSource = 'none';
+      }
+    } catch {
+      this._serverPublicKey = '';
+      this._serverKeyPinSource = 'none';
+    }
+  }
+
+  _savePinnedServerKey(pubkey) {
+    if (this._explicitPinKey) {
+      return;
+    }
+    try {
+      if (this._storage && typeof this._storage.setItem === 'function') {
+        this._storage.setItem(this._getServerPinStorageKey(), pubkey);
+      }
+    } catch {
+      // Non-fatal in private browser modes; key remains pinned in-memory for this session.
+    }
+    this._serverPublicKey = pubkey;
+    this._serverKeyPinSource = 'tofu';
+  }
+
+  setServerPinScope(scope) {
+    this._serverPinScope = typeof scope === 'string' ? scope.trim().toLowerCase() : '';
+    this._loadPinnedServerKey();
+  }
+
+  getServerKeyStatus() {
+    return {
+      serverPublicKey: this._serverPublicKey || '',
+      pinned: Boolean(this._serverPublicKey),
+      source: this._serverKeyPinSource,
+    };
+  }
+
+  resetPinnedServerKey() {
+    if (this._explicitPinKey) {
+      return false;
+    }
+    try {
+      if (this._storage && typeof this._storage.removeItem === 'function') {
+        this._storage.removeItem(this._getServerPinStorageKey());
+      }
+    } catch {
+      // Ignore storage removal errors
+    }
+    this._serverPublicKey = '';
+    this._serverKeyPinSource = 'none';
+    return true;
   }
 
   _loadPersistedLockdown() {
@@ -490,8 +573,25 @@ export class PeerSecurityManager {
     if (typeof welcomeMsg.serverTime === 'number') {
       this._serverTimeOffsetSec = welcomeMsg.serverTime - Math.floor(Date.now() / 1000);
     }
-    if (welcomeMsg.serverPublicKey) {
-      this._serverPublicKey = welcomeMsg.serverPublicKey;
+    if (typeof welcomeMsg.serverPublicKey === 'string' && welcomeMsg.serverPublicKey.trim()) {
+      const incomingKey = welcomeMsg.serverPublicKey.trim();
+      if (this._serverPublicKey) {
+        if (!timingSafeEqualStrings(this._serverPublicKey, incomingKey)) {
+          return {
+            valid: false,
+            keyMismatch: true,
+            reason:
+              this._serverKeyPinSource === 'config'
+                ? 'Server public key does not match configured pin.'
+                : 'Server public key changed since last verified session (pin mismatch).',
+          };
+        }
+      } else {
+        // TOFU fallback: pin the server Ed25519 key on first contact for this scope.
+        this._savePinnedServerKey(incomingKey);
+      }
+    } else if (!this._serverPublicKey && welcomeMsg.sessionTicket) {
+      return { valid: false, reason: 'Missing server public key for SessionTicket verification.' };
     }
     if (Number.isSafeInteger(welcomeMsg.epoch) && welcomeMsg.epoch >= 1) {
       this._currentEpoch = Math.max(this._currentEpoch, welcomeMsg.epoch);
