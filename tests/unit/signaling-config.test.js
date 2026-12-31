@@ -35,6 +35,32 @@ describe('networking/signaling-config', () => {
     expect(defaultConfig.isWorkerConfigured).toBe(true);
   });
 
+  it('does not force DEFAULT_SIGNALING_URL when explicit empty env is passed', () => {
+    const withoutEnv = getSignalingConfig({ env: {} });
+    expect(withoutEnv.signalingUrl).toBe('');
+    expect(withoutEnv.envSignalingUrl).toBe('');
+    expect(withoutEnv.isWorkerConfigured).toBe(false);
+  });
+
+  it('prioritizes runtime override over env or default signaling URL', () => {
+    const runtimeConfig = getSignalingConfig({
+      signalingUrl: 'wss://runtime-override.example.com',
+      env: { VITE_SIGNALING_URL: 'wss://env-provided.example.com' },
+    });
+    expect(runtimeConfig.signalingUrl).toBe('wss://runtime-override.example.com');
+    expect(runtimeConfig.envSignalingUrl).toBe('wss://env-provided.example.com');
+    expect(runtimeConfig.isWorkerConfigured).toBe(true);
+  });
+
+  it('handles invalid runtime or env signaling URL gracefully', () => {
+    const invalidConfig = getSignalingConfig({
+      signalingUrl: 'http://invalid-protocol.example.com',
+      env: {},
+    });
+    expect(invalidConfig.signalingUrl).toBe('');
+    expect(invalidConfig.isWorkerConfigured).toBe(false);
+  });
+
   it('falls back to build-time VITE_SIGNALING_URL when runtime override is cleared', () => {
     const withEnv = getSignalingConfig({
       signalingUrl: '',

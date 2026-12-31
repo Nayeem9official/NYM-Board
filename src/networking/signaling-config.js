@@ -141,6 +141,12 @@ export function getSignalingUrlUpdateMessage(runtimeUrl, nextConfig) {
 /**
  * Reads runtime signaling & ICE configuration from Vite public env vars and
  * optional user-supplied runtime signaling URL (localStorage).
+ *
+ * Precedence:
+ * 1. Runtime override (explicit parameter or stored in localStorage)
+ * 2. Environment variable (VITE_SIGNALING_URL)
+ * 3. Default production Cloudflare Worker URL (DEFAULT_SIGNALING_URL)
+ *    Note: If test overrides explicitly pass `env: {}`, the default is NOT forced.
  */
 export function getSignalingConfig(overrides = {}) {
   const env =

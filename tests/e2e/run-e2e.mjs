@@ -110,6 +110,11 @@ async function runTests() {
     const consoleErrors = [];
     const pageErrors = [];
     const failedAssets = [];
+    // NOTE: Localhost Origin vs Production Cloudflare Worker Handshake:
+    // The deployed production signaling worker enforces ALLOWED_ORIGINS = "https://nayeem9official.github.io".
+    // When local E2E tests run against http://127.0.0.1, the worker rejects the WebSocket connection
+    // with HTTP 403 Forbidden as designed. We filter out this expected cross-origin handshake rejection
+    // during local browser testing while asserting zero client-side application runtime errors.
     page.on('console', (msg) => {
       if (msg.type() === 'error') {
         const text = msg.text();
@@ -351,6 +356,9 @@ async function runTests() {
     });
 
     await record('Real-time collaboration E2E (two same-browser tabs via BroadcastChannel)', async () => {
+      // NOTE: This test strictly validates same-browser cross-tab collaboration via
+      // BroadcastChannel transport. It does NOT claim to test multi-device WebRTC DataChannel
+      // peer-to-peer transport over external networks (which requires separate physical peers & STUN/TURN).
       const sharedRoom = `qa-sync-${Date.now().toString(36)}`;
       const roomUrl = `${baseUrl}#room=${sharedRoom}`;
 
