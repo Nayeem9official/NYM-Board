@@ -20,12 +20,31 @@ export class DocStore {
     });
     this._listeners = new Set();
     this._updateListeners = new Set();
+    this._readOnly = false;
 
     this._handleUpdate = (update, origin) => {
       this._emit(origin);
       this._emitUpdate(update, origin);
     };
     this.doc.on('update', this._handleUpdate);
+  }
+
+  setReadOnly(readOnly) {
+    const next = Boolean(readOnly);
+    if (this._readOnly !== next) {
+      this._readOnly = next;
+      this._emit('security');
+    }
+  }
+
+  isReadOnly() {
+    return this._readOnly;
+  }
+
+  _assertWritable(origin) {
+    if (this._readOnly && this.isLocalOrigin(origin)) {
+      throw new Error('Cannot modify board while in read-only or lockdown mode.');
+    }
   }
 
   subscribe(listener) {
@@ -55,6 +74,7 @@ export class DocStore {
   }
 
   setTitle(title, origin = LOCAL_ORIGIN) {
+    this._assertWritable(origin);
     this.doc.transact(() => {
       this.meta.set('title', title);
       this.meta.set('updatedAt', Date.now());
@@ -71,6 +91,7 @@ export class DocStore {
   }
 
   addObject(object, origin = LOCAL_ORIGIN) {
+    this._assertWritable(origin);
     const check = validateBoardObject(object);
     if (!check.valid) {
       throw new Error(`Cannot add invalid object: ${check.reason}`);
@@ -90,6 +111,7 @@ export class DocStore {
   }
 
   updateObject(id, patch, origin = LOCAL_ORIGIN) {
+    this._assertWritable(origin);
     const existing = this.objects.get(id);
     if (!existing) {
       return false;
@@ -114,6 +136,7 @@ export class DocStore {
   }
 
   deleteObject(id, origin = LOCAL_ORIGIN) {
+    this._assertWritable(origin);
     if (!this.objects.has(id)) {
       return false;
     }
@@ -134,6 +157,7 @@ export class DocStore {
   }
 
   updateObjects(entries, origin = LOCAL_ORIGIN) {
+    this._assertWritable(origin);
     if (!Array.isArray(entries) || entries.length === 0) {
       return 0;
     }
@@ -175,6 +199,7 @@ export class DocStore {
   }
 
   deleteObjects(ids, origin = LOCAL_ORIGIN) {
+    this._assertWritable(origin);
     const idSet = new Set(Array.isArray(ids) ? ids.filter((id) => this.objects.has(id)) : []);
     if (idSet.size === 0) {
       return 0;
@@ -199,6 +224,7 @@ export class DocStore {
   }
 
   replaceAll({ title, objects }, origin = LOCAL_ORIGIN) {
+    this._assertWritable(origin);
     const validated = [];
     for (const obj of objects) {
       const check = validateBoardObject(obj);
@@ -233,6 +259,7 @@ export class DocStore {
   }
 
   addObjects(objects, origin = LOCAL_ORIGIN) {
+    this._assertWritable(origin);
     const validated = [];
     for (const obj of objects) {
       const check = validateBoardObject(obj);
@@ -261,6 +288,7 @@ export class DocStore {
   }
 
   moveLayer(ids, direction = 'front', origin = LOCAL_ORIGIN) {
+    this._assertWritable(origin);
     const targetSet = new Set(Array.isArray(ids) ? ids.filter((id) => this.objects.has(id)) : []);
     if (targetSet.size === 0) {
       return false;
@@ -299,6 +327,7 @@ export class DocStore {
   }
 
   clearObjects(origin = LOCAL_ORIGIN) {
+    this._assertWritable(origin);
     if (this.objects.size === 0) {
       return 0;
     }
@@ -348,11 +377,11 @@ export class DocStore {
   }
 
   canUndo() {
-    return this.undoManager.undoStack.length > 0;
+    return !this._readOnly && this.undoManager.undoStack.length > 0;
   }
 
   canRedo() {
-    return this.undoManager.redoStack.length > 0;
+    return !this._readOnly && this.undoManager.redoStack.length > 0;
   }
 
   undo() {

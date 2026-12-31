@@ -83,6 +83,46 @@
   cursor: text;
 }
 
+.canvas-stage__surface[data-cursor='default'] {
+  cursor: default;
+}
+
+.canvas-stage__surface[data-cursor='grab'] {
+  cursor: grab;
+}
+
+.canvas-stage__surface[data-cursor='grabbing'] {
+  cursor: grabbing;
+}
+
+.canvas-stage__surface[data-cursor='move'] {
+  cursor: move;
+}
+
+.canvas-stage__surface[data-cursor='crosshair'] {
+  cursor: crosshair;
+}
+
+.canvas-stage__surface[data-cursor='text'] {
+  cursor: text;
+}
+
+.canvas-stage__surface[data-cursor='nwse-resize'] {
+  cursor: nwse-resize;
+}
+
+.canvas-stage__surface[data-cursor='nesw-resize'] {
+  cursor: nesw-resize;
+}
+
+.canvas-stage__surface[data-cursor='ns-resize'] {
+  cursor: ns-resize;
+}
+
+.canvas-stage__surface[data-cursor='ew-resize'] {
+  cursor: ew-resize;
+}
+
 /* Left Floating Dark Tool Dock */
 .tool-dock {
   position: absolute;

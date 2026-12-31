@@ -110,6 +110,23 @@ async function runTests() {
     const consoleErrors = [];
     const pageErrors = [];
     const failedAssets = [];
+    const cspViolations = [];
+    await context.addInitScript(() => {
+      window.__cspViolations = [];
+      document.addEventListener('securitypolicyviolation', (event) => {
+        window.__cspViolations.push({
+          violatedDirective: event.violatedDirective,
+          effectiveDirective: event.effectiveDirective,
+          blockedURI: event.blockedURI,
+        });
+      });
+    });
+    const collectCspViolations = async (targetPage) => {
+      const list = await targetPage.evaluate(() => window.__cspViolations || []);
+      for (const v of list) {
+        cspViolations.push(`${v.effectiveDirective || v.violatedDirective}: ${v.blockedURI}`);
+      }
+    };
     // NOTE: Localhost Origin vs Production Cloudflare Worker Handshake:
     // The deployed production signaling worker enforces ALLOWED_ORIGINS = "https://nayeem9official.github.io".
     // When local E2E tests run against http://127.0.0.1, the worker rejects the WebSocket connection
@@ -166,13 +183,26 @@ async function runTests() {
       // Verify empty state disappears and undo becomes enabled
       assert.equal(await page.locator('.canvas-empty').isVisible(), false);
       assert.equal(await page.locator('button[aria-label="Undo"]').isEnabled(), true);
+
+      // Exercise sticky note inline editor & style inspector swatches under strict CSP (no unsafe-inline)
+      await page.locator('[data-tool="sticky"]').click();
+      await page.mouse.click(box.x + 220, box.y + 420);
+      await page.waitForSelector('.inline-editor--sticky:not([hidden])');
+      await page.locator('.inline-editor--sticky').fill('CSP sticky text');
+      await page.keyboard.press('Control+Enter');
+      await page.waitForSelector('.inline-editor[hidden]', { state: 'attached' });
+
+      await page.locator('button[aria-label="Toggle style inspector"]').click();
+      await page.waitForSelector('.inspector:not([hidden])');
+      await page.locator('button[aria-label="Stroke color #2563eb"]').click();
+      await page.locator('button[aria-label="Close style inspector"]').click();
     });
 
     await record('Object selection and movement', async () => {
       const canvas = page.locator('#board-canvas');
       const box = await canvas.boundingBox();
 
-      await page.locator('[data-tool="select"]').click();
+      await page.locator('button[data-tool="select"]').click();
       // Click on top stroke border of rectangle drawn at (260..420, 180..290)
       await page.mouse.click(box.x + 340, box.y + 180);
       await page.waitForSelector('.selection-bar:not([hidden])');
@@ -417,8 +447,79 @@ async function runTests() {
       await tabC.waitForTimeout(300);
       assert.equal(await tabC.locator('.canvas-empty').isVisible(), false);
 
+      await collectCspViolations(tabA);
+      await collectCspViolations(tabC);
       await tabC.close();
       await tabA.close();
+    });
+
+    await record('Phase 1A Security E2E (CSP, Viewer read-only UI/Canvas guard, and Lockdown reload persistence)', async () => {
+      const secRoom = `qa-sec-${Date.now().toString(36)}`;
+      const editorUrl = `${baseUrl}#room=${secRoom}`;
+      const viewerUrl = `${baseUrl}#room=${secRoom}&role=viewer`;
+
+      const editorTab = await context.newPage();
+      const viewerTab = await context.newPage();
+
+      await editorTab.goto(editorUrl, { waitUntil: 'networkidle' });
+      await viewerTab.goto(viewerUrl, { waitUntil: 'networkidle' });
+      await editorTab.waitForTimeout(250);
+      await viewerTab.waitForTimeout(250);
+
+      // 1. Verify Viewer UI reflects View Only badge & disabled mutating tools while keeping Hand pan active
+      assert.equal(await viewerTab.locator('.security-badge').isVisible(), true);
+      assert.equal(await viewerTab.locator('.security-badge').textContent(), 'View Only');
+      assert.equal(await viewerTab.locator('button[data-tool="pen"]').isDisabled(), true);
+      assert.equal(await viewerTab.locator('button[data-tool="hand"]').isEnabled(), true);
+      assert.equal(await viewerTab.locator('.board-title-input').isEditable(), false);
+
+      // 2. Viewer canvas drag does NOT create objects (blocked read-only)
+      const vBox = await viewerTab.locator('#board-canvas').boundingBox();
+      await viewerTab.mouse.move(vBox.x + 250, vBox.y + 180);
+      await viewerTab.mouse.down();
+      await viewerTab.mouse.move(vBox.x + 380, vBox.y + 260, { steps: 5 });
+      await viewerTab.mouse.up();
+      assert.equal(await viewerTab.locator('.canvas-empty').isVisible(), true);
+      assert.equal(await viewerTab.locator('button[aria-label="Undo"]').isEnabled(), false);
+
+      // 3. Editor draws rectangle -> Viewer still receives remote CRDT updates read-only!
+      const eBox = await editorTab.locator('#board-canvas').boundingBox();
+      await editorTab.locator('[data-tool="rect"]').click();
+      await editorTab.mouse.move(eBox.x + 220, eBox.y + 160);
+      await editorTab.mouse.down();
+      await editorTab.mouse.move(eBox.x + 360, eBox.y + 260, { steps: 6 });
+      await editorTab.mouse.up();
+      await editorTab.waitForTimeout(250);
+      assert.equal(await viewerTab.locator('.canvas-empty').isVisible(), false);
+
+      // 4. Lockdown persistence across reload
+      await editorTab.evaluate((room) => {
+        window.localStorage.setItem(
+          `nym-board:lockdown:${room.toLowerCase()}`,
+          JSON.stringify({
+            active: true,
+            lockdownId: 'lock_e2e_1',
+            reason: 'emergency_maintenance',
+            epoch: 2,
+            timestamp: Math.floor(Date.now() / 1000),
+          }),
+        );
+      }, secRoom);
+      await editorTab.reload({ waitUntil: 'networkidle' });
+      await editorTab.waitForSelector('.security-badge');
+      assert.equal(await editorTab.locator('.security-badge').isVisible(), true);
+      assert.equal(await editorTab.locator('.security-badge').textContent(), 'Locked Down');
+      assert.equal(await editorTab.locator('button[data-tool="pen"]').isDisabled(), true);
+
+      // Clear test lockdown entry cleanly
+      await editorTab.evaluate((room) => {
+        window.localStorage.removeItem(`nym-board:lockdown:${room.toLowerCase()}`);
+      }, secRoom);
+
+      await collectCspViolations(viewerTab);
+      await collectCspViolations(editorTab);
+      await viewerTab.close();
+      await editorTab.close();
     });
 
     await record('Performance benchmark (500-object import, canvas frame & save timing)', async () => {
@@ -490,6 +591,8 @@ async function runTests() {
       }
     });
 
+    await collectCspViolations(page);
+    assert.equal(cspViolations.length, 0, `CSP violations detected: ${cspViolations.join('; ')}`);
     assert.equal(consoleErrors.length, 0, `Console errors: ${consoleErrors.join('; ')}`);
     await context.close();
 

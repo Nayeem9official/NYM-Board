@@ -40,6 +40,9 @@ export class AppState extends EventTarget {
       webrtcPeerCount: 0,
       participantCount: 1,
       participants: [],
+      role: 'editor',
+      isLockedDown: false,
+      isReadOnly: false,
       collabError: null,
     };
   }

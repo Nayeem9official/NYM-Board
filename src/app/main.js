@@ -1,6 +1,8 @@
 import {
   DEFAULT_BOARD_TITLE,
   LOCAL_ROOM_STORAGE_KEY,
+  STROKE_PALETTE,
+  FILL_PALETTE,
 } from './config.js';
 import { AppState } from './app-state.js';
 import { Viewport, ZOOM_STEP } from '../canvas/viewport.js';
@@ -22,11 +24,30 @@ import { InteractionController } from '../tools/interaction-controller.js';
 import { SHORTCUT_TO_TOOL, TOOLS } from '../tools/tool-constants.js';
 import { WorkspaceShell } from '../ui/workspace-shell.js';
 import { createRoomId, createId } from '../utils/ids.js';
-import { normalizeRoomId, sanitizeBoardTitle } from '../utils/validation.js';
+import { clamp, normalizeRoomId, sanitizeBoardTitle } from '../utils/validation.js';
 
-function getRoomIdFromHash() {
-  const hashMatch = window.location.hash.match(/room=([^&]+)/i);
-  return hashMatch ? normalizeRoomId(decodeURIComponent(hashMatch[1])) : null;
+const INLINE_EDITOR_STROKE_COLORS = new Set(STROKE_PALETTE);
+const INLINE_EDITOR_FILL_COLORS = new Set(FILL_PALETTE.filter((c) => c !== 'transparent'));
+
+function parseRoomSecurityFromHash() {
+  const rawHash = window.location.hash.startsWith('#')
+    ? window.location.hash.slice(1)
+    : window.location.hash;
+  const params = new URLSearchParams(rawHash);
+  const rawRoom = params.get('room');
+  const roomId = rawRoom ? normalizeRoomId(rawRoom) : null;
+  const rawRole = String(params.get('role') || '').toLowerCase();
+  const role = rawRole === 'viewer' ? 'viewer' : 'editor';
+  const rawInvite = params.get('invite');
+  const invite = rawInvite && /^[a-zA-Z0-9_-]{16,8192}$/.test(rawInvite) ? rawInvite : null;
+  const rawEpoch = params.get('epoch');
+  const parsedEpoch = rawEpoch !== null && /^\d+$/.test(rawEpoch) ? Number(rawEpoch) : null;
+
+  const securityParams = { role };
+  if (invite) securityParams.invite = invite;
+  if (parsedEpoch !== null && parsedEpoch >= 1) securityParams.epoch = parsedEpoch;
+
+  return { roomId, role, securityParams };
 }
 
 function getRoomIdFromLocalStorage() {
@@ -37,8 +58,18 @@ function getRoomIdFromLocalStorage() {
   }
 }
 
-function persistRoomPointer(roomId) {
-  window.history.replaceState(null, '', `#room=${roomId}`);
+function persistRoomPointer(roomId, security = null) {
+  const parts = [`room=${encodeURIComponent(roomId)}`];
+  if (security?.role === 'viewer') {
+    parts.push('role=viewer');
+  }
+  if (security?.invite) {
+    parts.push(`invite=${encodeURIComponent(security.invite)}`);
+  }
+  if (security?.epoch !== undefined && security?.epoch !== null) {
+    parts.push(`epoch=${encodeURIComponent(String(security.epoch))}`);
+  }
+  window.history.replaceState(null, '', `#${parts.join('&')}`);
   try {
     window.localStorage.setItem(LOCAL_ROOM_STORAGE_KEY, roomId);
   } catch {
@@ -52,17 +83,26 @@ function bootstrap() {
     throw new Error('NYM Board root element (#app) was not found.');
   }
 
-  const initialRoomId = getRoomIdFromHash() || getRoomIdFromLocalStorage() || createRoomId();
-  persistRoomPointer(initialRoomId);
+  const hashInfo = parseRoomSecurityFromHash();
+  const initialRoomId = hashInfo.roomId || getRoomIdFromLocalStorage() || createRoomId();
+  let activeSecurityParams = hashInfo.securityParams;
+  persistRoomPointer(initialRoomId, activeSecurityParams);
 
   const signalingConfig = getSignalingConfig();
   const appState = new AppState({
     roomId: initialRoomId,
     signalingConfigured: signalingConfig.isWorkerConfigured,
   });
+  const initialReadOnly = hashInfo.role === 'viewer';
+  appState.update({
+    role: hashInfo.role,
+    isReadOnly: initialReadOnly,
+    activeTool: initialReadOnly ? TOOLS.HAND : TOOLS.SELECT,
+  });
 
   let docStore = new DocStore(initialRoomId);
   docStore.setTitle(DEFAULT_BOARD_TITLE, 'init');
+  docStore.setReadOnly(initialReadOnly);
   let unsubDocRender = null;
 
   const persistence = new PersistenceAdapter({
@@ -83,6 +123,21 @@ function bootstrap() {
   let collab;
   let editingIsNew = false;
   let editingInitialText = '';
+  let lastReadOnlyToastAt = 0;
+
+  function notifyReadOnlyBlocked() {
+    const now = Date.now();
+    if (now - lastReadOnlyToastAt < 1500) {
+      return;
+    }
+    lastReadOnlyToastAt = now;
+    const locked = appState.get('isLockedDown');
+    shell?.showToast(
+      locked
+        ? 'Security lockdown active: workspace is read-only'
+        : 'View-only mode: editing is disabled',
+    );
+  }
 
   function attachRenderSubscription(store) {
     if (unsubDocRender) {
@@ -145,7 +200,11 @@ function bootstrap() {
     }
 
     docStore = nextStore;
-    persistRoomPointer(boardId);
+    persistRoomPointer(boardId, activeSecurityParams);
+
+    const isReadOnly =
+      appState.get('role') === 'viewer' || Boolean(collab?.security?.isLockedDown());
+    docStore.setReadOnly(isReadOnly);
 
     renderer.setDocStore(docStore);
     renderer.setOverlay({
@@ -160,6 +219,9 @@ function bootstrap() {
     shell.setDocStore(docStore);
     attachRenderSubscription(docStore);
     collab?.switchDocStore(docStore);
+    const lockdownAfterSwitch = Boolean(collab?.security?.isLockedDown());
+    const effectiveReadOnly = appState.get('role') === 'viewer' || lockdownAfterSwitch;
+    docStore.setReadOnly(effectiveReadOnly);
 
     persistence.attachDocStore(docStore, {
       createdAt: record?.createdAt ?? Date.now(),
@@ -178,6 +240,9 @@ function bootstrap() {
       editingObjectId: null,
       objectCount: docStore.getObjectCount(),
       zoom: viewport.zoom,
+      isLockedDown: lockdownAfterSwitch,
+      isReadOnly: effectiveReadOnly,
+      activeTool: effectiveReadOnly ? TOOLS.HAND : appState.get('activeTool'),
     });
 
     previousStore.destroy();
@@ -207,31 +272,44 @@ function bootstrap() {
     }
 
     const pos = viewport.worldToScreen(obj.x, obj.y);
-    const zoom = viewport.zoom;
+    const zoom = clamp(viewport.zoom, 0.05, 20);
+    const rotation = clamp(obj.rotation || 0, -Math.PI * 4, Math.PI * 4);
+    const safeX = Math.round(clamp(pos.x, -100000, 100000) * 100) / 100;
+    const safeY = Math.round(clamp(pos.y, -100000, 100000) * 100) / 100;
     const isSticky = obj.type === 'sticky';
     const editor = shell.inlineEditor;
 
     editor.classList.toggle('inline-editor--sticky', isSticky);
-    editor.style.left = `${pos.x}px`;
-    editor.style.top = `${pos.y}px`;
-    editor.style.transform = `scale(${zoom}) rotate(${obj.rotation || 0}rad)`;
+    editor.style.left = `${safeX}px`;
+    editor.style.top = `${safeY}px`;
+    editor.style.transform = `scale(${zoom}) rotate(${rotation}rad)`;
 
     if (isSticky) {
-      editor.style.width = `${Math.max(120, Math.abs(obj.width))}px`;
-      editor.style.height = `${Math.max(96, Math.abs(obj.height))}px`;
-      editor.style.backgroundColor = obj.fillColor && obj.fillColor !== 'transparent' ? obj.fillColor : '#fef3c7';
-      editor.style.color = '#1f2937';
-      editor.style.fontSize = `${obj.fontSize || 15}px`;
-      editor.style.fontWeight = '500';
-      editor.style.padding = '14px';
+      const normalizedFill = typeof obj.fillColor === 'string' ? obj.fillColor.trim().toLowerCase() : '';
+      delete editor.dataset.strokeColor;
+      if (INLINE_EDITOR_FILL_COLORS.has(normalizedFill)) {
+        editor.dataset.fillColor = normalizedFill;
+      } else {
+        delete editor.dataset.fillColor;
+      }
+      const width = Math.round(clamp(Math.abs(obj.width || 180), 120, 4096));
+      const height = Math.round(clamp(Math.abs(obj.height || 140), 96, 4096));
+      const fontSize = Math.round(clamp(obj.fontSize || 15, 6, 200));
+      editor.style.width = `${width}px`;
+      editor.style.height = `${height}px`;
+      editor.style.fontSize = `${fontSize}px`;
     } else {
-      editor.style.width = '240px';
-      editor.style.height = `${Math.max(40, (obj.fontSize || 18) * 2.2)}px`;
-      editor.style.backgroundColor = 'rgba(255, 255, 255, 0.94)';
-      editor.style.color = obj.strokeColor || '#111827';
-      editor.style.fontSize = `${obj.fontSize || 18}px`;
-      editor.style.fontWeight = '500';
-      editor.style.padding = '2px 4px';
+      const normalizedStroke = typeof obj.strokeColor === 'string' ? obj.strokeColor.trim().toLowerCase() : '';
+      delete editor.dataset.fillColor;
+      if (INLINE_EDITOR_STROKE_COLORS.has(normalizedStroke)) {
+        editor.dataset.strokeColor = normalizedStroke;
+      } else {
+        delete editor.dataset.strokeColor;
+      }
+      const fontSize = Math.round(clamp(obj.fontSize || 18, 6, 200));
+      editor.style.width = '';
+      editor.style.height = `${Math.round(Math.max(40, fontSize * 2.2))}px`;
+      editor.style.fontSize = `${fontSize}px`;
     }
   }
 
@@ -368,6 +446,10 @@ function bootstrap() {
     docStore,
     callbacks: {
       onSelectTool(toolId) {
+        if (docStore.isReadOnly() && toolId !== TOOLS.HAND && toolId !== TOOLS.SELECT) {
+          notifyReadOnlyBlocked();
+          return;
+        }
         if (appState.get('editingObjectId')) {
           commitTextEdit();
         }
@@ -378,6 +460,11 @@ function bootstrap() {
         interactions?.syncSelectionOverlay();
       },
       onRenameBoard(nextTitle) {
+        if (docStore.isReadOnly()) {
+          appState.update({ boardTitle: docStore.getTitle(DEFAULT_BOARD_TITLE) });
+          notifyReadOnlyBlocked();
+          return;
+        }
         const title = sanitizeBoardTitle(nextTitle, DEFAULT_BOARD_TITLE);
         docStore.setTitle(title);
         appState.update({ boardTitle: title });
@@ -396,15 +483,31 @@ function bootstrap() {
         }
       },
       onStyleChange(patch) {
+        if (docStore.isReadOnly()) {
+          notifyReadOnlyBlocked();
+          return;
+        }
         applyStylePatch(patch);
       },
       onDeleteSelected() {
+        if (docStore.isReadOnly()) {
+          notifyReadOnlyBlocked();
+          return;
+        }
         deleteSelectedObjects();
       },
       onDuplicateSelected() {
+        if (docStore.isReadOnly()) {
+          notifyReadOnlyBlocked();
+          return;
+        }
         duplicateSelectedObjects();
       },
       onMoveLayer(direction) {
+        if (docStore.isReadOnly()) {
+          notifyReadOnlyBlocked();
+          return;
+        }
         const selectedIds = appState.get('selectedIds') || [];
         if (docStore.moveLayer(selectedIds, direction)) {
           renderer.requestRender();
@@ -412,6 +515,10 @@ function bootstrap() {
         }
       },
       onClearBoard() {
+        if (docStore.isReadOnly()) {
+          notifyReadOnlyBlocked();
+          return;
+        }
         const count = docStore.clearObjects();
         if (count > 0) {
           appState.update({ selectedIds: [] });
@@ -444,6 +551,10 @@ function bootstrap() {
       },
       onImportJsonFile(file) {
         appState.update({ exportMenuOpen: false });
+        if (docStore.isReadOnly()) {
+          notifyReadOnlyBlocked();
+          return;
+        }
         file
           .text()
           .then((raw) => {
@@ -553,17 +664,23 @@ function bootstrap() {
           shell.showToast('Already in this room');
           return;
         }
+        activeSecurityParams = { role: 'editor' };
+        appState.update({ role: 'editor', isLockedDown: false, isReadOnly: false });
         await activateBoard(roomId, { flushCurrent: true, createIfMissing: true });
         appState.update({ roomModalOpen: false });
         shell.showToast(`Joined room ${roomId}`);
       },
       async onCreateNewRoom() {
         const nextId = createRoomId();
+        activeSecurityParams = { role: 'editor' };
+        appState.update({ role: 'editor', isLockedDown: false, isReadOnly: false });
         await activateBoard(nextId, { flushCurrent: true, createIfMissing: true });
         shell.showToast(`Created room ${nextId}`);
       },
       async onLeaveRoom() {
         const nextId = createRoomId();
+        activeSecurityParams = { role: 'editor' };
+        appState.update({ role: 'editor', isLockedDown: false, isReadOnly: false });
         await activateBoard(nextId, { flushCurrent: true, createIfMissing: true });
         appState.update({ roomModalOpen: false });
         shell.showToast('Left room and opened a new local board');
@@ -653,13 +770,20 @@ function bootstrap() {
       onPointerLeave() {
         collab?.clearLocalCursor();
       },
+      onReadOnlyBlocked() {
+        notifyReadOnlyBlocked();
+      },
     },
   });
 
   collab = new CollabSession({
     docStore,
     signalingConfig,
+    role: hashInfo.role,
+    securityParams: activeSecurityParams,
     onStatusChange(status) {
+      const nextReadOnly = status.role === 'viewer' || Boolean(status.isLockedDown);
+      docStore.setReadOnly(nextReadOnly);
       appState.update({
         connectionMode: status.mode,
         connectionLabel: status.label,
@@ -670,8 +794,39 @@ function bootstrap() {
         webrtcPeerCount: status.webrtcPeerCount,
         participantCount: status.participantCount,
         participants: status.participants,
+        role: status.role || 'editor',
+        isLockedDown: Boolean(status.isLockedDown),
+        isReadOnly: nextReadOnly,
         collabError: status.lastError,
       });
+    },
+    onSecurityEvent(ev) {
+      if (ev.type === 'lockdown') {
+        cancelTextEdit();
+        appState.update({
+          isLockedDown: true,
+          isReadOnly: true,
+          selectedIds: [],
+          activeTool: TOOLS.HAND,
+        });
+        renderer.setOverlay({ selectedIds: [], hoveredObject: null });
+        shell.showToast('Security lockdown active: workspace switched to read-only mode');
+      } else if (ev.type === 'unlock') {
+        const nextRole = appState.get('role');
+        const stillReadOnly = nextRole === 'viewer';
+        docStore.setReadOnly(stillReadOnly);
+        appState.update({
+          isLockedDown: false,
+          isReadOnly: stillReadOnly,
+        });
+        shell.showToast('Security lockdown lifted');
+      } else if (ev.type === 'session-terminated') {
+        shell.showToast(ev.reason || 'Room session terminated by security policy');
+      } else if (ev.type === 'viewer-mutation-blocked') {
+        shell.showToast('Blocked unauthorized write from viewer peer');
+      } else if (ev.type === 'peer-auth-failed' || ev.type === 'peer-pop-failed' || ev.type === 'fake-lockdown-rejected') {
+        shell.showToast(ev.reason || 'Rejected unauthenticated peer message');
+      }
     },
     onAwarenessChange(snapshot) {
       renderer.setOverlay({ remoteCursors: snapshot.remotePeers });
@@ -690,6 +845,10 @@ function bootstrap() {
   });
 
   attachRenderSubscription(docStore);
+  if (collab.security.isLockedDown()) {
+    docStore.setReadOnly(true);
+    appState.update({ isLockedDown: true, isReadOnly: true, activeTool: TOOLS.HAND });
+  }
 
   // Initialize IndexedDB persistence & recover last valid board
   persistence.initialize().then(async (ready) => {
@@ -699,7 +858,7 @@ function bootstrap() {
     }
 
     const preferredId =
-      getRoomIdFromHash() || (await persistence.getLastActiveBoardId()) || initialRoomId;
+      hashInfo.roomId || (await persistence.getLastActiveBoardId()) || initialRoomId;
     await activateBoard(preferredId, { flushCurrent: false, createIfMissing: true });
     await refreshBoardsList();
   });
@@ -724,9 +883,20 @@ function bootstrap() {
   window.addEventListener('pagehide', handlePageHide);
 
   const handleHashChange = () => {
-    const hashRoom = getRoomIdFromHash();
-    if (hashRoom && hashRoom !== docStore.roomId) {
-      activateBoard(hashRoom, { flushCurrent: true, createIfMissing: true }).catch(() => {});
+    const nextHash = parseRoomSecurityFromHash();
+    activeSecurityParams = nextHash.securityParams;
+    if (nextHash.role !== appState.get('role')) {
+      collab?.setRole(nextHash.role);
+      const nextReadOnly = nextHash.role === 'viewer' || Boolean(collab?.security?.isLockedDown());
+      docStore.setReadOnly(nextReadOnly);
+      appState.update({
+        role: nextHash.role,
+        isReadOnly: nextReadOnly,
+        activeTool: nextReadOnly ? TOOLS.HAND : appState.get('activeTool'),
+      });
+    }
+    if (nextHash.roomId && nextHash.roomId !== docStore.roomId) {
+      activateBoard(nextHash.roomId, { flushCurrent: true, createIfMissing: true }).catch(() => {});
     }
   };
   window.addEventListener('hashchange', handleHashChange);
@@ -778,6 +948,10 @@ function bootstrap() {
     if (event.key === 'Delete' || event.key === 'Backspace') {
       if ((appState.get('selectedIds') || []).length > 0) {
         event.preventDefault();
+        if (docStore.isReadOnly()) {
+          notifyReadOnlyBlocked();
+          return;
+        }
         deleteSelectedObjects();
       }
       return;
@@ -787,6 +961,10 @@ function bootstrap() {
 
     if ((event.ctrlKey || event.metaKey) && lowerKey === 'd') {
       event.preventDefault();
+      if (docStore.isReadOnly()) {
+        notifyReadOnlyBlocked();
+        return;
+      }
       duplicateSelectedObjects();
       return;
     }
@@ -801,6 +979,10 @@ function bootstrap() {
 
     if ((event.ctrlKey || event.metaKey) && lowerKey === 'z') {
       event.preventDefault();
+      if (docStore.isReadOnly()) {
+        notifyReadOnlyBlocked();
+        return;
+      }
       if (event.shiftKey) {
         docStore.redo();
       } else {
@@ -814,6 +996,10 @@ function bootstrap() {
 
     if ((event.ctrlKey || event.metaKey) && lowerKey === 'y') {
       event.preventDefault();
+      if (docStore.isReadOnly()) {
+        notifyReadOnlyBlocked();
+        return;
+      }
       docStore.redo();
       const validIds = (appState.get('selectedIds') || []).filter((id) => docStore.getObject(id));
       appState.update({ selectedIds: validIds });
@@ -837,6 +1023,10 @@ function bootstrap() {
 
       const mappedTool = SHORTCUT_TO_TOOL[lowerKey];
       if (mappedTool) {
+        if (docStore.isReadOnly() && mappedTool !== TOOLS.HAND && mappedTool !== TOOLS.SELECT) {
+          notifyReadOnlyBlocked();
+          return;
+        }
         appState.update({ activeTool: mappedTool });
         if (mappedTool !== TOOLS.SELECT) {
           appState.update({ selectedIds: [] });

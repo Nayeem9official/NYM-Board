@@ -14,6 +14,11 @@ export const MESSAGE_TYPES = Object.freeze({
   AWARENESS: 'awareness',
   LEAVE: 'leave',
   CHUNK: 'chunk',
+  AUTH_HELLO: 'auth-hello',
+  AUTH_CHALLENGE: 'auth-challenge',
+  AUTH_PROOF: 'auth-proof',
+  SYSTEM_LOCKDOWN: 'SYSTEM_LOCKDOWN',
+  SYSTEM_UNLOCK: 'SYSTEM_UNLOCK',
 });
 
 const ALLOWED_TYPES = new Set(Object.values(MESSAGE_TYPES));

@@ -16,12 +16,19 @@ This document accurately reflects the v1.0.0 security posture. **No formal secur
   - Bounds enforced for `pen` points (`<= 20,000`), `text` length (`<= 10,000` chars), `opacity` (`0..1`), `fontSize` (`6..200`), and color strings.
   - PNG export dimensions are clamped to `8192 px` per side to prevent memory exhaustion from extreme coordinates.
 - **Dependency audit:** `bun audit` reported **0 vulnerabilities across 234 packages**.
+- **Hardened Content Security Policy (`index.html`):**
+  - `default-src 'self'`, `script-src 'self'`, `style-src 'self'` (no `'unsafe-inline'`), `img-src 'self'` (SVG mark un-inlined via `vite.config.js` `assetsInlineLimit: 0`), `font-src 'self'`, `object-src 'none'`, `base-uri 'none'`, `form-action 'none'`.
+  - `connect-src` is pinned in production to `'self'` and the explicit signaling Worker origin (`wss://nym-board-signaling.nym-tech.workers.dev`, `https://nym-board-signaling.nym-tech.workers.dev`). Wildcard `*.workers.dev` and `localhost`/`127.0.0.1` entries are excluded from production HTML (local loopback origins are injected only by Vite during `vite dev`).
+  - Inline HTML `style="..."` attributes and unnecessary dynamic `.style` mutations were replaced with CSS classes and allowlisted `data-*` selectors; inline text/sticky editor geometry uses strictly clamped numeric layout coordinates only.
+- **HTTP Security Response Headers (`worker/signaling.js`, `vite.config.js`):**
+  - All non-`101` Cloudflare Worker HTTP responses emit `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `Permissions-Policy`, `Cross-Origin-Opener-Policy: same-origin`, `Strict-Transport-Security`, `Cache-Control: no-store`, and `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`.
+  - Local Vite dev/preview servers emit matching security headers via `vite.config.js`.
+  - **GitHub Pages Limitation:** Static `*.github.io` hosting ignores custom `_headers` files and cannot attach custom HTTP response headers such as `frame-ancestors 'none'`, `X-Frame-Options: DENY`, or HTTP `Permissions-Policy`. Framing protection for the frontend requires fronting a custom domain with a Cloudflare/CDN edge proxy or Transform Rule.
 - **No frontend secrets:** No API keys, private credentials, or static TURN passwords are embedded in client code or persisted in IndexedDB board records.
 
 ## Known Limitations (Not Implemented)
 
-1. **Room IDs are NOT authentication:** Shareable room IDs / invite links (`#room=<id>`) do not provide user authentication or server-side authorization. Anyone with a room ID can join the room and read or edit the board.
-2. **No application-layer End-to-End Encryption (E2EE):** Transport encryption is provided by TLS (`wss://`) for signaling and DTLS for WebRTC DataChannels, but application-layer E2EE (password-derived or key-exchange encryption) is **not** implemented.
-3. **No server-side CRDT moderation:** The signaling Worker relays opaque SDP/ICE messages only; schema validation runs on each receiving client.
-4. **P2P IP visibility:** Direct peer-to-peer WebRTC exposes peer IP addresses to other participants unless routed exclusively through a TURN relay.
-5. **Default open `ALLOWED_ORIGINS`:** If `ALLOWED_ORIGINS` is left unset in `worker/wrangler.toml`, WebSocket upgrades accept any origin (convenient for development; restrict in production).
+1. **GitHub Pages HTTP Header Limitation:** While `<meta http-equiv="Content-Security-Policy">` and `<meta name="referrer" content="no-referrer">` are enforced directly on GitHub Pages, `frame-ancestors` and `X-Frame-Options` require an HTTP response header proxy (not natively configurable on `*.github.io`).
+2. **Application-layer End-to-End Encryption (E2EE):** Transport encryption is provided by TLS (`wss://`) for signaling and DTLS for WebRTC DataChannels, but application-layer E2EE is **not** implemented.
+3. **P2P IP visibility:** Direct peer-to-peer WebRTC exposes peer IP addresses to other participants unless routed exclusively through a TURN relay.
+4. **Cloudflare `workerd` local container constraint:** On CPUs lacking required V8/x86_64 instructions (`SIGILL`), `tests/runtime/cloudflare-do-runtime.mjs` must execute on standard x86_64 CI runners (`ubuntu-latest` in GitHub Actions).

@@ -16,6 +16,9 @@ const ALLOWED_SERVER_TYPES = new Set([
   'signal',
   'pong',
   'error',
+  'auth-challenge',
+  'SYSTEM_LOCKDOWN',
+  'SYSTEM_UNLOCK',
 ]);
 
 export function validateIncomingSignalingMessage(rawText) {
@@ -81,6 +84,7 @@ export class SignalingClient {
     signalingUrl,
     roomId,
     peerId,
+    securityParams = null,
     WebSocketImpl = globalThis.WebSocket,
     connectTimeoutMs = DEFAULT_CONNECT_TIMEOUT_MS,
     heartbeatIntervalMs = DEFAULT_HEARTBEAT_INTERVAL_MS,
@@ -99,6 +103,7 @@ export class SignalingClient {
     this.signalingUrl = signalingUrl;
     this.roomId = roomId;
     this.peerId = peerId;
+    this.securityParams = securityParams || {};
     this._WebSocket = WebSocketImpl;
     this.connectTimeoutMs = connectTimeoutMs;
     this.heartbeatIntervalMs = heartbeatIntervalMs;
@@ -114,6 +119,10 @@ export class SignalingClient {
     this._heartbeatTimer = null;
     this._reconnectTimer = null;
     this._manualClose = false;
+  }
+
+  setSecurityParams(params) {
+    this.securityParams = { ...(this.securityParams || {}), ...(params || {}) };
   }
 
   getState() {
@@ -135,6 +144,16 @@ export class SignalingClient {
     let wsUrl;
     try {
       wsUrl = buildSignalingWebSocketUrl(this.signalingUrl, this.roomId, this.peerId);
+      const sp = this.securityParams || {};
+      const extraParams = [];
+      if (sp.invite) extraParams.push(`invite=${encodeURIComponent(sp.invite)}`);
+      if (sp.pubkey) extraParams.push(`pubkey=${encodeURIComponent(sp.pubkey)}`);
+      if (sp.epoch !== undefined && sp.epoch !== null) {
+        extraParams.push(`epoch=${encodeURIComponent(String(sp.epoch))}`);
+      }
+      if (extraParams.length > 0) {
+        wsUrl += `&${extraParams.join('&')}`;
+      }
     } catch (error) {
       this._state = 'closed';
       this._emit('error', { message: error.message });
@@ -207,14 +226,18 @@ export class SignalingClient {
     this._clearTimers();
     this._ws = null;
 
-    if (this._manualClose) {
+    const code = event?.code ?? 1006;
+    if (this._manualClose || code === 4401 || code === 4402 || code === 4403) {
       this._state = 'closed';
       this._emit('state', { state: 'closed' });
-      this._emit('close', { clean: true, code: event?.code ?? 1000 });
+      if (code === 4401 || code === 4402 || code === 4403) {
+        this._emit('security-close', { code, reason: event?.reason || 'Session terminated by security policy.' });
+      }
+      this._emit('close', { clean: this._manualClose, code, reason: event?.reason });
       return;
     }
 
-    this._scheduleReconnect(`Signaling disconnected (code ${event?.code ?? 1006}).`);
+    this._scheduleReconnect(`Signaling disconnected (code ${code}).`);
   };
 
   _handleSocketFailure(reason) {
@@ -260,6 +283,16 @@ export class SignalingClient {
         this._sendRaw({ type: 'ping', ts: Date.now() });
       }
     }, this.heartbeatIntervalMs);
+  }
+
+  sendAuthChallengeResponse(signature) {
+    if (!this.isOpen() || typeof signature !== 'string' || !signature) {
+      return false;
+    }
+    return this._sendRaw({
+      type: 'auth-challenge-response',
+      signature,
+    });
   }
 
   sendSignal(targetId, signal) {

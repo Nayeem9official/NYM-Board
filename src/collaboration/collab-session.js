@@ -5,6 +5,7 @@ import {
   createEnvelope,
   uint8ToBase64,
 } from './message-protocol.js';
+import { PeerSecurityManager } from './peer-security.js';
 import { BroadcastTransport } from '../networking/broadcast-transport.js';
 import { SignalingClient } from '../networking/signaling-client.js';
 import { getSignalingConfig } from '../networking/signaling-config.js';
@@ -22,16 +23,20 @@ export class CollabSession {
     docStore,
     signalingConfig = null,
     profile = null,
+    role = 'editor',
+    securityParams = null,
     WebSocketImpl = globalThis.WebSocket,
     PeerConnectionImpl = globalThis.RTCPeerConnection,
     BroadcastChannelImpl = globalThis.BroadcastChannel,
     onStatusChange = () => {},
     onAwarenessChange = () => {},
     onRemoteSync = () => {},
+    onSecurityEvent = () => {},
     onError = () => {},
   }) {
     this.docStore = docStore;
     this._signalingConfig = signalingConfig || getSignalingConfig();
+    this._securityParams = securityParams || {};
     this._WebSocketImpl = WebSocketImpl;
     this._PeerConnectionImpl = PeerConnectionImpl;
     this._BroadcastChannelImpl = BroadcastChannelImpl;
@@ -39,6 +44,7 @@ export class CollabSession {
     this._onStatusChange = onStatusChange;
     this._onAwarenessChange = onAwarenessChange;
     this._onRemoteSync = onRemoteSync;
+    this._onSecurityEvent = onSecurityEvent;
     this._onError = onError;
 
     this.awareness = new AwarenessStore({
@@ -49,6 +55,13 @@ export class CollabSession {
       },
     });
     this.peerId = this.awareness.getLocalPeerId();
+
+    this.security = new PeerSecurityManager({
+      roomId: docStore.roomId,
+      peerId: this.peerId,
+    });
+    this.security.setLocalRole(role);
+    this._syncDocReadOnly();
 
     this._unsubAwareness = this.awareness.subscribe((snapshot) => {
       this._onAwarenessChange(snapshot);
@@ -68,6 +81,14 @@ export class CollabSession {
 
     this._attachDocStore(docStore);
     this._startTransports();
+  }
+
+  _syncDocReadOnly() {
+    if (!this.docStore || typeof this.docStore.setReadOnly !== 'function') {
+      return;
+    }
+    const readOnly = this.security.getLocalRole() === 'viewer' || this.security.isLockedDown();
+    this.docStore.setReadOnly(readOnly);
   }
 
   _attachDocStore(docStore) {
@@ -127,6 +148,7 @@ export class CollabSession {
         signalingUrl: this._signalingConfig.signalingUrl,
         roomId: this.docStore.roomId,
         peerId: this.peerId,
+        securityParams: this._securityParams,
         WebSocketImpl: this._WebSocketImpl,
         onEvent: (event) => this._handleSignalingEvent(event),
       });
@@ -140,18 +162,18 @@ export class CollabSession {
           this._handleIncomingMessage(message, bytes, senderId, 'webrtc');
         },
         onPeerOpen: (remotePeerId) => {
-          this._webrtc?.sendToPeer(remotePeerId, this._createSyncStep1Envelope());
-          this._webrtc?.sendToPeer(
-            remotePeerId,
-            createEnvelope(
-              MESSAGE_TYPES.AWARENESS,
-              this.peerId,
-              this.awareness.buildPresencePayload(),
-            ),
-          );
+          // Mutual Peer Auth MUST finish before sending SYNC_STEP_1 or AWARENESS over WebRTC
+          const authHello = this.security.createAuthHelloPayload();
+          if (authHello) {
+            this._webrtc?.sendToPeer(
+              remotePeerId,
+              createEnvelope(MESSAGE_TYPES.AUTH_HELLO, this.peerId, authHello),
+            );
+          }
           this._emitStatus();
         },
         onPeerClose: (remotePeerId) => {
+          this.security.removePeer(remotePeerId);
           this.awareness.removeRemote(remotePeerId);
           this._emitStatus();
         },
@@ -166,7 +188,14 @@ export class CollabSession {
         },
       });
 
-      this._signaling.connect();
+      this.security.initSessionIdentity().then((pubkey) => {
+        if (!this._destroyed && this._signaling) {
+          if (pubkey) {
+            this._signaling.setSecurityParams({ pubkey });
+          }
+          this._signaling.connect();
+        }
+      });
     }
 
     this._emitStatus();
@@ -205,28 +234,94 @@ export class CollabSession {
         this._lastError = null;
         this._emitStatus();
         break;
+      case 'auth-challenge':
+        this.security
+          .signServerAuthChallenge(event.challengeNonce, event.sessionId)
+          .then((sig) => {
+            if (!this._destroyed && sig) {
+              this._signaling?.sendAuthChallengeResponse(sig);
+            }
+          })
+          .catch(() => {});
+        break;
       case 'welcome':
-        for (const remotePeerId of event.peers || []) {
-          if (remotePeerId !== this.peerId) {
-            // Existing room members wait or initiate deterministically to minimize glare.
-            this._webrtc?.ensurePeer(remotePeerId, { initiator: true });
+        this.security.processWelcomePayload(event).then((res) => {
+          if (this._destroyed) return;
+          if (!res.valid) {
+            this._onError(res.reason || 'Invalid server SessionTicket.');
+            this._signaling?.close();
+            return;
           }
-        }
+          this._syncDocReadOnly();
+          if (this.security.isLockedDown()) {
+            this._onSecurityEvent({ type: 'lockdown', state: this.security.getLockdownInfo() });
+          }
+          for (const remotePeerId of event.peers || []) {
+            if (remotePeerId !== this.peerId) {
+              const canInitiate = this.security.getLocalRole() !== 'viewer' && !this.security.isLockedDown();
+              this._webrtc?.ensurePeer(remotePeerId, { initiator: canInitiate });
+            }
+          }
+          this._emitStatus();
+        });
         break;
       case 'peer-joined':
         if (event.peerId && event.peerId !== this.peerId) {
+          if (event.role) {
+            this.security.setPeerRoleFromSignaling(event.peerId, event.role);
+          }
           this._webrtc?.ensurePeer(event.peerId, { initiator: false });
         }
         break;
       case 'peer-left':
         if (event.peerId) {
+          this.security.removePeer(event.peerId);
           this._syncedPeers.delete(event.peerId);
           this._webrtc?.removePeer(event.peerId);
           this.awareness.removeRemote(event.peerId);
         }
         break;
       case 'signal':
+        if (event.fromRole) {
+          this.security.setPeerRoleFromSignaling(event.fromId, event.fromRole);
+        }
         this._webrtc?.handleSignal(event.fromId, event.signal);
+        break;
+      case 'SYSTEM_LOCKDOWN':
+        this.security.verifyAndApplyLockdown(event).then((res) => {
+          if (this._destroyed) return;
+          if (res.valid) {
+            this._syncDocReadOnly();
+            this._webrtc?.destroy();
+            this._onSecurityEvent({ type: 'lockdown', state: res.state });
+            this._emitStatus();
+          }
+        });
+        break;
+      case 'SYSTEM_UNLOCK':
+        this.security.verifyAndClearLockdown(event).then((res) => {
+          if (this._destroyed) return;
+          if (res.valid) {
+            this._syncDocReadOnly();
+            this._onSecurityEvent({ type: 'unlock' });
+            this._emitStatus();
+          }
+        });
+        break;
+      case 'security-close':
+        this._webrtc?.destroy();
+        this._webrtc = null;
+        if (this._broadcast) {
+          this._broadcast.close();
+          this._broadcast = null;
+        }
+        this.docStore?.setReadOnly(true);
+        this.awareness.clearRemote();
+        this._syncedPeers.clear();
+        this._webrtcConnectedCount = 0;
+        this._lastError = event.reason;
+        this._onSecurityEvent({ type: 'session-terminated', code: event.code, reason: event.reason });
+        this._emitStatus();
         break;
       case 'error':
         if (event.message) {
@@ -264,12 +359,125 @@ export class CollabSession {
       return;
     }
 
+    // Mutual Peer Authentication Handshake Messages
+    if (message.type === MESSAGE_TYPES.AUTH_HELLO) {
+      this.security.handleAuthHello(senderId, message.payload).then((res) => {
+        if (!res.valid) {
+          this._webrtc?.removePeer(senderId);
+          this._onSecurityEvent({ type: 'peer-auth-failed', senderId, reason: res.reason });
+          return;
+        }
+        if (res.challenge && transport === 'webrtc') {
+          this._webrtc?.sendToPeer(
+            senderId,
+            createEnvelope(MESSAGE_TYPES.AUTH_CHALLENGE, this.peerId, res.challenge),
+          );
+        }
+      });
+      return;
+    }
+
+    if (message.type === MESSAGE_TYPES.AUTH_CHALLENGE) {
+      const chal = message.payload;
+      this.security
+        .signPeerPopChallenge(chal?.challengeNonce, null, chal?.sessionId)
+        .then((proof) => {
+          if (proof && transport === 'webrtc') {
+            this._webrtc?.sendToPeer(
+              senderId,
+              createEnvelope(MESSAGE_TYPES.AUTH_PROOF, this.peerId, proof),
+            );
+          }
+        });
+      return;
+    }
+
+    if (message.type === MESSAGE_TYPES.AUTH_PROOF) {
+      this.security.handleAuthProof(senderId, message.payload).then((res) => {
+        if (!res.valid) {
+          this._webrtc?.removePeer(senderId);
+          this._onSecurityEvent({ type: 'peer-pop-failed', senderId, reason: res.reason });
+          return;
+        }
+        // Mutual PoP complete for inbound peer: now safe to initiate Yjs sync & presence
+        if (transport === 'webrtc' && !this._syncedPeers.has(senderId)) {
+          this._syncedPeers.add(senderId);
+          this._webrtc?.sendToPeer(senderId, this._createSyncStep1Envelope());
+          this._webrtc?.sendToPeer(
+            senderId,
+            createEnvelope(
+              MESSAGE_TYPES.AWARENESS,
+              this.peerId,
+              this.awareness.buildPresencePayload(),
+            ),
+          );
+          this._emitStatus();
+        }
+      });
+      return;
+    }
+
+    if (message.type === MESSAGE_TYPES.SYSTEM_LOCKDOWN) {
+      this.security.verifyAndApplyLockdown(message.payload).then((res) => {
+        if (!res.valid && !res.duplicate) {
+          if (transport === 'webrtc') {
+            this._webrtc?.removePeer(senderId);
+          }
+          this._onSecurityEvent({ type: 'fake-lockdown-rejected', senderId, reason: res.reason });
+          return;
+        }
+        if (res.valid) {
+          this._syncDocReadOnly();
+          this._webrtc?.destroy();
+          this._onSecurityEvent({ type: 'lockdown', state: res.state });
+          this._emitStatus();
+        }
+      });
+      return;
+    }
+
+    if (message.type === MESSAGE_TYPES.SYSTEM_UNLOCK) {
+      this.security.verifyAndClearLockdown(message.payload).then((res) => {
+        if (!res.valid && !res.duplicate) {
+          if (transport === 'webrtc') {
+            this._webrtc?.removePeer(senderId);
+          }
+          this._onSecurityEvent({ type: 'fake-unlock-rejected', senderId, reason: res.reason });
+          return;
+        }
+        if (res.valid) {
+          this._syncDocReadOnly();
+          this._onSecurityEvent({ type: 'unlock' });
+          this._emitStatus();
+        }
+      });
+      return;
+    }
+
     if (message.type === MESSAGE_TYPES.AWARENESS) {
+      if (transport === 'webrtc' && !this.security.isPeerVerified(senderId)) {
+        this._webrtc?.removePeer(senderId);
+        this._onSecurityEvent({
+          type: 'unauthenticated-peer-message-blocked',
+          senderId,
+          reason: 'Rejected awareness from unauthenticated WebRTC peer.',
+        });
+        return;
+      }
       this.awareness.updateRemote(message.payload, { transport });
       return;
     }
 
     if (message.type === MESSAGE_TYPES.SYNC_STEP_1) {
+      if (transport === 'webrtc' && !this.security.isPeerVerified(senderId)) {
+        this._webrtc?.removePeer(senderId);
+        this._onSecurityEvent({
+          type: 'unauthenticated-peer-message-blocked',
+          senderId,
+          reason: 'Rejected SYNC_STEP_1 from unauthenticated WebRTC peer.',
+        });
+        return;
+      }
       try {
         const remoteVector = preDecodedBytes || base64ToUint8(message.payload);
         const diff = this.docStore.encodeStateDiff(remoteVector);
@@ -286,7 +494,10 @@ export class CollabSession {
           }
         };
 
-        sendPeer(reply);
+        // Read-only / Viewer peers never emit state-mutating SYNC_STEP_2 diffs outbound
+        if (this.security.getLocalRole() !== 'viewer' && !this.security.isLockedDown()) {
+          sendPeer(reply);
+        }
         sendPeer(
           createEnvelope(
             MESSAGE_TYPES.AWARENESS,
@@ -295,8 +506,6 @@ export class CollabSession {
           ),
         );
 
-        // Complete the Yjs sync handshake bidirectionally so we also learn
-        // this peer's initial clock vector (e.g. from local 'init'/'hydrate' ops).
         if (!this._syncedPeers.has(senderId)) {
           this._syncedPeers.add(senderId);
           sendPeer(this._createSyncStep1Envelope());
@@ -311,11 +520,37 @@ export class CollabSession {
       message.type === MESSAGE_TYPES.SYNC_STEP_2 ||
       message.type === MESSAGE_TYPES.YJS_UPDATE
     ) {
+      // VIEWER ENFORCEMENT: Never apply Yjs state/updates sent by a peer with role 'viewer'.
+      const senderRole = this.security.getPeerRole(senderId);
+      if (senderRole === 'viewer') {
+        if (transport === 'webrtc') {
+          this._webrtc?.removePeer(senderId);
+        }
+        this._onSecurityEvent({
+          type: 'viewer-mutation-blocked',
+          senderId,
+          reason: 'Blocked unauthorized Yjs mutation from Viewer peer.',
+        });
+        this._onError(`Blocked unauthorized mutation from viewer peer (${senderId}).`);
+        return;
+      }
+
+      // Fail-closed over WebRTC: require verified PoP AND explicit 'editor' role
+      if (transport === 'webrtc' && (!this.security.isPeerVerified(senderId) || senderRole !== 'editor')) {
+        this._webrtc?.removePeer(senderId);
+        this._onSecurityEvent({
+          type: 'unauthenticated-peer-mutation-blocked',
+          senderId,
+          reason: 'Blocked Yjs mutation from unauthenticated or unverified WebRTC peer.',
+        });
+        this._onError(`Blocked mutation from unverified peer (${senderId}).`);
+        return;
+      }
+
       try {
         const update = preDecodedBytes || base64ToUint8(message.payload);
         if (update.byteLength > 0) {
           this.docStore.applyUpdate(update, 'remote');
-          // Self-heal if Yjs parked this delta due to a missing earlier clock range.
           if (this.docStore.doc?.store?.pendingStructs) {
             const catchup = this._createSyncStep1Envelope();
             if (transport === 'webrtc' && this._webrtc) {
@@ -333,12 +568,29 @@ export class CollabSession {
   }
 
   _broadcastEnvelope(envelope) {
+    if (
+      (envelope.type === MESSAGE_TYPES.YJS_UPDATE || envelope.type === MESSAGE_TYPES.SYNC_STEP_2) &&
+      (this.security.getLocalRole() === 'viewer' || this.security.isLockedDown())
+    ) {
+      return;
+    }
     if (this._broadcast?.isOpen()) {
       this._broadcast.send(envelope);
     }
     if (this._webrtc) {
-      this._webrtc.broadcast(envelope);
+      for (const peerId of this._webrtc.getConnectedPeerIds()) {
+        if (this.security.isPeerVerified(peerId)) {
+          this._webrtc.sendToPeer(peerId, envelope);
+        }
+      }
     }
+  }
+
+  setRole(role) {
+    this.security.setLocalRole(role);
+    this._securityParams = { ...this._securityParams, role: this.security.getLocalRole() };
+    this._syncDocReadOnly();
+    this._emitStatus();
   }
 
   switchDocStore(nextDocStore) {
@@ -346,7 +598,9 @@ export class CollabSession {
       return;
     }
     this._stopTransports();
+    this.security.switchRoom(nextDocStore.roomId);
     this._attachDocStore(nextDocStore);
+    this._syncDocReadOnly();
     this._startTransports();
   }
 
@@ -424,6 +678,9 @@ export class CollabSession {
       broadcastAvailable: broadcastOpen,
       participantCount: participants.length,
       participants,
+      role: this.security.getLocalRole(),
+      epoch: this.security.getCurrentEpoch(),
+      isLockedDown: this.security.isLockedDown(),
       lastError: this._lastError,
     };
   }

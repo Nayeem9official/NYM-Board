@@ -514,11 +514,14 @@
   position: absolute;
   z-index: 15;
   margin: 0;
+  width: 240px;
+  padding: 2px 4px;
   border: 1.5px solid var(--color-accent);
   border-radius: 4px;
-  background: rgba(255, 255, 255, 0.96);
+  background-color: rgba(255, 255, 255, 0.94);
   color: var(--color-text);
   font-family: var(--font-sans);
+  font-weight: 500;
   line-height: 1.35;
   resize: none;
   overflow: hidden;
@@ -530,12 +533,125 @@
 .inline-editor--sticky {
   border-radius: 6px;
   padding: 14px;
+  background-color: #fef3c7;
+  color: #1f2937;
   line-height: 1.38;
   box-shadow: 0 10px 24px rgba(17, 24, 39, 0.14);
 }
 
 .inline-editor[hidden] {
   display: none;
+}
+
+/* CSP-safe palette color mappings (replaces inline style attributes & dynamic color styling) */
+[data-swatch-color='#111827'],
+[data-peer-color='#111827'] {
+  background-color: #111827;
+}
+
+[data-swatch-color='#4b5563'],
+[data-peer-color='#4b5563'] {
+  background-color: #4b5563;
+}
+
+[data-swatch-color='#2563eb'],
+[data-peer-color='#2563eb'] {
+  background-color: #2563eb;
+}
+
+[data-swatch-color='#059669'],
+[data-peer-color='#059669'] {
+  background-color: #059669;
+}
+
+[data-swatch-color='#d97706'],
+[data-peer-color='#d97706'] {
+  background-color: #d97706;
+}
+
+[data-swatch-color='#dc2626'],
+[data-peer-color='#dc2626'] {
+  background-color: #dc2626;
+}
+
+[data-swatch-color='#ffffff'] {
+  background-color: #ffffff;
+}
+
+[data-swatch-color='#dbeafe'] {
+  background-color: #dbeafe;
+}
+
+[data-swatch-color='#d1fae5'] {
+  background-color: #d1fae5;
+}
+
+[data-swatch-color='#fef3c7'] {
+  background-color: #fef3c7;
+}
+
+[data-swatch-color='#fee2e2'] {
+  background-color: #fee2e2;
+}
+
+[data-peer-color='#7c3aed'] {
+  background-color: #7c3aed;
+}
+
+[data-peer-color='#0891b2'] {
+  background-color: #0891b2;
+}
+
+[data-peer-color='#be123c'] {
+  background-color: #be123c;
+}
+
+[data-peer-color='#4f46e5'] {
+  background-color: #4f46e5;
+}
+
+.inline-editor[data-stroke-color='#111827'] {
+  color: #111827;
+}
+
+.inline-editor[data-stroke-color='#4b5563'] {
+  color: #4b5563;
+}
+
+.inline-editor[data-stroke-color='#2563eb'] {
+  color: #2563eb;
+}
+
+.inline-editor[data-stroke-color='#059669'] {
+  color: #059669;
+}
+
+.inline-editor[data-stroke-color='#d97706'] {
+  color: #d97706;
+}
+
+.inline-editor[data-stroke-color='#dc2626'] {
+  color: #dc2626;
+}
+
+.inline-editor--sticky[data-fill-color='#ffffff'] {
+  background-color: #ffffff;
+}
+
+.inline-editor--sticky[data-fill-color='#dbeafe'] {
+  background-color: #dbeafe;
+}
+
+.inline-editor--sticky[data-fill-color='#d1fae5'] {
+  background-color: #d1fae5;
+}
+
+.inline-editor--sticky[data-fill-color='#fef3c7'] {
+  background-color: #fef3c7;
+}
+
+.inline-editor--sticky[data-fill-color='#fee2e2'] {
+  background-color: #fee2e2;
 }
 
 /* Local Save Status Indicator */
@@ -1090,5 +1206,40 @@
   font-size: 0.6875rem;
   line-height: 1.4;
   color: var(--color-text-muted);
+}
+
+/* Security Role & Lockdown Indicators */
+.tool-btn:disabled,
+.btn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+.security-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 9px;
+  font-size: var(--text-xs);
+  font-weight: 600;
+  border-radius: var(--radius-md);
+  white-space: nowrap;
+}
+
+.security-badge[hidden] {
+  display: none;
+}
+
+.security-badge[data-mode='viewer'] {
+  color: #1e40af;
+  background: #eff6ff;
+  border: 1px solid #bfdbfe;
+}
+
+.security-badge[data-mode='lockdown'] {
+  color: #991b1b;
+  background: #fef2f2;
+  border: 1px solid #fecaca;
 }
 

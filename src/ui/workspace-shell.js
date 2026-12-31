@@ -7,10 +7,14 @@ import {
 } from '../app/config.js';
 import { TOOL_DEFINITIONS } from '../tools/tool-constants.js';
 import { sanitizeBoardTitle, normalizeRoomId, isValidColor } from '../utils/validation.js';
+import { COLLABORATOR_COLORS } from '../collaboration/awareness.js';
 import { el, clearChildren } from '../utils/dom.js';
 import { createIcon } from './icons.js';
 import { DialogFocusController } from './dialog-focus.js';
 import brandMarkUrl from '../../assets/icons/nym-board-mark.svg';
+
+const ALLOWLISTED_SWATCH_COLORS = new Set([...STROKE_PALETTE, ...FILL_PALETTE]);
+const ALLOWLISTED_PEER_COLORS = new Set([...STROKE_PALETTE, ...COLLABORATOR_COLORS]);
 
 /**
  * Builds and synchronizes the NYM Board hybrid workspace chrome.
@@ -152,6 +156,16 @@ export class WorkspaceShell {
       [createIcon('download'), el('span', { className: 'export-btn__label', text: 'Export' })],
     );
 
+    this.importJsonMenuBtn = el(
+      'button',
+      {
+        className: 'dropdown-item',
+        attrs: { type: 'button', role: 'menuitem' },
+        events: { click: () => this.fileImportInput.click() },
+      },
+      [createIcon('upload'), el('span', { text: 'Import JSON…' })],
+    );
+
     this.exportMenu = el(
       'div',
       {
@@ -179,15 +193,7 @@ export class WorkspaceShell {
           [createIcon('fileJson'), el('span', { text: 'Export JSON' })],
         ),
         el('div', { className: 'dropdown-sep', attrs: { role: 'separator' } }),
-        el(
-          'button',
-          {
-            className: 'dropdown-item',
-            attrs: { type: 'button', role: 'menuitem' },
-            events: { click: () => this.fileImportInput.click() },
-          },
-          [createIcon('upload'), el('span', { text: 'Import JSON…' })],
-        ),
+        this.importJsonMenuBtn,
       ],
     );
 
@@ -219,6 +225,11 @@ export class WorkspaceShell {
       [createIcon('share'), el('span', { text: 'Room' })],
     );
 
+    this.securityBadge = el('span', {
+      className: 'security-badge',
+      attrs: { hidden: true, 'aria-live': 'polite' },
+    });
+
     const topbar = el('header', { className: 'topbar', attrs: { role: 'banner' } }, [
       el('div', { className: 'topbar__left' }, [
         el('div', { className: 'brand' }, [
@@ -239,6 +250,7 @@ export class WorkspaceShell {
         el('span', { className: 'tagline-caption', text: TAGLINE }),
       ]),
       el('div', { className: 'topbar__right' }, [
+        this.securityBadge,
         this.saveStatusBtn,
         this.roomBadge,
         this.inspectorToggleBtn,
@@ -278,6 +290,36 @@ export class WorkspaceShell {
       },
     });
 
+    this._emptyEditHints = [
+      el(
+        'button',
+        {
+          className: 'hint-btn',
+          attrs: { type: 'button' },
+          events: { click: () => this.callbacks.onSelectTool('pen') },
+        },
+        [el('span', { text: 'Draw' }), el('kbd', { className: 'kbd', text: 'P' })],
+      ),
+      el(
+        'button',
+        {
+          className: 'hint-btn',
+          attrs: { type: 'button' },
+          events: { click: () => this.callbacks.onSelectTool('sticky') },
+        },
+        [el('span', { text: 'Sticky' }), el('kbd', { className: 'kbd', text: 'S' })],
+      ),
+      el(
+        'button',
+        {
+          className: 'hint-btn',
+          attrs: { type: 'button' },
+          events: { click: () => this.callbacks.onSelectTool('rect') },
+        },
+        [el('span', { text: 'Shape' }), el('kbd', { className: 'kbd', text: 'R' })],
+      ),
+    ];
+
     this.canvasEmpty = el(
       'div',
       {
@@ -291,33 +333,7 @@ export class WorkspaceShell {
           text: 'Select a tool on the left dock or start with a quick action below.',
         }),
         el('div', { className: 'canvas-empty__hints' }, [
-          el(
-            'button',
-            {
-              className: 'hint-btn',
-              attrs: { type: 'button' },
-              events: { click: () => this.callbacks.onSelectTool('pen') },
-            },
-            [el('span', { text: 'Draw' }), el('kbd', { className: 'kbd', text: 'P' })],
-          ),
-          el(
-            'button',
-            {
-              className: 'hint-btn',
-              attrs: { type: 'button' },
-              events: { click: () => this.callbacks.onSelectTool('sticky') },
-            },
-            [el('span', { text: 'Sticky' }), el('kbd', { className: 'kbd', text: 'S' })],
-          ),
-          el(
-            'button',
-            {
-              className: 'hint-btn',
-              attrs: { type: 'button' },
-              events: { click: () => this.callbacks.onSelectTool('rect') },
-            },
-            [el('span', { text: 'Shape' }), el('kbd', { className: 'kbd', text: 'R' })],
-          ),
+          ...this._emptyEditHints,
           el(
             'button',
             {
@@ -504,8 +520,8 @@ export class WorkspaceShell {
           type: 'button',
           title: `Set stroke ${color}`,
           'aria-label': `Set stroke color ${color}`,
-          style: `background-color: ${color};`,
         },
+        dataset: { swatchColor: color },
         events: { click: () => this.callbacks.onStyleChange({ strokeColor: color }) },
       }),
     );
@@ -571,8 +587,8 @@ export class WorkspaceShell {
           type: 'button',
           'aria-label': `Stroke color ${color}`,
           'aria-pressed': 'false',
-          style: `background-color: ${color};`,
         },
+        dataset: { swatchColor: color },
         events: { click: () => this.callbacks.onStyleChange({ strokeColor: color }) },
       });
       this._strokeSwatches.set(color, btn);
@@ -588,8 +604,8 @@ export class WorkspaceShell {
           type: 'button',
           'aria-label': isTransparent ? 'No fill' : `Fill color ${color}`,
           'aria-pressed': 'false',
-          style: isTransparent ? undefined : `background-color: ${color};`,
         },
+        dataset: isTransparent || !ALLOWLISTED_SWATCH_COLORS.has(color) ? undefined : { swatchColor: color },
         events: { click: () => this.callbacks.onStyleChange({ fillColor: color }) },
       });
       this._fillSwatches.set(color, btn);
@@ -1405,22 +1421,42 @@ export class WorkspaceShell {
 
   sync() {
     const state = this.appState.getSnapshot();
+    const isReadOnly = Boolean(state.isReadOnly);
 
     this.canvasStage.dataset.tool = state.activeTool;
+    this.canvasStage.dataset.readonly = String(isReadOnly);
+
+    if (state.isLockedDown) {
+      this.securityBadge.hidden = false;
+      this.securityBadge.dataset.mode = 'lockdown';
+      this.securityBadge.textContent = 'Locked Down';
+      this.securityBadge.title = 'Emergency security lockdown active (read-only)';
+    } else if (state.role === 'viewer') {
+      this.securityBadge.hidden = false;
+      this.securityBadge.dataset.mode = 'viewer';
+      this.securityBadge.textContent = 'View Only';
+      this.securityBadge.title = 'Read-only Viewer access';
+    } else {
+      this.securityBadge.hidden = true;
+    }
 
     for (const [toolId, button] of this._toolButtons.entries()) {
       button.setAttribute('aria-pressed', String(toolId === state.activeTool));
+      button.disabled = isReadOnly && toolId !== 'hand' && toolId !== 'select';
     }
 
     for (const [color, swatch] of this._strokeSwatches.entries()) {
       swatch.setAttribute('aria-pressed', String(color === state.strokeColor));
+      swatch.disabled = isReadOnly;
     }
 
     for (const [color, swatch] of this._fillSwatches.entries()) {
       swatch.setAttribute('aria-pressed', String(color === state.fillColor));
+      swatch.disabled = isReadOnly;
     }
 
     this.strokeWidthInput.value = String(state.strokeWidth);
+    this.strokeWidthInput.disabled = isReadOnly;
     this.strokeWidthValue.textContent = `${state.strokeWidth}px`;
 
     this.zoomReadout.textContent = `${Math.round(state.zoom * 100)}%`;
@@ -1436,6 +1472,7 @@ export class WorkspaceShell {
           ? 'Connected to collaborative room'
           : state.collabError || 'Room connection details';
 
+    this.titleInput.readOnly = isReadOnly;
     if (document.activeElement !== this.titleInput) {
       this.titleInput.value = state.boardTitle;
     }
@@ -1446,6 +1483,7 @@ export class WorkspaceShell {
 
     this.exportMenu.hidden = !state.exportMenuOpen;
     this.exportMenuBtn.setAttribute('aria-expanded', String(state.exportMenuOpen));
+    this.importJsonMenuBtn.disabled = isReadOnly;
 
     const selectedCount = (state.selectedIds || []).length;
     const hasSelection = selectedCount > 0;
@@ -1458,21 +1496,24 @@ export class WorkspaceShell {
     this.selBarCount.textContent =
       selectedCount === 1 ? '1 selected' : `${selectedCount} selected`;
 
-    this.deleteSelectedBtn.disabled = !hasSelection;
-    this.duplicateBtn.disabled = !hasSelection;
-    this.bringFrontBtn.disabled = !hasSelection;
-    this.sendBackBtn.disabled = !hasSelection;
-    this.selectionBar.hidden = !hasSelection || Boolean(state.editingObjectId);
+    this.deleteSelectedBtn.disabled = isReadOnly || !hasSelection;
+    this.duplicateBtn.disabled = isReadOnly || !hasSelection;
+    this.bringFrontBtn.disabled = isReadOnly || !hasSelection;
+    this.sendBackBtn.disabled = isReadOnly || !hasSelection;
+    this.selectionBar.hidden = isReadOnly || !hasSelection || Boolean(state.editingObjectId);
 
     const hasObjects = (state.objectCount || 0) > 0;
-    if (!hasObjects) {
+    if (!hasObjects || isReadOnly) {
       this._confirmClearBoard = false;
     }
-    this.clearBoardBtn.disabled = !hasObjects;
+    this.clearBoardBtn.disabled = isReadOnly || !hasObjects;
     this.clearBoardBtn.textContent = this._confirmClearBoard ? 'Confirm Clear Board?' : 'Clear Board';
     this.clearBoardBtn.classList.toggle('btn--danger', this._confirmClearBoard);
     this.clearBoardBtn.classList.toggle('btn--ghost', !this._confirmClearBoard);
 
+    for (const btn of this._emptyEditHints) {
+      btn.disabled = isReadOnly;
+    }
     this.canvasEmpty.hidden = hasObjects || Boolean(state.editingObjectId);
 
     const saveStatus = state.saveStatus || 'idle';
@@ -1590,13 +1631,15 @@ export class WorkspaceShell {
         : peer.transport === 'webrtc'
           ? 'WebRTC'
           : 'Tab';
-      const safeColor =
-        isValidColor(peer.color) && peer.color !== 'transparent' ? peer.color : '#2563eb';
+      const candidateColor =
+        isValidColor(peer.color) && peer.color !== 'transparent' ? peer.color.toLowerCase() : '#2563eb';
+      const safeColor = ALLOWLISTED_PEER_COLORS.has(candidateColor) ? candidateColor : '#2563eb';
       this.roomParticipantsList.append(
         el('span', { className: 'participant-chip', attrs: { role: 'listitem' } }, [
           el('span', {
             className: 'participant-chip__dot',
-            attrs: { style: `background-color: ${safeColor};`, 'aria-hidden': 'true' },
+            attrs: { 'aria-hidden': 'true' },
+            dataset: { peerColor: safeColor },
           }),
           el('span', { text: peer.name }),
           el('span', { className: 'participant-chip__meta', text: meta }),

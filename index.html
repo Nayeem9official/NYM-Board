@@ -10,6 +10,18 @@
     <meta property="og:type" content="website" />
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="theme-color" content="#16191f" />
+    <meta name="referrer" content="no-referrer" />
+    <!--
+      Hardened CSP Policy for static GitHub Pages deployment:
+      - default-src 'self', script-src 'self', style-src 'self', img-src 'self': zero inline scripts, zero inline styles, zero data:/blob: image URIs.
+      - connect-src strictly pinned to 'self' and the explicit production signaling Worker origin (wildcards and localhost removed from prod HTML).
+      - form-action 'none', object-src 'none', base-uri 'none' prevent form hijacking, plugins, and base-tag injection.
+      - Note: frame-ancestors cannot be enforced via <meta> CSP (browsers ignore it in <meta>); GitHub Pages static hosting does not support custom HTTP response headers, so framing protection (X-Frame-Options / frame-ancestors) requires a Cloudflare/CDN reverse proxy in front of GitHub Pages.
+    -->
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self' wss://nym-board-signaling.nym-tech.workers.dev https://nym-board-signaling.nym-tech.workers.dev; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none';"
+    />
     <link rel="icon" type="image/svg+xml" href="./assets/icons/nym-board-mark.svg" />
     <link rel="stylesheet" href="./assets/css/tokens.css" />
     <link rel="stylesheet" href="./assets/css/base.css" />

@@ -89,12 +89,20 @@ export class InteractionController {
     this.syncSelectionOverlay();
   }
 
+  _setCursor(cursor) {
+    if (!cursor) {
+      delete this.canvas.dataset.cursor;
+    } else {
+      this.canvas.dataset.cursor = cursor;
+    }
+  }
+
   setSpacePressed(pressed) {
     this._spacePressed = Boolean(pressed);
     if (this._spacePressed) {
-      this.canvas.style.cursor = 'grab';
+      this._setCursor('grab');
     } else if (!this._mode) {
-      this.canvas.style.cursor = '';
+      this._setCursor('');
     }
   }
 
@@ -192,7 +200,12 @@ export class InteractionController {
       this._mode = 'pan';
       this._gesture = { lastScreen: screenPt };
       this.callbacks.onSetPanning(true);
-      this.canvas.style.cursor = 'grabbing';
+      this._setCursor('grabbing');
+      return;
+    }
+
+    if (this.docStore.isReadOnly()) {
+      this.callbacks.onReadOnlyBlocked?.();
       return;
     }
 
@@ -276,7 +289,7 @@ export class InteractionController {
         baseRotation: target.rotation || 0,
         preview: null,
       };
-      this.canvas.style.cursor = 'grabbing';
+      this._setCursor('grabbing');
       return;
     }
 
@@ -290,7 +303,7 @@ export class InteractionController {
         originals: selectedObjects.map((obj) => structuredClone(obj)),
         previews: null,
       };
-      this.canvas.style.cursor = getCursorForHandle(hitHandle) || 'default';
+      this._setCursor(getCursorForHandle(hitHandle) || 'default');
       return;
     }
 
@@ -327,7 +340,7 @@ export class InteractionController {
         originals: moveOriginals,
         previews: null,
       };
-      this.canvas.style.cursor = 'move';
+      this._setCursor('move');
       return;
     }
 
@@ -525,6 +538,9 @@ export class InteractionController {
   }
 
   _eraseAt(worldPt) {
+    if (this.docStore.isReadOnly()) {
+      return;
+    }
     const hit = hitTestTopObject(worldPt, this.docStore.getAllObjects(), this.viewport.zoom);
     if (hit && !this._gesture.erasedIds.has(hit.id)) {
       this._gesture.erasedIds.add(hit.id);
@@ -549,7 +565,11 @@ export class InteractionController {
   _updateHover(worldPt) {
     const activeTool = this.appState.get('activeTool');
     if (activeTool === TOOLS.HAND || this._spacePressed) {
-      this.canvas.style.cursor = 'grab';
+      this._setCursor('grab');
+      return;
+    }
+    if (this.docStore.isReadOnly()) {
+      this._setCursor('default');
       return;
     }
 
@@ -557,7 +577,7 @@ export class InteractionController {
       const selectedObjects = this._getSelectedObjects();
       const handle = hitTestHandle(worldPt, selectedObjects, this.viewport.zoom);
       if (handle) {
-        this.canvas.style.cursor = getCursorForHandle(handle) || 'default';
+        this._setCursor(getCursorForHandle(handle) || 'default');
         this.renderer.setOverlay({ hoveredObject: null });
         this._hoveredId = null;
         return;
@@ -565,7 +585,7 @@ export class InteractionController {
 
       const hit = hitTestTopObject(worldPt, this.docStore.getAllObjects(), this.viewport.zoom);
       const nextHoverId = hit ? hit.id : null;
-      this.canvas.style.cursor = hit ? 'move' : 'default';
+      this._setCursor(hit ? 'move' : 'default');
       if (nextHoverId !== this._hoveredId) {
         this._hoveredId = nextHoverId;
         const isSelected = hit && (this.appState.get('selectedIds') || []).includes(hit.id);
@@ -577,7 +597,7 @@ export class InteractionController {
     if (activeTool === TOOLS.ERASER) {
       const hit = hitTestTopObject(worldPt, this.docStore.getAllObjects(), this.viewport.zoom);
       const nextHoverId = hit ? hit.id : null;
-      this.canvas.style.cursor = hit ? 'crosshair' : 'default';
+      this._setCursor(hit ? 'crosshair' : 'default');
       if (nextHoverId !== this._hoveredId) {
         this._hoveredId = nextHoverId;
         this.renderer.setOverlay({ hoveredObject: hit, eraserMode: true });
@@ -589,7 +609,7 @@ export class InteractionController {
       this._hoveredId = null;
       this.renderer.setOverlay({ hoveredObject: null, eraserMode: false });
     }
-    this.canvas.style.cursor = activeTool === TOOLS.TEXT ? 'text' : 'crosshair';
+    this._setCursor(activeTool === TOOLS.TEXT ? 'text' : 'crosshair');
   }
 
   _handlePointerUp(event) {
@@ -618,7 +638,7 @@ export class InteractionController {
 
     if (mode === 'pan') {
       this.callbacks.onSetPanning(false);
-      this.canvas.style.cursor = this._spacePressed ? 'grab' : '';
+      this._setCursor(this._spacePressed ? 'grab' : '');
       return;
     }
 
@@ -662,7 +682,7 @@ export class InteractionController {
     if ((mode === 'move' || mode === 'resize') && gesture?.previews?.length) {
       this.docStore.updateObjects(gesture.previews);
       this.renderer.setOverlay({ previewOverrides: null });
-      this.canvas.style.cursor = '';
+      this._setCursor('');
       return;
     }
 
@@ -671,7 +691,7 @@ export class InteractionController {
         { id: gesture.targetId, patch: { rotation: gesture.preview } },
       ]);
       this.renderer.setOverlay({ previewOverrides: null });
-      this.canvas.style.cursor = '';
+      this._setCursor('');
       return;
     }
 
@@ -681,10 +701,14 @@ export class InteractionController {
     }
 
     this.renderer.setOverlay({ previewOverrides: null, draftObject: null, marquee: null });
-    this.canvas.style.cursor = '';
+    this._setCursor('');
   }
 
   _handleDoubleClick(event) {
+    if (this.docStore.isReadOnly()) {
+      this.callbacks.onReadOnlyBlocked?.();
+      return;
+    }
     if (this.appState.get('activeTool') !== TOOLS.SELECT) {
       return;
     }
