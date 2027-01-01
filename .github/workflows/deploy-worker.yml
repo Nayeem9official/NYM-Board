@@ -107,7 +107,7 @@ jobs:
           ALLOWED_ORIGINS: https://nym-board.pages.dev,https://nayeem9official.github.io
           # Allow Cloudflare edge/Durable Object propagation right after deploy before failing hard.
           SMOKE_RETRY_ATTEMPTS: '12'
-          SMOKE_RETRY_DELAY_MS: '5000'
+          SMOKE_RETRY_DELAY_MS: '2000'
         run: |
           set -euo pipefail
           TARGET_URL="${INPUT_URL:-$DEFAULT_WORKER_URL}"

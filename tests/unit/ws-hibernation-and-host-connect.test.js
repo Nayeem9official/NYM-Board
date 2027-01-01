@@ -405,10 +405,10 @@ describe('Live WebSocket Hibernation Resumption, Host Auto-Connect & Server Key 
 
     await vi.waitFor(() => {
       expect(session.getStatus().mode).toBe('connected');
+      expect(session.security.getSessionTicketEnvelope()).not.toBe('');
     });
     expect(session.getStatus().label).toBe('Room ready');
     expect(session.security.getServerKeyStatus().pinned).toBe(true);
-    expect(session.security.getSessionTicketEnvelope()).not.toBe('');
 
     // Simulate unexpected WebSocket disconnect (code 1006) -> reconnect MUST send ticket= instead of replaying invite=!
     clientWs._emit('close', { code: 1006, reason: 'Drop' });

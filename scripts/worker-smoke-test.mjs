@@ -1,18 +1,19 @@
 import WebSocket from 'ws';
 
-const DEFAULT_ALLOWED_ORIGINS = 'https://nym-board.pages.dev,https://nayeem9official.github.io';
-const PEER_ID = 'peer_smoke_1';
-const ROOM_ID = 'qa-smoke-01';
-const TIMEOUT_MS = 10000;
+export const DEFAULT_ALLOWED_ORIGINS = 'https://nym-board.pages.dev,https://nayeem9official.github.io';
+export const PEER_ID = 'peer_smoke_1';
+export const ROOM_ID = 'qa-smoke-01';
 
-const DEFAULT_RETRY_ATTEMPTS = 1;
-const DEFAULT_RETRY_DELAY_MS = 5000;
+// Strict per-request timeout (10 seconds) and retry configuration
+export const REQUEST_TIMEOUT_MS = 10000;
+export const DEFAULT_RETRY_ATTEMPTS = 3;
+export const DEFAULT_RETRY_DELAY_MS = 2000;
 
-function sleep(ms) {
+export function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function parsePositiveInt(rawValue, fallback) {
+export function parsePositiveInt(rawValue, fallback) {
   if (rawValue === undefined || rawValue === null || String(rawValue).trim() === '') {
     return fallback;
   }
@@ -20,18 +21,23 @@ function parsePositiveInt(rawValue, fallback) {
   return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback;
 }
 
-function fail(message) {
+export function fail(message) {
   console.error(`FAIL  ${message}`);
   process.exit(1);
 }
 
-async function checkHttpStatus(
+export async function checkHttpStatus(
   label,
   url,
   expectedStatus,
   headers = {},
   expectJson = null,
-  { retryAttempts = 1, retryDelayMs = DEFAULT_RETRY_DELAY_MS, retryOnStatuses = [] } = {},
+  {
+    retryAttempts = DEFAULT_RETRY_ATTEMPTS,
+    retryDelayMs = DEFAULT_RETRY_DELAY_MS,
+    retryOnStatuses = [502, 503, 504],
+    timeoutMs = REQUEST_TIMEOUT_MS,
+  } = {},
 ) {
   const maxAttempts = Math.max(1, retryAttempts);
   const retryable = new Set(retryOnStatuses);
@@ -42,12 +48,17 @@ async function checkHttpStatus(
     let contentType = '';
 
     try {
-      response = await fetch(url, { headers });
+      const signal = typeof AbortSignal?.timeout === 'function'
+        ? AbortSignal.timeout(timeoutMs)
+        : undefined;
+      response = await fetch(url, { headers, signal });
       contentType = response.headers.get('content-type') || '';
       body = await response.text();
     } catch (err) {
       if (attempt < maxAttempts) {
-        console.log(`WAIT  ${label} -> network error (${err?.message || err}) (attempt ${attempt}/${maxAttempts}), retrying in ${retryDelayMs}ms...`);
+        console.log(
+          `WAIT  ${label} -> network/transient error (${err?.message || err}) (attempt ${attempt}/${maxAttempts}), retrying in ${retryDelayMs}ms...`,
+        );
         await sleep(retryDelayMs);
         continue;
       }
@@ -55,7 +66,7 @@ async function checkHttpStatus(
     }
 
     if (response.status !== expectedStatus) {
-      if (attempt < maxAttempts && retryable.has(response.status)) {
+      if (attempt < maxAttempts && (retryable.has(response.status) || response.status >= 500)) {
         console.log(
           `WAIT  ${label} -> HTTP ${response.status} (expected ${expectedStatus}, Content-Type: ${contentType || '(missing)'}) (attempt ${attempt}/${maxAttempts}), retrying in ${retryDelayMs}ms...`,
         );
@@ -109,49 +120,114 @@ async function checkHttpStatus(
   return null;
 }
 
-function checkWsStatus(label, wsUrl, origin, expectedStatus) {
+export function runSingleWsAttempt(
+  label,
+  wsUrl,
+  origin,
+  expectedStatus,
+  timeoutMs = REQUEST_TIMEOUT_MS,
+  WebSocketImpl = WebSocket,
+) {
   return new Promise((resolve, reject) => {
     let settled = false;
-    const finish = (err) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      if (err) reject(err);
-      else resolve();
+    let ws = null;
+    let timer = null;
+
+    const cleanup = () => {
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      if (ws) {
+        try {
+          ws.close();
+        } catch {}
+        try {
+          ws.terminate();
+        } catch {}
+      }
     };
 
-    const ws = new WebSocket(wsUrl, {
-      headers: origin ? { Origin: origin } : {},
-      handshakeTimeout: TIMEOUT_MS,
-    });
-
-    const timer = setTimeout(() => {
-      ws.terminate();
-      finish(new Error(`${label} timed out.`));
-    }, TIMEOUT_MS);
-
-    ws.on('unexpected-response', (_req, res) => {
-      console.log(`${res.statusCode === expectedStatus ? 'PASS' : 'FAIL'}  ${label} -> HTTP ${res.statusCode} (expected ${expectedStatus})`);
-      res.resume();
-      if (res.statusCode === expectedStatus) {
-        finish();
-      } else {
-        finish(new Error(`${label} expected HTTP ${expectedStatus}, got ${res.statusCode}`));
+    const finish = (err, result = null) => {
+      if (settled) return;
+      settled = true;
+      try {
+        if (err) reject(err);
+        else resolve(result);
+      } finally {
+        cleanup();
       }
-    });
+    };
 
-    ws.on('open', () => {
-      ws.close();
-      finish(new Error(`${label} unexpectedly opened a WebSocket without failing HTTP ${expectedStatus}.`));
-    });
+    try {
+      ws = new WebSocketImpl(wsUrl, {
+        headers: origin ? { Origin: origin } : {},
+        handshakeTimeout: timeoutMs,
+      });
 
-    ws.on('error', (err) => {
-      finish(new Error(`Unexpected WebSocket error during ${label}: ${err.message}`));
-    });
+      timer = setTimeout(() => {
+        finish(new Error(`${label} timed out after ${timeoutMs}ms.`));
+      }, timeoutMs);
+
+      ws.on('unexpected-response', (_req, res) => {
+        const statusCode = res.statusCode;
+        try {
+          res.resume();
+        } catch {}
+        if (statusCode === expectedStatus) {
+          console.log(`PASS  ${label} -> HTTP ${statusCode} (expected ${expectedStatus})`);
+          finish(null, statusCode);
+        } else {
+          console.log(`FAIL  ${label} -> HTTP ${statusCode} (expected ${expectedStatus})`);
+          finish(new Error(`${label} expected HTTP ${expectedStatus}, got ${statusCode}`));
+        }
+      });
+
+      ws.on('open', () => {
+        finish(new Error(`${label} unexpectedly opened a WebSocket without failing HTTP ${expectedStatus}.`));
+      });
+
+      ws.on('error', (err) => {
+        finish(err);
+      });
+    } catch (err) {
+      finish(err);
+    }
   });
 }
 
-async function main() {
+export async function checkWsStatus(
+  label,
+  wsUrl,
+  origin,
+  expectedStatus,
+  {
+    retryAttempts = DEFAULT_RETRY_ATTEMPTS,
+    retryDelayMs = DEFAULT_RETRY_DELAY_MS,
+    timeoutMs = REQUEST_TIMEOUT_MS,
+    WebSocketImpl = WebSocket,
+  } = {},
+) {
+  const maxAttempts = Math.max(1, retryAttempts);
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    try {
+      return await runSingleWsAttempt(label, wsUrl, origin, expectedStatus, timeoutMs, WebSocketImpl);
+    } catch (err) {
+      if (attempt < maxAttempts) {
+        console.log(
+          `WAIT  ${label} -> transient error (${err?.message || err}) (attempt ${attempt}/${maxAttempts}), retrying in ${retryDelayMs}ms...`,
+        );
+        await sleep(retryDelayMs);
+        continue;
+      }
+      fail(`${label} failed after ${maxAttempts} attempt(s): ${err?.message || err}`);
+    }
+  }
+  return null;
+}
+
+export async function main() {
   const rawUrl = (process.env.TARGET_URL || process.argv[2] || '').trim().replace(/\/+$/, '');
   const rawOrigins = process.env.ALLOWED_ORIGINS || process.env.ALLOWED_ORIGIN || DEFAULT_ALLOWED_ORIGINS;
   const allowedOrigins = rawOrigins
@@ -181,12 +257,14 @@ async function main() {
   const wsProtocol = parsed.protocol === 'https:' ? 'wss:' : 'ws:';
   const wsUrl = `${wsProtocol}//${parsed.host}/ws?room=${ROOM_ID}&peerId=${PEER_ID}`;
 
-  const retryAttempts = parsePositiveInt(process.env.SMOKE_RETRY_ATTEMPTS, DEFAULT_RETRY_ATTEMPTS);
+  // Allow Cloudflare edge/Durable Object propagation right after deploy before failing hard
+  const retryAttempts = parsePositiveInt(process.env.SMOKE_RETRY_ATTEMPTS, 12);
   const retryDelayMs = parsePositiveInt(process.env.SMOKE_RETRY_DELAY_MS, DEFAULT_RETRY_DELAY_MS);
   const readinessRetry = {
     retryAttempts,
     retryDelayMs,
     retryOnStatuses: [404, 426, 502, 503, 504],
+    timeoutMs: REQUEST_TIMEOUT_MS,
   };
 
   await checkHttpStatus(
@@ -238,8 +316,17 @@ async function main() {
   }
 
   console.log('ALL_SMOKE_TESTS_PASSED');
+  process.exit(0);
 }
 
-main().catch((err) => {
-  fail(err?.message || String(err));
-});
+const isDirectRun =
+  process.argv[1] &&
+  (process.argv[1].endsWith('worker-smoke-test.mjs') ||
+    process.argv[1].endsWith('worker-smoke-test'));
+
+if (isDirectRun) {
+  main().catch((err) => {
+    fail(err?.message || String(err));
+  });
+}
+
