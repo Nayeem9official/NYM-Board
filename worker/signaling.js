@@ -49,6 +49,7 @@ import {
   AI_RATE_LIMIT_MAX,
   AI_RATE_LIMIT_WINDOW_MS,
   AI_MODEL_NAME,
+  AI_MAX_TOKENS,
   MAX_AI_PROMPT_LENGTH,
   MAX_AI_REQUEST_BYTES,
   MAX_AI_RESPONSE_CHARS,
@@ -305,6 +306,45 @@ function cleanAiMermaidOutput(rawOutput) {
   return body.slice(0, MAX_AI_RESPONSE_CHARS);
 }
 
+function classifyAiUpstreamError(err) {
+  const status = Number(err?.status || err?.statusCode || 0);
+  const msg = String(err?.message || '').toLowerCase();
+  const code = String(err?.code || '');
+  const isQuotaError =
+    status === 429 ||
+    code === '3036' ||
+    code === '4006' ||
+    /\b(429|quota|neuron|daily limit|rate limit|exceeded)\b/.test(msg);
+  if (isQuotaError) {
+    return {
+      status: 429,
+      error:
+        'Daily AI diagram limit reached. You can still paste Mermaid syntax manually in the Import Mermaid tab.',
+      headers: { 'Retry-After': '3600' },
+    };
+  }
+  const isUnavailable =
+    status === 503 ||
+    status === 504 ||
+    err?.name === 'AbortError' ||
+    err?.name === 'TimeoutError' ||
+    /\b(503|504|unavailable|timeout|capacity|overloaded|model not found)\b/.test(msg);
+  if (isUnavailable) {
+    return {
+      status: 503,
+      error:
+        'AI diagram generator is temporarily unavailable. Please paste Mermaid syntax manually in the Import Mermaid tab.',
+      headers: {},
+    };
+  }
+  return {
+    status: 502,
+    error:
+      'Diagram generation failed. Try again shortly or paste Mermaid syntax manually in the Import Mermaid tab.',
+    headers: {},
+  };
+}
+
 export async function handleGenerateDiagram(request, env, corsHeaders = {}) {
   if (request.method !== 'POST') {
     return withCorsHeaders(jsonResponse({ error: 'Method not allowed. Use POST.' }, 405), corsHeaders);
@@ -375,7 +415,7 @@ export async function handleGenerateDiagram(request, env, corsHeaders = {}) {
           content: validation.prompt,
         },
       ],
-      max_tokens: 512,
+      max_tokens: AI_MAX_TOKENS,
       temperature: 0.2,
     });
 
@@ -387,7 +427,7 @@ export async function handleGenerateDiagram(request, env, corsHeaders = {}) {
     if (!mermaid || !/^(?:flowchart|graph)\s+(?:TD|TB|BT|LR|RL)\b/i.test(mermaid)) {
       return withCorsHeaders(
         jsonResponse(
-          { error: 'AI did not return a valid Mermaid flowchart. Try rephrasing your prompt.' },
+          { error: 'AI did not return a valid Mermaid flowchart. Try rephrasing your prompt or paste Mermaid manually.' },
           502,
         ),
         corsHeaders,
@@ -398,9 +438,10 @@ export async function handleGenerateDiagram(request, env, corsHeaders = {}) {
       jsonResponse({ ok: true, model: AI_MODEL_NAME, mermaid }, 200),
       corsHeaders,
     );
-  } catch {
+  } catch (err) {
+    const classified = classifyAiUpstreamError(err);
     return withCorsHeaders(
-      jsonResponse({ error: 'Diagram generation failed. Please try again shortly.' }, 502),
+      jsonResponse({ error: classified.error }, classified.status, classified.headers),
       corsHeaders,
     );
   }

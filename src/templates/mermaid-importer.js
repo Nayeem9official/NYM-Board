@@ -7,7 +7,7 @@ export const MAX_MERMAID_NODES = 60;
 export const MAX_MERMAID_EDGES = 120;
 
 const HEADER_PATTERN = /^(?:flowchart|graph)\s+(TD|TB|BT|LR|RL)\b/i;
-const EDGE_OP_PATTERN = /^(?:--+>|\.-+>|\.-+>|==+>|-->|-\.->|==>|--\s+[^-]+\s+-->|---+)/;
+const EDGE_OP_PATTERN = /^(?:--+>|\.-+>|==+>|-->|-\.->|==>|--\s+[^-]+\s+-->|---+)/;
 const NODE_ID_PATTERN = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,47}/;
 
 function cleanLabel(raw) {

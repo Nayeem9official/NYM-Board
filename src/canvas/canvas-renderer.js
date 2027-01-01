@@ -117,6 +117,7 @@ export class CanvasRenderer {
       alignmentGuides: [],
       quickCreateHovered: null,
       isDragging: false,
+      isFollowing: false,
       showQuickCreate: true,
     };
     this.lastRenderStats = {
@@ -144,7 +145,13 @@ export class CanvasRenderer {
   setOverlay(patch) {
     const keys = Object.keys(patch || {});
     this._overlay = { ...this._overlay, ...patch };
-    const overlayOnlyKeys = new Set(['remoteCursors', 'alignmentGuides', 'quickCreateHovered', 'isDragging']);
+    const overlayOnlyKeys = new Set([
+      'remoteCursors',
+      'alignmentGuides',
+      'quickCreateHovered',
+      'isDragging',
+      'isFollowing',
+    ]);
     const isOverlayOnly = keys.length > 0 && keys.every((k) => overlayOnlyKeys.has(k));
     if (isOverlayOnly && this.overlayCtx) {
       this.requestCursorRender();
@@ -316,10 +323,14 @@ export class CanvasRenderer {
     const cursors = this._overlay.remoteCursors;
     const hasCursors = Array.isArray(cursors) && cursors.length > 0;
     const hasTrails = this._laserTrails.size > 0;
-    const guides = this._overlay.alignmentGuides;
+    const isReadOnly = Boolean(this.docStore?.isReadOnly?.());
+    const isFollowing = Boolean(this._overlay.isFollowing);
+    const guides = isFollowing || isReadOnly ? [] : this._overlay.alignmentGuides;
     const hasGuides = Array.isArray(guides) && guides.length > 0;
     const selectedIds = this._overlay.selectedIds || [];
     const showQuickCreate = Boolean(
+      !isReadOnly &&
+      !isFollowing &&
       this._overlay.showQuickCreate &&
       !this._overlay.isDragging &&
       !this._overlay.draftObject &&
@@ -490,6 +501,8 @@ export class CanvasRenderer {
 
     if (!this.overlayCtx) {
       if (
+        !this.docStore?.isReadOnly?.() &&
+        !this._overlay.isFollowing &&
         this._overlay.showQuickCreate &&
         !this._overlay.isDragging &&
         !this._overlay.draftObject &&

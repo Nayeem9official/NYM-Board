@@ -20,10 +20,11 @@ const ROTATE_HANDLE_OFFSET_PX = 28;
 const HANDLE_HIT_RADIUS_PX = 10;
 const LINE_HIT_TOLERANCE_PX = 8;
 export const QUICK_CREATE_GAP_PX = 160;
-const QUICK_CREATE_OFFSET_PX = 30;
-const QUICK_CREATE_TOP_OFFSET_PX = 52;
+const QUICK_CREATE_OFFSET_PX = 34;
+const QUICK_CREATE_TOP_OFFSET_PX = 62;
 const QUICK_CREATE_RADIUS_PX = 10;
-const QUICK_CREATE_HIT_RADIUS_PX = 14;
+const QUICK_CREATE_HIT_RADIUS_PX = 15;
+const QUICK_CREATE_TOUCH_HIT_RADIUS_PX = 22;
 
 export function estimateTextSize(text = '', fontSize = 18) {
   const lines = String(text || ' ').split('\n');
@@ -269,7 +270,7 @@ export function getQuickCreateHandles(obj, zoom = 1) {
   });
 }
 
-export function hitTestQuickCreateHandle(worldPt, selectedObjects, zoom = 1) {
+export function hitTestQuickCreateHandle(worldPt, selectedObjects, zoom = 1, { touch = false } = {}) {
   if (!worldPt || !Array.isArray(selectedObjects) || selectedObjects.length !== 1) {
     return null;
   }
@@ -277,7 +278,8 @@ export function hitTestQuickCreateHandle(worldPt, selectedObjects, zoom = 1) {
   if (!isQuickCreateEligible(target)) {
     return null;
   }
-  const hitRadius = QUICK_CREATE_HIT_RADIUS_PX / Math.max(0.1, zoom);
+  const baseRadius = touch ? QUICK_CREATE_TOUCH_HIT_RADIUS_PX : QUICK_CREATE_HIT_RADIUS_PX;
+  const hitRadius = baseRadius / Math.max(0.1, zoom);
   const handles = getQuickCreateHandles(target, zoom);
   let best = null;
   for (const h of handles) {
@@ -864,4 +866,57 @@ export function computeSmartAlignmentGuides(
     guides,
   };
 }
+
+/**
+ * Computes a subtly cascaded world insertion point when existing board objects
+ * already occupy the exact requested center, preventing invisible exact stacking.
+ */
+export function computeCascadedInsertCenter(
+  baseCenter,
+  existingObjects = [],
+  { stepPx = 36, maxSteps = 6, matchTolerancePx = 12 } = {},
+) {
+  const bx = Number(baseCenter?.x) || 0;
+  const by = Number(baseCenter?.y) || 0;
+  if (!Array.isArray(existingObjects) || existingObjects.length === 0) {
+    return { x: bx, y: by };
+  }
+
+  // Track exact bounding-box centers of top-level frames and single shapes near the target
+  const existingCenters = [];
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const obj of existingObjects) {
+    if (!obj) continue;
+    const b = getObjectBounds(obj);
+    if (!b) continue;
+    if (obj.type === 'frame') {
+      existingCenters.push({ x: b.cx, y: b.cy });
+    }
+    minX = Math.min(minX, b.minX);
+    minY = Math.min(minY, b.minY);
+    maxX = Math.max(maxX, b.maxX);
+    maxY = Math.max(maxY, b.maxY);
+  }
+  if (Number.isFinite(minX)) {
+    existingCenters.push({ x: (minX + maxX) / 2, y: (minY + maxY) / 2 });
+  }
+
+  const isOccupied = (cx, cy) =>
+    existingCenters.some(
+      (pt) => Math.abs(pt.x - cx) <= matchTolerancePx && Math.abs(pt.y - cy) <= matchTolerancePx,
+    );
+
+  for (let step = 0; step < maxSteps; step += 1) {
+    const cx = bx + step * stepPx;
+    const cy = by + step * stepPx;
+    if (!isOccupied(cx, cy)) {
+      return { x: cx, y: cy };
+    }
+  }
+  return { x: bx + maxSteps * stepPx, y: by + maxSteps * stepPx };
+}
+
 

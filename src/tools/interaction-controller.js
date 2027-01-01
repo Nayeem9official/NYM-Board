@@ -141,6 +141,8 @@ export class InteractionController {
   setDocStore(nextDocStore) {
     this._cancelActiveGesture();
     this._hoveredId = null;
+    this._hoveredQuickDir = null;
+    this._enteredGroupId = null;
     this.docStore = nextDocStore;
     this.syncSelectionOverlay();
   }
@@ -164,11 +166,17 @@ export class InteractionController {
 
   syncSelectionOverlay() {
     const activeTool = this.appState.get('activeTool');
+    const isFollowing = Boolean(this.appState.get('followingPeerId'));
+    if (activeTool !== TOOLS.SELECT) {
+      this._enteredGroupId = null;
+      this._hoveredQuickDir = null;
+    }
     this.renderer.setOverlay({
       selectedIds: this.appState.get('selectedIds'),
       eraserMode: activeTool === TOOLS.ERASER,
       showSnapAnchors: activeTool === TOOLS.ARROW || activeTool === TOOLS.LINE,
-      showQuickCreate: activeTool === TOOLS.SELECT && !this.docStore.isReadOnly(),
+      showQuickCreate: activeTool === TOOLS.SELECT && !this.docStore.isReadOnly() && !isFollowing,
+      isFollowing,
       quickCreateHovered: null,
       activeAnchor: null,
     });
@@ -207,6 +215,7 @@ export class InteractionController {
     const midY = (pts[0].y + pts[1].y) / 2;
     const dist = Math.max(1, Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y));
     this._pinchState = { midX, midY, dist, startZoom: this.viewport.zoom };
+    this.renderer.setOverlay({ isDragging: true, alignmentGuides: [], quickCreateHovered: null });
     return true;
   }
 
@@ -271,6 +280,7 @@ export class InteractionController {
       this._gesture = { lastScreen: screenPt };
       this.callbacks.onSetPanning(true);
       this._setCursor('grabbing');
+      this.renderer.setOverlay({ isDragging: true, alignmentGuides: [], quickCreateHovered: null });
       return;
     }
 
@@ -382,9 +392,13 @@ export class InteractionController {
     const selectedObjects = this._getSelectedObjects();
     const anySelectedLocked = selectedObjects.some((obj) => obj.locked);
 
+    const isFollowing = Boolean(this.appState.get('followingPeerId'));
+
     // Quick-create '+' connector handle on a single selected unlocked shape/sticky
-    if (selectedObjects.length === 1 && !anySelectedLocked) {
-      const quickDir = hitTestQuickCreateHandle(worldPt, selectedObjects, this.viewport.zoom);
+    if (selectedObjects.length === 1 && !anySelectedLocked && !isFollowing) {
+      const quickDir = hitTestQuickCreateHandle(worldPt, selectedObjects, this.viewport.zoom, {
+        touch: event.pointerType === 'touch',
+      });
       if (quickDir) {
         const pair = createQuickCreatePair(selectedObjects[0], quickDir);
         if (pair) {
@@ -718,7 +732,7 @@ export class InteractionController {
       const arrowUpdates = getConnectedArrowUpdates(previews, allObjects);
       for (const update of arrowUpdates) {
         const arrowObj = this.docStore.getObject(update.id);
-        if (arrowObj) {
+        if (arrowObj && !arrowObj.locked) {
           previews.set(update.id, { ...arrowObj, ...update.patch });
           entries.push(update);
         }
@@ -746,7 +760,7 @@ export class InteractionController {
       const arrowUpdates = getConnectedArrowUpdates(previews, allObjects);
       for (const update of arrowUpdates) {
         const arrowObj = this.docStore.getObject(update.id);
-        if (arrowObj) {
+        if (arrowObj && !arrowObj.locked) {
           previews.set(update.id, { ...arrowObj, ...update.patch });
           entries.push(update);
         }
@@ -914,7 +928,7 @@ export class InteractionController {
     if (activeTool === TOOLS.SELECT) {
       const selectedObjects = this._getSelectedObjects();
       const quickDir =
-        selectedObjects.length === 1
+        selectedObjects.length === 1 && !this.appState.get('followingPeerId')
           ? hitTestQuickCreateHandle(worldPt, selectedObjects, this.viewport.zoom)
           : null;
       if (quickDir) {
@@ -991,6 +1005,7 @@ export class InteractionController {
 
     if (this._pinchState && this._activePointers.size < 2) {
       this._pinchState = null;
+      this.renderer.setOverlay({ isDragging: false, alignmentGuides: [] });
       return;
     }
 
@@ -1005,6 +1020,7 @@ export class InteractionController {
 
     if (mode === 'pan') {
       this.callbacks.onSetPanning(false);
+      this.renderer.setOverlay({ isDragging: false, alignmentGuides: [] });
       this._setCursor(this._spacePressed ? 'grab' : '');
       return;
     }

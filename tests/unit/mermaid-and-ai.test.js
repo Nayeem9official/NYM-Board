@@ -14,6 +14,7 @@ import { DocStore } from '../../src/collaboration/doc-store.js';
 import { RoomApiClient } from '../../src/networking/room-api-client.js';
 import workerEntry, { handleGenerateDiagram, validateAiPrompt } from '../../worker/signaling.js';
 import {
+  AI_MAX_TOKENS,
   AI_MODEL_NAME,
   AI_RATE_LIMIT_MAX,
   MAX_AI_PROMPT_LENGTH,
@@ -275,10 +276,11 @@ describe('Workers AI /api/generate-diagram validation and endpoint', () => {
     expect(aiRun).toHaveBeenCalledWith(
       AI_MODEL_NAME,
       expect.objectContaining({
-        max_tokens: 512,
+        max_tokens: AI_MAX_TOKENS,
         temperature: 0.2,
       }),
     );
+    expect(AI_MAX_TOKENS).toBeLessThanOrEqual(350);
 
     const data = await okRes.json();
     expect(data).toEqual({

@@ -22,6 +22,7 @@ export const API_RATE_LIMIT_WINDOW_MS = 10000;
 export const AI_RATE_LIMIT_MAX = 8;
 export const AI_RATE_LIMIT_WINDOW_MS = 60000;
 export const AI_MODEL_NAME = '@cf/meta/llama-3.1-8b-instruct';
+export const AI_MAX_TOKENS = 350;
 export const MAX_AI_PROMPT_LENGTH = 600;
 export const MAX_AI_REQUEST_BYTES = 4096;
 export const MAX_AI_RESPONSE_CHARS = 8000;

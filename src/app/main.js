@@ -19,6 +19,7 @@ import {
   importJsonIntoDocStore,
 } from '../canvas/exporter.js';
 import { createBoardObject, OBJECT_TYPES } from '../objects/document-schema.js';
+import { computeCascadedInsertCenter } from '../objects/object-geometry.js';
 import { instantiateTemplate } from '../templates/presets.js';
 import { mermaidToBoardObjects } from '../templates/mermaid-importer.js';
 import { prepareImageBlobForBoard } from '../utils/image-import.js';
@@ -192,6 +193,31 @@ function bootstrap() {
   let lastLockedToastAt = 0;
   let pendingImageWorldPt = null;
   let deferredInstallPrompt = null;
+  let aiRequestSeq = 0;
+  let insertCascadeCount = 0;
+  let lastInsertAnchor = null;
+
+  function resolveDiagramInsertCenter(rawCenter) {
+    const anchorMoved =
+      !lastInsertAnchor ||
+      Math.hypot(rawCenter.x - lastInsertAnchor.x, rawCenter.y - lastInsertAnchor.y) > 24;
+    if (anchorMoved) {
+      lastInsertAnchor = { x: rawCenter.x, y: rawCenter.y };
+      insertCascadeCount = 0;
+    }
+    const existing = docStore.getAllObjects();
+    const cascaded = computeCascadedInsertCenter(rawCenter, existing);
+    if (cascaded.x !== rawCenter.x || cascaded.y !== rawCenter.y) {
+      insertCascadeCount = (insertCascadeCount + 1) % 6;
+      return cascaded;
+    }
+    const step = insertCascadeCount % 6;
+    insertCascadeCount += 1;
+    if (existing.length > 0 && step > 0) {
+      return { x: rawCenter.x + step * 36, y: rawCenter.y + step * 36 };
+    }
+    return rawCenter;
+  }
 
   async function refreshSecurityMetadata(targetRoomId = docStore.roomId) {
     const keyStatus = collab?.security?.getServerKeyStatus?.() || {
@@ -413,11 +439,17 @@ function bootstrap() {
     }
 
     viewport.reset(renderer.width, renderer.height);
+    aiRequestSeq += 1;
+    insertCascadeCount = 0;
+    lastInsertAnchor = null;
     appState.update({
       roomId: boardId,
       boardTitle: docStore.getTitle(DEFAULT_BOARD_TITLE),
       selectedIds: [],
       editingObjectId: null,
+      templatesModalOpen: false,
+      mermaidModalOpen: false,
+      aiBusy: false,
       objectCount: docStore.getObjectCount(),
       zoom: viewport.zoom,
       isLockedDown: lockdownAfterSwitch,
@@ -830,6 +862,7 @@ function bootstrap() {
         }
         appState.update({
           templatesModalOpen: Boolean(open),
+          mermaidModalOpen: open ? false : appState.get('mermaidModalOpen'),
           boardsModalOpen: open ? false : appState.get('boardsModalOpen'),
           roomModalOpen: open ? false : appState.get('roomModalOpen'),
           shortcutsModalOpen: open ? false : appState.get('shortcutsModalOpen'),
@@ -841,7 +874,8 @@ function bootstrap() {
           notifyReadOnlyBlocked();
           return;
         }
-        const center = viewport.screenToWorld(renderer.width / 2, renderer.height / 2);
+        const rawCenter = viewport.screenToWorld(renderer.width / 2, renderer.height / 2);
+        const center = resolveDiagramInsertCenter(rawCenter);
         const result = instantiateTemplate(templateId, {
           centerX: center.x,
           centerY: center.y,
@@ -882,14 +916,16 @@ function bootstrap() {
         appState.update({ mermaidModalTab: tab === 'ai' ? 'ai' : 'import' });
       },
       onCloseMermaidModal() {
-        appState.update({ mermaidModalOpen: false });
+        aiRequestSeq += 1;
+        appState.update({ mermaidModalOpen: false, aiBusy: false });
       },
       onImportMermaid(rawSyntax) {
         if (docStore.isReadOnly()) {
           notifyReadOnlyBlocked();
           return;
         }
-        const center = viewport.screenToWorld(renderer.width / 2, renderer.height / 2);
+        const rawCenter = viewport.screenToWorld(renderer.width / 2, renderer.height / 2);
+        const center = resolveDiagramInsertCenter(rawCenter);
         const result = mermaidToBoardObjects(rawSyntax, {
           centerX: center.x,
           centerY: center.y,
@@ -932,10 +968,14 @@ function bootstrap() {
           );
           return;
         }
+        const reqSeq = ++aiRequestSeq;
         shell.setAiFeedback('Sending only your prompt to Cloudflare Workers AI…', 'info');
         appState.update({ aiBusy: true });
         try {
           const res = await roomApi.generateDiagram({ prompt });
+          if (reqSeq !== aiRequestSeq || !appState.get('mermaidModalOpen')) {
+            return;
+          }
           if (!res?.mermaid) {
             throw new Error('The AI response did not include valid Mermaid syntax.');
           }
@@ -944,12 +984,18 @@ function bootstrap() {
           shell.setMermaidFeedback('Generated Mermaid syntax — review or click Insert Diagram.', 'ok');
           appState.update({ mermaidModalTab: 'import' });
         } catch (error) {
+          if (reqSeq !== aiRequestSeq) {
+            return;
+          }
           shell.setAiFeedback(
-            error?.message || 'Unable to generate diagram right now. Try again shortly.',
+            error?.message ||
+              'Unable to generate diagram right now. You can paste Mermaid syntax manually in the Import Mermaid tab.',
             'error',
           );
         } finally {
-          appState.update({ aiBusy: false });
+          if (reqSeq === aiRequestSeq) {
+            appState.update({ aiBusy: false });
+          }
         }
       },
       onGroupSelected() {
@@ -1170,6 +1216,8 @@ function bootstrap() {
         appState.update({
           roomModalOpen: Boolean(open),
           boardsModalOpen: open ? false : appState.get('boardsModalOpen'),
+          templatesModalOpen: open ? false : appState.get('templatesModalOpen'),
+          mermaidModalOpen: open ? false : appState.get('mermaidModalOpen'),
           shortcutsModalOpen: open ? false : appState.get('shortcutsModalOpen'),
           exportMenuOpen: false,
         });
@@ -1179,6 +1227,8 @@ function bootstrap() {
         appState.update({
           shortcutsModalOpen: next,
           boardsModalOpen: next ? false : appState.get('boardsModalOpen'),
+          templatesModalOpen: next ? false : appState.get('templatesModalOpen'),
+          mermaidModalOpen: next ? false : appState.get('mermaidModalOpen'),
           roomModalOpen: next ? false : appState.get('roomModalOpen'),
           exportMenuOpen: false,
         });
@@ -1191,6 +1241,8 @@ function bootstrap() {
           boardsModalOpen: true,
           boardsSearch: '',
           exportMenuOpen: false,
+          templatesModalOpen: false,
+          mermaidModalOpen: false,
           roomModalOpen: false,
           shortcutsModalOpen: false,
         });
@@ -1653,6 +1705,12 @@ function bootstrap() {
         followingPeerId: peerId,
         followingPeerName: peerName || '',
       });
+      renderer?.setOverlay({
+        isFollowing: Boolean(peerId),
+        alignmentGuides: [],
+        quickCreateHovered: null,
+      });
+      interactions?.syncSelectionOverlay?.();
       if (reason === 'peer-left') {
         shell.showToast('Stopped following — participant left the room');
       }

@@ -355,7 +355,7 @@
 }
 
 :root[data-keyboard-open='true'] .modal {
-  max-height: calc(100dvh - 16px);
+  max-height: min(calc(100dvh - 16px), 62vh);
 }
 
 :root[data-keyboard-open='true'] .toast-region {

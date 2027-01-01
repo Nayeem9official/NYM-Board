@@ -2401,6 +2401,9 @@ export class WorkspaceShell {
     this.exportMenuBtn.setAttribute('aria-expanded', String(state.exportMenuOpen));
     this.importJsonMenuBtn.disabled = isReadOnly;
     this.importImageMenuBtn.disabled = isReadOnly;
+    if (this.importMermaidMenuBtn) {
+      this.importMermaidMenuBtn.disabled = isReadOnly;
+    }
     const activeExportBg = state.exportBackground || 'solid';
     for (const [bgId, btn] of this._exportBgButtons.entries()) {
       btn.setAttribute('aria-pressed', String(bgId === activeExportBg));
