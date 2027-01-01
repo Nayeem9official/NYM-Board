@@ -285,16 +285,25 @@ function bootstrap() {
     }
   }
 
+  let boardSwitchSeq = 0;
+
   async function activateBoard(boardId, { flushCurrent = true, createIfMissing = false } = {}) {
+    const switchSeq = ++boardSwitchSeq;
     if (appState.get('editingObjectId')) {
       commitTextEdit();
     }
 
     if (flushCurrent && docStore) {
       await persistence.flush().catch(() => {});
+      if (switchSeq !== boardSwitchSeq) {
+        return;
+      }
     }
 
     const loaded = await persistence.loadBoard(boardId);
+    if (switchSeq !== boardSwitchSeq) {
+      return;
+    }
     let record = null;
 
     if (loaded.found) {
@@ -307,6 +316,9 @@ function bootstrap() {
         record = await persistence.createBoard({ id: boardId, title: DEFAULT_BOARD_TITLE });
       } catch {
         record = null;
+      }
+      if (switchSeq !== boardSwitchSeq) {
+        return;
       }
     }
 
@@ -322,9 +334,17 @@ function bootstrap() {
 
     if (activeE2eeKey) {
       await nextStore.setEncryptionKey(activeE2eeKey).catch(() => {});
+      if (switchSeq !== boardSwitchSeq) {
+        nextStore.destroy();
+        return;
+      }
     }
 
     const existingHostKeypair = await hostKeyStore.getHostKeypair(boardId).catch(() => null);
+    if (switchSeq !== boardSwitchSeq) {
+      nextStore.destroy();
+      return;
+    }
     if (existingHostKeypair && !activeSecurityParams?.invite) {
       activeSecurityParams = withConfiguredPin({
         ...activeSecurityParams,
@@ -1704,7 +1724,7 @@ function bootstrap() {
   }
 
   // Keyboard Navigation & Shortcuts
-  window.addEventListener('keydown', (event) => {
+  const handleWindowKeyDown = (event) => {
     if (event.key === 'F5') {
       event.preventDefault();
       if (presentation?.isActive()) {
@@ -1865,17 +1885,21 @@ function bootstrap() {
         interactions.syncSelectionOverlay();
       }
     }
-  });
+  };
+  window.addEventListener('keydown', handleWindowKeyDown);
 
-  window.addEventListener('keyup', (event) => {
+  const handleWindowKeyUp = (event) => {
     if (event.code === 'Space') {
       interactions.setSpacePressed(false);
       shell.setPanning(false);
     }
-  });
+  };
+  window.addEventListener('keyup', handleWindowKeyUp);
 
   window.addEventListener('beforeunload', () => {
     persistence.flush().catch(() => {});
+    window.removeEventListener('keydown', handleWindowKeyDown);
+    window.removeEventListener('keyup', handleWindowKeyUp);
     window.removeEventListener('click', handleGlobalClick);
     window.removeEventListener('paste', handlePaste);
     shell.canvasStage.removeEventListener('dragover', handleDragOver);

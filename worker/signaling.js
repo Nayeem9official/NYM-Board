@@ -69,6 +69,17 @@ export function isValidPeerId(peerId) {
   return typeof peerId === 'string' && PEER_ID_PATTERN.test(peerId.trim());
 }
 
+function safeDecodeURIComponent(value) {
+  if (typeof value !== 'string') {
+    return '';
+  }
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return '';
+  }
+}
+
 export function parseStrictEpoch(rawEpoch) {
   if (rawEpoch === null || rawEpoch === undefined || rawEpoch === '') {
     return null;
@@ -742,7 +753,10 @@ export class SignalingRoom {
     const pathParts = url.pathname.split('/').filter(Boolean);
     let urlRoom = '';
     if (pathParts[0] === 'api' && pathParts[1] === 'rooms' && pathParts[2]) {
-      urlRoom = decodeURIComponent(pathParts[2]);
+      urlRoom = safeDecodeURIComponent(pathParts[2]);
+      if (!urlRoom) {
+        return { valid: false, error: 'Invalid or missing roomId.' };
+      }
     } else if (url.searchParams.get('room')) {
       urlRoom = url.searchParams.get('room');
     }
@@ -2287,6 +2301,9 @@ export class SignalingRoom {
         clearTimeout(session.authTimer);
         session.authTimer = null;
       }
+      if (!session.isChallengeSolved && session.jti && session.socketId) {
+        this.revokeToken(session.jti, session.socketId);
+      }
       try {
         session.ws.close(closeCode, closeReason);
       } catch {
@@ -2461,7 +2478,7 @@ export default {
 
     const pathParts = url.pathname.split('/').filter(Boolean);
     const roomIdFromPath = pathParts[0] === 'api' && pathParts[1] === 'rooms' && pathParts[2]
-      ? decodeURIComponent(pathParts[2])
+      ? safeDecodeURIComponent(pathParts[2])
       : '';
     let roomId = url.searchParams.get('room') || roomIdFromPath;
 

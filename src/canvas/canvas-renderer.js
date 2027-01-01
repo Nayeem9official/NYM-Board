@@ -157,6 +157,9 @@ export class CanvasRenderer {
     if (this._rafId === null) {
       this._rafId = window.requestAnimationFrame(() => {
         this._rafId = null;
+        if (this._destroyed) {
+          return;
+        }
         if (this._dirty) {
           this._dirty = false;
           this.render();
@@ -177,6 +180,9 @@ export class CanvasRenderer {
     if (this._cursorRafId === null) {
       this._cursorRafId = window.requestAnimationFrame(() => {
         this._cursorRafId = null;
+        if (this._destroyed) {
+          return;
+        }
         if (this._cursorDirty) {
           this._cursorDirty = false;
           this.renderCursors();
@@ -355,7 +361,7 @@ export class CanvasRenderer {
   _renderObjectsAndOverlays(ctx) {
     const objects = this.getRenderedObjects();
     const viewBounds = this.viewport.getVisibleBounds(this.width, this.height);
-    const cullPadding = Math.max(16, CULL_BASE_PADDING_PX / Math.max(0.1, this.viewport.zoom));
+    const cullPadding = Math.max(24, CULL_BASE_PADDING_PX / Math.max(0.1, this.viewport.zoom));
     const visibleObjects = cullObjectsToBounds(objects, viewBounds, cullPadding);
 
     const hiddenId = this._overlay.hiddenObjectId;
@@ -420,6 +426,9 @@ export class CanvasRenderer {
 
   destroy() {
     this._destroyed = true;
+    this._dirty = false;
+    this._cursorDirty = false;
+    this._laserTrails.clear();
     this._unsubImageCache?.();
     this._resizeObserver.disconnect();
     if (this._rafId !== null) {

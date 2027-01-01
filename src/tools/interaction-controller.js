@@ -141,6 +141,10 @@ export class InteractionController {
     if (this._activePointers.size !== 2) {
       return false;
     }
+    if (this._mode === 'pan') {
+      this.callbacks.onSetPanning(false);
+      this._setCursor('');
+    }
     this._cancelActiveGesture();
 
     const pts = Array.from(this._activePointers.values());
@@ -168,6 +172,7 @@ export class InteractionController {
     this._pinchState.midY = midY;
     this.appState.update({ zoom: this.viewport.zoom });
     this.renderer.requestRender();
+    this.callbacks.onViewportChanged();
   }
 
   _handlePointerDown(event) {
@@ -184,11 +189,6 @@ export class InteractionController {
     const screenPt = this._getScreenPoint(event);
     this._activePointers.set(event.pointerId, screenPt);
 
-    if (this._activePointers.size === 2 && event.pointerType === 'touch') {
-      this._startPinchIfReady();
-      return;
-    }
-
     if (this._activePointers.size > 2) {
       return;
     }
@@ -197,6 +197,11 @@ export class InteractionController {
       this.canvas.setPointerCapture(event.pointerId);
     } catch {
       // Ignore synthetic events without active pointer capture.
+    }
+
+    if (this._activePointers.size === 2 && event.pointerType === 'touch') {
+      this._startPinchIfReady();
+      return;
     }
 
     const worldPt = this.viewport.screenToWorld(screenPt.x, screenPt.y);
@@ -454,11 +459,6 @@ export class InteractionController {
     }
 
     if (this._mode === 'laser') {
-      this.callbacks.onLaserPoint?.(worldPt);
-      return;
-    }
-
-    if (!this._mode && this.appState.get('activeTool') === TOOLS.LASER && event.buttons === 0) {
       this.callbacks.onLaserPoint?.(worldPt);
       return;
     }
@@ -976,6 +976,11 @@ export class InteractionController {
   }
 
   destroy() {
+    this._cancelActiveGesture();
+    this._activePointers.clear();
+    this._pinchState = null;
+    this._hoveredId = null;
+    this.callbacks.onSetPanning(false);
     this.canvas.removeEventListener('pointerdown', this._onPointerDown);
     this.canvas.removeEventListener('pointermove', this._onPointerMove);
     this.canvas.removeEventListener('pointerup', this._onPointerUp);

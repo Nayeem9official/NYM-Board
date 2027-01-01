@@ -640,10 +640,11 @@ export class CollabSession {
         // Read-only / Viewer peers never emit state-mutating SYNC_STEP_2 diffs outbound
         if (this.security.getLocalRole() !== 'viewer' && !this.security.isLockedDown()) {
           if (this.docStore.isEncrypted()) {
-            this.docStore
+            const targetDocStore = this.docStore;
+            targetDocStore
               .encodeEncryptedDiff(remoteVector)
               .then((cipherDiff) => {
-                if (this._destroyed) return;
+                if (this._destroyed || this.docStore !== targetDocStore) return;
                 sendPeer(
                   createEnvelope(
                     MESSAGE_TYPES.E2EE_SYNC_STEP_2,
@@ -741,15 +742,16 @@ export class CollabSession {
 
       if (isEncryptedMsg) {
         try {
+          const targetDocStore = this.docStore;
           const wireBytes = preDecodedBytes || base64ToUint8(message.payload);
-          this.docStore
+          targetDocStore
             .applyEncryptedUpdate(wireBytes, 'remote')
             .then((byteLength) => {
-              if (this._destroyed) return;
+              if (this._destroyed || this.docStore !== targetDocStore) return;
               this._onRemoteSync({ transport, senderId, byteLength, encrypted: true });
             })
             .catch(() => {
-              if (this._destroyed) return;
+              if (this._destroyed || this.docStore !== targetDocStore) return;
               this._onSecurityEvent({
                 type: 'e2ee-decrypt-failed',
                 senderId,
@@ -877,6 +879,8 @@ export class CollabSession {
       return;
     }
     this._stopTransports();
+    this._assetReassembler.clear();
+    this._pendingAssetRequests.clear();
     this._hostKeypair = options?.hostKeypair ?? null;
     if (nextSecurityParams && typeof nextSecurityParams === 'object') {
       const existingPin = this._securityParams?.pinnedServerPublicKey;

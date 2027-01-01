@@ -94,9 +94,19 @@ export class HostKeyStore {
         };
         req.onsuccess = () => {
           const db = req.result;
+          const closeDb = () => {
+            try {
+              db.close?.();
+            } catch {
+              // Ignore close errors
+            }
+          };
           const tx = db.transaction(HOST_KEY_STORE_NAME, 'readonly');
           const store = tx.objectStore(HOST_KEY_STORE_NAME);
           const getReq = store.get(key);
+          tx.oncomplete = closeDb;
+          tx.onabort = closeDb;
+          tx.onerror = closeDb;
           getReq.onsuccess = () => {
             const record = getReq.result;
             resolve(record ? record.keypair : null);
@@ -127,12 +137,28 @@ export class HostKeyStore {
         };
         req.onsuccess = () => {
           const db = req.result;
+          const closeDb = () => {
+            try {
+              db.close?.();
+            } catch {
+              // Ignore close errors
+            }
+          };
           const tx = db.transaction(HOST_KEY_STORE_NAME, 'readwrite');
           const store = tx.objectStore(HOST_KEY_STORE_NAME);
           store.put({ roomId: key, keypair, savedAt: Date.now() });
-          tx.oncomplete = () => resolve(true);
-          tx.onerror = () => reject(tx.error || new Error('Failed to persist host keypair.'));
-          tx.onabort = () => reject(tx.error || new Error('Host keypair transaction aborted.'));
+          tx.oncomplete = () => {
+            closeDb();
+            resolve(true);
+          };
+          tx.onerror = () => {
+            closeDb();
+            reject(tx.error || new Error('Failed to persist host keypair.'));
+          };
+          tx.onabort = () => {
+            closeDb();
+            reject(tx.error || new Error('Host keypair transaction aborted.'));
+          };
         };
         req.onerror = () => reject(req.error || new Error('Failed to open host keystore.'));
       } catch (err) {
@@ -155,14 +181,32 @@ export class HostKeyStore {
         const req = this._idb.open(HOST_KEY_DB_NAME, 1);
         req.onsuccess = () => {
           const db = req.result;
+          const closeDb = () => {
+            try {
+              db.close?.();
+            } catch {
+              // Ignore close errors
+            }
+          };
           if (!db.objectStoreNames.contains(HOST_KEY_STORE_NAME)) {
+            closeDb();
             resolve(true);
             return;
           }
           const tx = db.transaction(HOST_KEY_STORE_NAME, 'readwrite');
           tx.objectStore(HOST_KEY_STORE_NAME).delete(key);
-          tx.oncomplete = () => resolve(true);
-          tx.onerror = () => resolve(false);
+          tx.oncomplete = () => {
+            closeDb();
+            resolve(true);
+          };
+          tx.onerror = () => {
+            closeDb();
+            resolve(false);
+          };
+          tx.onabort = () => {
+            closeDb();
+            resolve(false);
+          };
         };
         req.onerror = () => resolve(false);
       } catch {

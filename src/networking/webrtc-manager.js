@@ -172,9 +172,16 @@ export class WebRTCManager {
       return null;
     }
 
+    let priorAttempts = 0;
     const existing = this._peers.get(remotePeerId);
     if (existing) {
-      return existing;
+      if (existing.pc) {
+        return existing;
+      }
+      // Replace pending reconnect placeholder so incoming signals or manual retries work immediately.
+      priorAttempts = existing.reconnectAttempts || 0;
+      this._clearReconnectTimer(existing);
+      this._peers.delete(remotePeerId);
     }
 
     const pc = new this._RTCPeerConnection({ iceServers: this.iceServers });
@@ -188,7 +195,7 @@ export class WebRTCManager {
       pendingCandidates: [],
       timeoutTimer: null,
       reconnectTimer: null,
-      reconnectAttempts: 0,
+      reconnectAttempts: priorAttempts,
       manualClose: false,
       listeners: [],
     };
@@ -604,7 +611,8 @@ export class WebRTCManager {
     if (nextAttempt <= this.maxReconnectAttempts && !this._isPolite(remotePeerId)) {
       const delayMs = this.reconnectBaseMs * 2 ** (nextAttempt - 1);
       const timer = setTimeout(() => {
-        if (this._destroyed || this._peers.has(remotePeerId)) {
+        const pending = this._peers.get(remotePeerId);
+        if (this._destroyed || !pending || pending.pc || pending.reconnectTimer !== timer) {
           return;
         }
         const retried = this.ensurePeer(remotePeerId, { initiator: true });
