@@ -4,7 +4,9 @@ import {
   getTransformHandles,
   getArrowEndpointHandles,
   getConnectionAnchors,
+  getQuickCreateHandles,
   isConnectableObject,
+  isQuickCreateEligible,
   canRotateObject,
   getStickyTextInset,
 } from '../objects/object-geometry.js';
@@ -589,7 +591,7 @@ export function renderAlignmentGuides(ctx, guides = [], zoom = 1) {
   const safeZoom = Math.max(0.1, zoom);
   ctx.save();
   ctx.strokeStyle = '#2563eb';
-  ctx.lineWidth = 1 / safeZoom;
+  ctx.lineWidth = 1.15 / safeZoom;
   ctx.setLineDash([4 / safeZoom, 3 / safeZoom]);
   for (const guide of guides) {
     ctx.beginPath();
@@ -600,6 +602,48 @@ export function renderAlignmentGuides(ctx, guides = [], zoom = 1) {
       ctx.moveTo(guide.start, guide.pos);
       ctx.lineTo(guide.end, guide.pos);
     }
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+export function renderQuickCreateHandles(
+  ctx,
+  selectedObjects = [],
+  { hoveredDirection = null, isDragging = false, zoom = 1 } = {},
+) {
+  if (isDragging || !Array.isArray(selectedObjects) || selectedObjects.length !== 1) {
+    return;
+  }
+  const target = selectedObjects[0];
+  if (!isQuickCreateEligible(target)) {
+    return;
+  }
+  const safeZoom = Math.max(0.1, zoom);
+  const handles = getQuickCreateHandles(target, safeZoom);
+  const plusHalf = 4.2 / safeZoom;
+
+  ctx.save();
+  for (const handle of handles) {
+    const isHovered = hoveredDirection === handle.direction;
+    const r = isHovered ? handle.radius * 1.12 : handle.radius;
+
+    ctx.beginPath();
+    ctx.arc(handle.x, handle.y, r, 0, Math.PI * 2);
+    ctx.fillStyle = isHovered ? SELECTION_COLOR : 'rgba(255, 255, 255, 0.96)';
+    ctx.fill();
+    ctx.lineWidth = (isHovered ? 1.5 : 1.25) / safeZoom;
+    ctx.strokeStyle = isHovered ? SELECTION_COLOR : 'rgba(37, 99, 235, 0.52)';
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.strokeStyle = isHovered ? '#ffffff' : SELECTION_COLOR;
+    ctx.lineWidth = 1.6 / safeZoom;
+    ctx.lineCap = 'round';
+    ctx.moveTo(handle.x - plusHalf, handle.y);
+    ctx.lineTo(handle.x + plusHalf, handle.y);
+    ctx.moveTo(handle.x, handle.y - plusHalf);
+    ctx.lineTo(handle.x, handle.y + plusHalf);
     ctx.stroke();
   }
   ctx.restore();

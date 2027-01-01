@@ -14,11 +14,50 @@ import {
   findNearestAnchor,
   getConnectedArrowUpdates,
   computeSmartAlignmentGuides,
+  hitTestQuickCreateHandle,
+  buildQuickCreatePlacement,
+  QUICK_CREATE_GAP_PX,
 } from '../objects/object-geometry.js';
 
 const MIN_DRAW_DISTANCE = 3;
 const MIN_PEN_SAMPLE_DISTANCE_PX = 1.5;
 const ROTATE_SNAP_RAD = Math.PI / 12; // 15 degrees
+const SMART_SNAP_THRESHOLD_PX = 6;
+const MIN_RESIZE_EDGE_PX = 8;
+
+/**
+ * Builds a matching sibling node `gap` units away from `sourceObj` plus a bound arrow
+ * connector between their opposing anchors.
+ */
+export function createQuickCreatePair(sourceObj, direction, { gap = QUICK_CREATE_GAP_PX } = {}) {
+  const placement = buildQuickCreatePlacement(sourceObj, direction, gap);
+  if (!placement) {
+    return null;
+  }
+  const nodeType = sourceObj.type;
+  const node = createBoardObject(nodeType, {
+    x: placement.x,
+    y: placement.y,
+    width: placement.width,
+    height: placement.height,
+    strokeColor: sourceObj.strokeColor,
+    fillColor: sourceObj.fillColor,
+    strokeWidth: sourceObj.strokeWidth,
+    ...(nodeType === OBJECT_TYPES.STICKY ? { text: '' } : {}),
+  });
+  const arrow = createBoardObject(OBJECT_TYPES.ARROW, {
+    x: placement.startPt.x,
+    y: placement.startPt.y,
+    x2: placement.endPt.x,
+    y2: placement.endPt.y,
+    strokeColor: sourceObj.strokeColor || '#1e293b',
+    fillColor: 'transparent',
+    strokeWidth: Math.max(2, Math.min(4, sourceObj.strokeWidth || 2)),
+    startAnchor: { objectId: sourceObj.id, anchor: placement.sourceAnchor },
+    endAnchor: { objectId: node.id, anchor: placement.targetAnchor },
+  });
+  return { node, arrow, placement };
+}
 
 function constrainShapePoint(start, end, tool) {
   const dx = end.x - start.x;
@@ -66,6 +105,7 @@ export class InteractionController {
 
     this._gesture = null;
     this._hoveredId = null;
+    this._hoveredQuickDir = null;
 
     this._onPointerDown = this._handlePointerDown.bind(this);
     this._onPointerMove = this._handlePointerMove.bind(this);
@@ -127,6 +167,8 @@ export class InteractionController {
       selectedIds: this.appState.get('selectedIds'),
       eraserMode: activeTool === TOOLS.ERASER,
       showSnapAnchors: activeTool === TOOLS.ARROW || activeTool === TOOLS.LINE,
+      showQuickCreate: activeTool === TOOLS.SELECT && !this.docStore.isReadOnly(),
+      quickCreateHovered: null,
       activeAnchor: null,
     });
   }
@@ -338,6 +380,31 @@ export class InteractionController {
   _beginSelectGesture(event, worldPt) {
     const selectedObjects = this._getSelectedObjects();
     const anySelectedLocked = selectedObjects.some((obj) => obj.locked);
+
+    // Quick-create '+' connector handle on a single selected unlocked shape/sticky
+    if (selectedObjects.length === 1 && !anySelectedLocked) {
+      const quickDir = hitTestQuickCreateHandle(worldPt, selectedObjects, this.viewport.zoom);
+      if (quickDir) {
+        const pair = createQuickCreatePair(selectedObjects[0], quickDir);
+        if (pair) {
+          this.docStore.addObjects([pair.node, pair.arrow]);
+          this.appState.update({ selectedIds: [pair.node.id], activeTool: TOOLS.SELECT });
+          this.renderer.setOverlay({
+            selectedIds: [pair.node.id],
+            hoveredObject: null,
+            quickCreateHovered: null,
+            alignmentGuides: [],
+            isDragging: false,
+            showQuickCreate: true,
+          });
+          if (pair.node.type === OBJECT_TYPES.STICKY) {
+            this.callbacks.onBeginTextEdit?.(pair.node.id, true);
+          }
+          return;
+        }
+      }
+    }
+
     const hitHandle = anySelectedLocked
       ? null
       : hitTestHandle(worldPt, selectedObjects, this.viewport.zoom);
@@ -514,10 +581,11 @@ export class InteractionController {
       let dx = worldPt.x - this._gesture.startWorld.x;
       let dy = worldPt.y - this._gesture.startWorld.y;
       const allObjects = this.docStore.getAllObjects();
+      const visibleCandidates = this.renderer.getVisibleObjects?.(allObjects) || allObjects;
       const movingIds = new Set(this._gesture.originals.map((o) => o.id));
       let alignmentGuides = [];
 
-      // Compute smart edge/center snapping guides against non-moving objects (skip when Shift is held)
+      // Compute smart edge/center snapping guides against nearby visible objects (6px screen threshold)
       if (!event.shiftKey) {
         const provisional = this._gesture.originals
           .map((orig) => {
@@ -527,8 +595,8 @@ export class InteractionController {
           .filter(Boolean);
         const movingBounds = getSelectionBounds(provisional);
         if (movingBounds) {
-          const snapTolerance = Math.max(4, 7 / Math.max(0.25, this.viewport.zoom));
-          const snapResult = computeSmartAlignmentGuides(movingBounds, allObjects, {
+          const snapTolerance = SMART_SNAP_THRESHOLD_PX / Math.max(0.25, this.viewport.zoom);
+          const snapResult = computeSmartAlignmentGuides(movingBounds, visibleCandidates, {
             tolerance: snapTolerance,
             excludeIds: movingIds,
           });
@@ -560,21 +628,69 @@ export class InteractionController {
         }
       }
       this._gesture.previews = entries;
-      this.renderer.setOverlay({ previewOverrides: previews, alignmentGuides });
+      this.renderer.setOverlay({
+        previewOverrides: previews,
+        alignmentGuides,
+        isDragging: true,
+        quickCreateHovered: null,
+      });
       return;
     }
 
     if (this._mode === 'resize') {
       const dx = worldPt.x - this._gesture.startWorld.x;
       const dy = worldPt.y - this._gesture.startWorld.y;
+      const handle = this._gesture.handle;
       const allObjects = this.docStore.getAllObjects();
-      const nextBounds = computeResizedBounds(
+      const visibleCandidates = this.renderer.getVisibleObjects?.(allObjects) || allObjects;
+      const resizingIds = new Set(this._gesture.originals.map((o) => o.id));
+      let nextBounds = computeResizedBounds(
         this._gesture.startBounds,
-        this._gesture.handle,
+        handle,
         dx,
         dy,
         event.shiftKey,
       );
+      let alignmentGuides = [];
+
+      // Snap active resize edges against nearby visible objects (6px screen threshold)
+      if (!event.shiftKey && nextBounds) {
+        const activeEdgesX = handle.includes('w')
+          ? ['minX']
+          : handle.includes('e')
+            ? ['maxX']
+            : [];
+        const activeEdgesY = handle.includes('n')
+          ? ['minY']
+          : handle.includes('s')
+            ? ['maxY']
+            : [];
+        const snapTolerance = SMART_SNAP_THRESHOLD_PX / Math.max(0.25, this.viewport.zoom);
+        const snapResult = computeSmartAlignmentGuides(nextBounds, visibleCandidates, {
+          tolerance: snapTolerance,
+          excludeIds: resizingIds,
+          activeEdgesX,
+          activeEdgesY,
+        });
+        let { minX, minY, maxX, maxY } = nextBounds;
+        if (snapResult.dx) {
+          if (handle.includes('w')) {
+            minX = Math.min(maxX - MIN_RESIZE_EDGE_PX, minX + snapResult.dx);
+          } else if (handle.includes('e')) {
+            maxX = Math.max(minX + MIN_RESIZE_EDGE_PX, maxX + snapResult.dx);
+          }
+        }
+        if (snapResult.dy) {
+          if (handle.includes('n')) {
+            minY = Math.min(maxY - MIN_RESIZE_EDGE_PX, minY + snapResult.dy);
+          } else if (handle.includes('s')) {
+            maxY = Math.max(minY + MIN_RESIZE_EDGE_PX, maxY + snapResult.dy);
+          }
+        }
+        nextBounds = normalizeBounds({ minX, minY, maxX, maxY });
+        alignmentGuides = snapResult.guides;
+      }
+
       const previews = new Map();
       const entries = [];
       for (const orig of this._gesture.originals) {
@@ -592,7 +708,12 @@ export class InteractionController {
         }
       }
       this._gesture.previews = entries;
-      this.renderer.setOverlay({ previewOverrides: previews });
+      this.renderer.setOverlay({
+        previewOverrides: previews,
+        alignmentGuides,
+        isDragging: true,
+        quickCreateHovered: null,
+      });
       return;
     }
 
@@ -775,21 +896,43 @@ export class InteractionController {
 
     if (activeTool === TOOLS.SELECT) {
       const selectedObjects = this._getSelectedObjects();
+      const quickDir =
+        selectedObjects.length === 1
+          ? hitTestQuickCreateHandle(worldPt, selectedObjects, this.viewport.zoom)
+          : null;
+      if (quickDir) {
+        this._setCursor('pointer');
+        if (this._hoveredQuickDir !== quickDir || this._hoveredId !== null) {
+          this._hoveredQuickDir = quickDir;
+          this._hoveredId = null;
+          this.renderer.setOverlay({ hoveredObject: null, quickCreateHovered: quickDir });
+        }
+        return;
+      }
+
       const handle = hitTestHandle(worldPt, selectedObjects, this.viewport.zoom);
       if (handle) {
         this._setCursor(getCursorForHandle(handle) || 'default');
-        this.renderer.setOverlay({ hoveredObject: null });
-        this._hoveredId = null;
+        if (this._hoveredQuickDir !== null || this._hoveredId !== null) {
+          this._hoveredQuickDir = null;
+          this._hoveredId = null;
+          this.renderer.setOverlay({ hoveredObject: null, quickCreateHovered: null });
+        }
         return;
       }
 
       const hit = hitTestTopObject(worldPt, this.docStore.getAllObjects(), this.viewport.zoom);
       const nextHoverId = hit ? hit.id : null;
       this._setCursor(hit ? 'move' : 'default');
-      if (nextHoverId !== this._hoveredId) {
+      if (nextHoverId !== this._hoveredId || this._hoveredQuickDir !== null) {
         this._hoveredId = nextHoverId;
+        this._hoveredQuickDir = null;
         const isSelected = hit && (this.appState.get('selectedIds') || []).includes(hit.id);
-        this.renderer.setOverlay({ hoveredObject: isSelected ? null : hit, eraserMode: false });
+        this.renderer.setOverlay({
+          hoveredObject: isSelected ? null : hit,
+          eraserMode: false,
+          quickCreateHovered: null,
+        });
       }
       return;
     }
@@ -912,6 +1055,7 @@ export class InteractionController {
         showSnapAnchors: false,
         activeAnchor: null,
         alignmentGuides: [],
+        isDragging: false,
       });
       this._setCursor('');
       return;
@@ -919,20 +1063,28 @@ export class InteractionController {
 
     if ((mode === 'move' || mode === 'resize') && gesture?.previews?.length) {
       this.docStore.updateObjects(gesture.previews);
-      this.renderer.setOverlay({ previewOverrides: null, alignmentGuides: [] });
+      this.renderer.setOverlay({
+        previewOverrides: null,
+        alignmentGuides: [],
+        isDragging: false,
+      });
       this._setCursor('');
       return;
     }
 
     if (mode === 'rotate' && gesture && Array.isArray(gesture.preview) && gesture.preview.length > 0) {
       this.docStore.updateObjects(gesture.preview);
-      this.renderer.setOverlay({ previewOverrides: null, alignmentGuides: [] });
+      this.renderer.setOverlay({
+        previewOverrides: null,
+        alignmentGuides: [],
+        isDragging: false,
+      });
       this._setCursor('');
       return;
     }
 
     if (mode === 'marquee') {
-      this.renderer.setOverlay({ marquee: null, alignmentGuides: [] });
+      this.renderer.setOverlay({ marquee: null, alignmentGuides: [], isDragging: false });
       return;
     }
 
@@ -941,6 +1093,7 @@ export class InteractionController {
       draftObject: null,
       marquee: null,
       alignmentGuides: [],
+      isDragging: false,
       showSnapAnchors: this.appState.get('activeTool') === TOOLS.ARROW || this.appState.get('activeTool') === TOOLS.LINE,
       activeAnchor: null,
     });
@@ -988,7 +1141,14 @@ export class InteractionController {
   _cancelActiveGesture() {
     this._mode = null;
     this._gesture = null;
-    this.renderer.setOverlay({ draftObject: null, previewOverrides: null, marquee: null, alignmentGuides: [] });
+    this.renderer.setOverlay({
+      draftObject: null,
+      previewOverrides: null,
+      marquee: null,
+      alignmentGuides: [],
+      isDragging: false,
+      quickCreateHovered: null,
+    });
   }
 
   destroy() {

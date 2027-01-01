@@ -19,6 +19,11 @@ const MIN_OBJECT_SIZE = 8;
 const ROTATE_HANDLE_OFFSET_PX = 28;
 const HANDLE_HIT_RADIUS_PX = 10;
 const LINE_HIT_TOLERANCE_PX = 8;
+export const QUICK_CREATE_GAP_PX = 160;
+const QUICK_CREATE_OFFSET_PX = 30;
+const QUICK_CREATE_TOP_OFFSET_PX = 52;
+const QUICK_CREATE_RADIUS_PX = 10;
+const QUICK_CREATE_HIT_RADIUS_PX = 14;
 
 export function estimateTextSize(text = '', fontSize = 18) {
   const lines = String(text || ' ').split('\n');
@@ -228,6 +233,119 @@ export function isConnectableObject(obj) {
     Boolean(obj) &&
     (obj.type === 'rect' || obj.type === 'ellipse' || obj.type === 'sticky' || obj.type === 'image')
   );
+}
+
+export function isQuickCreateEligible(obj) {
+  return (
+    Boolean(obj) &&
+    !obj.locked &&
+    (obj.type === 'rect' || obj.type === 'ellipse' || obj.type === 'sticky')
+  );
+}
+
+export function getQuickCreateHandles(obj, zoom = 1) {
+  if (!isQuickCreateEligible(obj)) {
+    return [];
+  }
+  const safeZoom = Math.max(0.1, zoom);
+  const b = getObjectLocalBounds(obj);
+  const offset = QUICK_CREATE_OFFSET_PX / safeZoom;
+  const topOffset = QUICK_CREATE_TOP_OFFSET_PX / safeZoom;
+  const radius = QUICK_CREATE_RADIUS_PX / safeZoom;
+  const raw = [
+    { direction: 'top', x: b.cx, y: b.minY - topOffset },
+    { direction: 'right', x: b.maxX + offset, y: b.cy },
+    { direction: 'bottom', x: b.cx, y: b.maxY + offset },
+    { direction: 'left', x: b.minX - offset, y: b.cy },
+  ];
+  return raw.map((item) => {
+    const world = toWorldPoint({ x: item.x, y: item.y }, obj);
+    return {
+      direction: item.direction,
+      x: world.x,
+      y: world.y,
+      radius,
+    };
+  });
+}
+
+export function hitTestQuickCreateHandle(worldPt, selectedObjects, zoom = 1) {
+  if (!worldPt || !Array.isArray(selectedObjects) || selectedObjects.length !== 1) {
+    return null;
+  }
+  const target = selectedObjects[0];
+  if (!isQuickCreateEligible(target)) {
+    return null;
+  }
+  const hitRadius = QUICK_CREATE_HIT_RADIUS_PX / Math.max(0.1, zoom);
+  const handles = getQuickCreateHandles(target, zoom);
+  let best = null;
+  for (const h of handles) {
+    const dist = Math.hypot(worldPt.x - h.x, worldPt.y - h.y);
+    if (dist <= hitRadius && (!best || dist < best.dist)) {
+      best = { direction: h.direction, dist };
+    }
+  }
+  return best ? best.direction : null;
+}
+
+const OPPOSITE_ANCHOR = {
+  top: 'bottom',
+  right: 'left',
+  bottom: 'top',
+  left: 'right',
+};
+
+/**
+ * Computes exact coordinates and bound anchor metadata for a quick-created sibling node
+ * placed `gap` world units away from `sourceObj` in the requested cardinal direction.
+ */
+export function buildQuickCreatePlacement(sourceObj, direction, gap = QUICK_CREATE_GAP_PX) {
+  if (!isQuickCreateEligible(sourceObj) || !OPPOSITE_ANCHOR[direction]) {
+    return null;
+  }
+  const b = getObjectBounds(sourceObj);
+  const width = Math.max(MIN_OBJECT_SIZE, Math.abs(sourceObj.width || b.width || 140));
+  const height = Math.max(MIN_OBJECT_SIZE, Math.abs(sourceObj.height || b.height || 90));
+  const safeGap = Math.max(24, Number(gap) || QUICK_CREATE_GAP_PX);
+
+  let x = b.cx - width / 2;
+  let y = b.cy - height / 2;
+  if (direction === 'top') {
+    y = b.minY - safeGap - height;
+  } else if (direction === 'right') {
+    x = b.maxX + safeGap;
+  } else if (direction === 'bottom') {
+    y = b.maxY + safeGap;
+  } else if (direction === 'left') {
+    x = b.minX - safeGap - width;
+  }
+
+  const targetAnchor = OPPOSITE_ANCHOR[direction];
+  const srcAnchors = getConnectionAnchors(sourceObj);
+  const srcPt = srcAnchors.find((a) => a.anchor === direction) || { x: b.cx, y: b.cy };
+
+  let endPt = { x: x + width / 2, y: y + height / 2 };
+  if (targetAnchor === 'top') {
+    endPt = { x: x + width / 2, y };
+  } else if (targetAnchor === 'right') {
+    endPt = { x: x + width, y: y + height / 2 };
+  } else if (targetAnchor === 'bottom') {
+    endPt = { x: x + width / 2, y: y + height };
+  } else if (targetAnchor === 'left') {
+    endPt = { x, y: y + height / 2 };
+  }
+
+  return {
+    x,
+    y,
+    width,
+    height,
+    sourceAnchor: direction,
+    targetAnchor,
+    startPt: { x: srcPt.x, y: srcPt.y },
+    endPt,
+  };
 }
 
 export function getArrowEndpointHandles(obj) {
@@ -639,34 +757,44 @@ export function getCursorForHandle(handle) {
     case 'start':
     case 'end':
       return 'crosshair';
+    case 'quick-create':
+      return 'pointer';
     default:
       return null;
   }
 }
 
 /**
- * Computes smart alignment snap offsets and guide lines between a moving bounding box
- * and nearby static objects. Snaps left/center/right (X) and top/center/bottom (Y).
+ * Computes smart alignment snap offsets and guide lines between a moving or resizing
+ * bounding box and nearby visible static objects. Snaps left/center/right (X) and
+ * top/center/bottom (Y). Pass activeEdgesX / activeEdgesY when resizing so only
+ * the dragged edges snap while the opposite anchored edges stay fixed.
  */
 export function computeSmartAlignmentGuides(
   movingBounds,
   otherObjects = [],
-  { tolerance = 6, excludeIds = null } = {},
+  { tolerance = 6, excludeIds = null, activeEdgesX = null, activeEdgesY = null } = {},
 ) {
   if (!movingBounds || !Array.isArray(otherObjects) || otherObjects.length === 0) {
     return { dx: 0, dy: 0, guides: [] };
   }
   const excluded = excludeIds instanceof Set ? excludeIds : new Set(excludeIds || []);
-  const mX = [
+  const allX = [
     { key: 'minX', val: movingBounds.minX },
     { key: 'cx', val: movingBounds.cx },
     { key: 'maxX', val: movingBounds.maxX },
   ];
-  const mY = [
+  const allY = [
     { key: 'minY', val: movingBounds.minY },
     { key: 'cy', val: movingBounds.cy },
     { key: 'maxY', val: movingBounds.maxY },
   ];
+  const mX = Array.isArray(activeEdgesX)
+    ? allX.filter((edge) => activeEdgesX.includes(edge.key))
+    : allX;
+  const mY = Array.isArray(activeEdgesY)
+    ? allY.filter((edge) => activeEdgesY.includes(edge.key))
+    : allY;
 
   let bestX = null;
   let bestY = null;

@@ -4,6 +4,7 @@ import {
   renderRemoteCursors,
   renderSnapGuides,
   renderAlignmentGuides,
+  renderQuickCreateHandles,
   renderLaserTrails,
 } from './object-renderer.js';
 import { getObjectBounds } from '../objects/object-geometry.js';
@@ -114,6 +115,9 @@ export class CanvasRenderer {
       showSnapAnchors: false,
       activeAnchor: null,
       alignmentGuides: [],
+      quickCreateHovered: null,
+      isDragging: false,
+      showQuickCreate: true,
     };
     this.lastRenderStats = {
       totalObjects: 0,
@@ -140,12 +144,23 @@ export class CanvasRenderer {
   setOverlay(patch) {
     const keys = Object.keys(patch || {});
     this._overlay = { ...this._overlay, ...patch };
-    const cursorsOnly = keys.length > 0 && keys.every((k) => k === 'remoteCursors');
-    if (cursorsOnly && this.overlayCtx) {
+    const overlayOnlyKeys = new Set(['remoteCursors', 'alignmentGuides', 'quickCreateHovered', 'isDragging']);
+    const isOverlayOnly = keys.length > 0 && keys.every((k) => overlayOnlyKeys.has(k));
+    if (isOverlayOnly && this.overlayCtx) {
       this.requestCursorRender();
       return;
     }
     this.requestRender();
+    if (this.overlayCtx) {
+      this.requestCursorRender();
+    }
+  }
+
+  getVisibleObjects(objects = null) {
+    const list = Array.isArray(objects) ? objects : this.getRenderedObjects();
+    const viewBounds = this.viewport.getVisibleBounds(this.width, this.height);
+    const cullPadding = Math.max(24, CULL_BASE_PADDING_PX / Math.max(0.1, this.viewport.zoom));
+    return cullObjectsToBounds(list, viewBounds, cullPadding);
   }
 
   getRenderedObjects() {
@@ -301,11 +316,35 @@ export class CanvasRenderer {
     const cursors = this._overlay.remoteCursors;
     const hasCursors = Array.isArray(cursors) && cursors.length > 0;
     const hasTrails = this._laserTrails.size > 0;
+    const guides = this._overlay.alignmentGuides;
+    const hasGuides = Array.isArray(guides) && guides.length > 0;
+    const selectedIds = this._overlay.selectedIds || [];
+    const showQuickCreate = Boolean(
+      this._overlay.showQuickCreate &&
+      !this._overlay.isDragging &&
+      !this._overlay.draftObject &&
+      !this._overlay.marquee &&
+      selectedIds.length === 1,
+    );
+    const selectedObjects = showQuickCreate
+      ? [this.docStore.getObject(selectedIds[0])].filter(Boolean)
+      : [];
+    const hasQuickCreate = selectedObjects.length === 1;
     let trailsStillActive = false;
 
-    if (hasCursors || hasTrails) {
+    if (hasCursors || hasTrails || hasGuides || hasQuickCreate) {
       octx.translate(this.viewport.offsetX, this.viewport.offsetY);
       octx.scale(this.viewport.zoom, this.viewport.zoom);
+      if (hasGuides) {
+        renderAlignmentGuides(octx, guides, this.viewport.zoom);
+      }
+      if (hasQuickCreate) {
+        renderQuickCreateHandles(octx, selectedObjects, {
+          hoveredDirection: this._overlay.quickCreateHovered,
+          isDragging: this._overlay.isDragging,
+          zoom: this.viewport.zoom,
+        });
+      }
       if (hasCursors) {
         renderRemoteCursors(octx, cursors, this.viewport.zoom);
       }
@@ -430,7 +469,7 @@ export class CanvasRenderer {
       renderSnapGuides(ctx, visibleObjects, this._overlay.activeAnchor, this.viewport.zoom);
     }
 
-    if (this._overlay.alignmentGuides?.length) {
+    if (!this.overlayCtx && this._overlay.alignmentGuides?.length) {
       renderAlignmentGuides(ctx, this._overlay.alignmentGuides, this.viewport.zoom);
     }
 
@@ -450,6 +489,19 @@ export class CanvasRenderer {
     );
 
     if (!this.overlayCtx) {
+      if (
+        this._overlay.showQuickCreate &&
+        !this._overlay.isDragging &&
+        !this._overlay.draftObject &&
+        !this._overlay.marquee &&
+        selectedObjects.length === 1
+      ) {
+        renderQuickCreateHandles(ctx, selectedObjects, {
+          hoveredDirection: this._overlay.quickCreateHovered,
+          isDragging: this._overlay.isDragging,
+          zoom: this.viewport.zoom,
+        });
+      }
       renderRemoteCursors(ctx, this._overlay.remoteCursors, this.viewport.zoom);
       this.lastRenderStats.cursorRenderCount += 1;
     }
