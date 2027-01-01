@@ -148,9 +148,16 @@ function bootstrap() {
   let docStore = new DocStore(initialRoomId);
   docStore.setTitle(DEFAULT_BOARD_TITLE, 'init');
   docStore.setReadOnly(initialReadOnly);
+  let e2eeRotateSeq = 0;
   if (activeE2eeKey) {
-    docStore.setEncryptionKey(activeE2eeKey).then(() => {
-      appState.update({ isEncrypted: true, e2eeKeyFragment: activeE2eeKey });
+    const seq = ++e2eeRotateSeq;
+    const initStore = docStore;
+    const initKey = activeE2eeKey;
+    initStore.setEncryptionKey(initKey).then(() => {
+      if (seq !== e2eeRotateSeq || docStore !== initStore) {
+        return;
+      }
+      appState.update({ isEncrypted: true, e2eeKeyFragment: initKey });
     }).catch(() => {});
   }
   let unsubDocRender = null;
@@ -161,6 +168,7 @@ function bootstrap() {
         saveStatus: statusInfo.status,
         saveError: statusInfo.error ? formatStorageErrorMessage(statusInfo.error) : null,
         lastSavedAt: statusInfo.lastSavedAt,
+        temporaryMemory: Boolean(statusInfo.temporaryMemory),
       });
     },
   });
@@ -227,8 +235,19 @@ function bootstrap() {
       if (typeof res?.serverPublicKey === 'string' && res.serverPublicKey.trim()) {
         const pinRes = collab?.security?.verifyAndPinServerPublicKey?.(res.serverPublicKey);
         if (pinRes && !pinRes.valid && pinRes.keyMismatch) {
-          appState.update({ collabError: pinRes.reason });
+          appState.update({
+            collabError: pinRes.reason,
+            serverKeyMismatch: true,
+            serverKeyMismatchCanOverride: Boolean(pinRes.canOverridePin),
+            pendingServerPublicKey: pinRes.incomingServerPublicKey || res.serverPublicKey.trim(),
+          });
           shell?.showToast(pinRes.reason);
+        } else if (pinRes?.valid) {
+          appState.update({
+            serverKeyMismatch: false,
+            serverKeyMismatchCanOverride: false,
+            pendingServerPublicKey: '',
+          });
         }
       }
     } catch {
@@ -992,9 +1011,13 @@ function bootstrap() {
       },
       async onRetrySave() {
         try {
-          await persistence.retrySave();
+          const result = await persistence.retrySave();
           await refreshBoardsList();
-          shell.showToast('Saved locally');
+          if (result?.unavailable || result?.temporaryMemory) {
+            shell.showToast('Storage still unavailable — running in temporary memory. Export JSON to back up.');
+          } else {
+            shell.showToast('Saved locally');
+          }
         } catch {
           shell.showToast(
             formatStorageErrorMessage(appState.get('saveError')) || 'Save failed — export JSON to back up',
@@ -1063,6 +1086,22 @@ function bootstrap() {
           })
           .catch(() => shell.showToast('Failed to join room'));
         return null;
+      },
+      async onTrustNewServerKey() {
+        const pendingKey = appState.get('pendingServerPublicKey') || '';
+        const res = collab?.trustNewServerKeyAndReconnect?.(pendingKey);
+        if (!res?.valid) {
+          shell.showToast(res?.reason || 'Unable to trust the new server key.');
+          return;
+        }
+        appState.update({
+          collabError: null,
+          serverKeyMismatch: false,
+          serverKeyMismatchCanOverride: false,
+          pendingServerPublicKey: '',
+        });
+        await refreshSecurityMetadata(docStore.roomId);
+        shell.showToast('Trusted new server key and reconnecting…');
       },
       async onRegisterHost() {
         const roomId = docStore.roomId;
@@ -1461,6 +1500,9 @@ function bootstrap() {
         epoch: status.epoch || 1,
         isLockedDown: Boolean(status.isLockedDown),
         isReadOnly: nextReadOnly,
+        serverKeyMismatch: Boolean(status.serverKeyMismatch),
+        serverKeyMismatchCanOverride: Boolean(status.serverKeyMismatchCanOverride),
+        pendingServerPublicKey: status.pendingServerPublicKey || '',
         collabError: status.lastError,
       });
       refreshSecurityMetadata(docStore.roomId).catch(() => {});
@@ -1663,10 +1705,17 @@ function bootstrap() {
     } else {
       collab?.setSecurityParams(activeSecurityParams);
       if (activeE2eeKey) {
-        docStore.setEncryptionKey(activeE2eeKey).then(() => {
-          appState.update({ isEncrypted: true, e2eeKeyFragment: activeE2eeKey });
+        const seq = ++e2eeRotateSeq;
+        const targetStore = docStore;
+        const targetKey = activeE2eeKey;
+        targetStore.setEncryptionKey(targetKey).then(() => {
+          if (seq !== e2eeRotateSeq || docStore !== targetStore) {
+            return;
+          }
+          appState.update({ isEncrypted: true, e2eeKeyFragment: targetKey });
         }).catch(() => {});
       } else if (docStore.isEncrypted()) {
+        e2eeRotateSeq += 1;
         docStore.clearEncryptionKey();
         appState.update({ isEncrypted: false, e2eeKeyFragment: '' });
       }
@@ -1674,7 +1723,7 @@ function bootstrap() {
   };
   window.addEventListener('hashchange', handleHashChange);
 
-  // Offline-first status & automatic flush on reconnect
+  // Offline-first status & automatic flush + signaling reconnect on network recovery
   const updateOnlineStatus = () => {
     const offline = navigator.onLine === false;
     appState.update({ isOffline: offline });
@@ -1682,11 +1731,36 @@ function bootstrap() {
       shell.showToast('You are offline — edits are saved locally and sync on reconnect');
     } else {
       persistence.flush().catch(() => {});
+      collab?.reconnectNow?.();
     }
   };
   appState.update({ isOffline: navigator.onLine === false });
   window.addEventListener('online', updateOnlineStatus);
   window.addEventListener('offline', updateOnlineStatus);
+
+  // Mobile virtual keyboard detection without inline styles (drives CSS [data-keyboard-open="true"])
+  const syncVisualViewport = () => {
+    const vv = window.visualViewport;
+    if (!vv) {
+      delete document.documentElement.dataset.keyboardOpen;
+      return;
+    }
+    const baseHeight = Math.max(window.innerHeight || 0, document.documentElement.clientHeight || 0);
+    const keyboardOpen = baseHeight > 0 && vv.height < baseHeight * 0.78;
+    if (keyboardOpen) {
+      document.documentElement.dataset.keyboardOpen = 'true';
+      const active = document.activeElement;
+      if (active && isEditableTarget(active) && typeof active.scrollIntoView === 'function') {
+        active.scrollIntoView({ block: 'nearest' });
+      }
+    } else {
+      delete document.documentElement.dataset.keyboardOpen;
+    }
+  };
+  if (window.visualViewport) {
+    window.visualViewport.addEventListener('resize', syncVisualViewport);
+    window.visualViewport.addEventListener('scroll', syncVisualViewport);
+  }
 
   // PWA Install Prompt (Chromium) + standalone detection
   const isStandalone =
@@ -1912,6 +1986,11 @@ function bootstrap() {
     window.removeEventListener('offline', updateOnlineStatus);
     window.removeEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
     window.removeEventListener('appinstalled', handleAppInstalled);
+    if (window.visualViewport) {
+      window.visualViewport.removeEventListener('resize', syncVisualViewport);
+      window.visualViewport.removeEventListener('scroll', syncVisualViewport);
+    }
+    delete document.documentElement.dataset.keyboardOpen;
     if (unsubDocRender) {
       unsubDocRender();
     }

@@ -1015,6 +1015,23 @@ export class WorkspaceShell {
       className: 'room-status-card__error',
       attrs: { hidden: true },
     });
+    this.roomKeyMismatchBox = el('div', {
+      className: 'room-status-card__warning',
+      attrs: { hidden: true, role: 'alert' },
+    });
+    this.roomKeyMismatchNote = el('p', {
+      className: 'room-status-card__warning-text',
+      text: 'This commonly happens after a signaling Worker redeploy. Only trust the new key if you control or expect this server update.',
+    });
+    this.trustServerKeyBtn = el('button', {
+      className: 'btn btn--secondary room-status-card__warning-btn',
+      attrs: { type: 'button' },
+      text: 'Trust New Server Key & Reconnect',
+      events: {
+        click: () => this.callbacks.onTrustNewServerKey?.(),
+      },
+    });
+    this.roomKeyMismatchBox.append(this.roomKeyMismatchNote, this.trustServerKeyBtn);
 
     this.roomStatusCard.append(
       el('div', { className: 'room-status-card__row' }, [
@@ -1026,6 +1043,7 @@ export class WorkspaceShell {
       ]),
       this.roomStatusDetail,
       this.roomStatusError,
+      this.roomKeyMismatchBox,
     );
 
     this.roomParticipantsList = el('div', {
@@ -2013,9 +2031,9 @@ export class WorkspaceShell {
       idle: 'Local',
       unsaved: 'Unsaved',
       saving: 'Saving…',
-      saved: 'Saved locally',
+      saved: state.temporaryMemory ? 'Temporary memory' : 'Saved locally',
       error: 'Save failed — retry',
-      unavailable: 'Storage unavailable',
+      unavailable: state.temporaryMemory ? 'Temporary memory' : 'Storage unavailable',
     };
     this.saveStatusLabel.textContent = statusMap[saveStatus] || 'Local';
     const formattedError = state.saveError ? formatStorageErrorMessage(state.saveError) : '';
@@ -2025,7 +2043,11 @@ export class WorkspaceShell {
         ? `Last saved locally at ${this._formatTimestamp(state.lastSavedAt)}`
         : 'Saved locally in this browser (IndexedDB)';
 
-    this.boardsErrorBanner.hidden = !(state.saveStatus === 'error' || state.saveStatus === 'unavailable');
+    this.boardsErrorBanner.hidden = !(
+      state.saveStatus === 'error' ||
+      state.saveStatus === 'unavailable' ||
+      state.temporaryMemory
+    );
     this.boardsErrorText.textContent = formattedError || formatStorageErrorMessage(state.saveError);
 
     this.roomModalBackdrop.hidden = !state.roomModalOpen;
@@ -2108,6 +2130,17 @@ export class WorkspaceShell {
       this.roomStatusError.hidden = false;
     } else {
       this.roomStatusError.hidden = true;
+    }
+
+    if (this.roomKeyMismatchBox) {
+      const showTrustOverride = Boolean(
+        state.serverKeyMismatch &&
+        state.serverKeyMismatchCanOverride &&
+        state.serverKeySource !== 'config' &&
+        state.pendingServerPublicKey,
+      );
+      this.roomKeyMismatchBox.hidden = !showTrustOverride;
+      this.trustServerKeyBtn.disabled = !showTrustOverride;
     }
 
     if (document.activeElement !== this.signalingUrlInput) {

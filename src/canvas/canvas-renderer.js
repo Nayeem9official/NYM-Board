@@ -31,20 +31,45 @@ export function expandBounds(bounds, padding) {
 }
 
 /**
+ * Computes extra visual bleed padding around an object's geometric bounds so
+ * thick strokes, sticky drop shadows, arrowheads, and frame headers never clip during culling.
+ */
+export function getObjectCullPadding(obj, basePadding = 0) {
+  let pad = Math.max(0, Number(basePadding) || 0);
+  if (!obj) {
+    return pad;
+  }
+  const strokeHalf = Math.max(0, Number(obj.strokeWidth) || 0) / 2;
+  pad = Math.max(pad, strokeHalf + 4);
+  if (obj.type === 'arrow') {
+    const headLen = 10 + (Number(obj.strokeWidth) || 2) * 2.5;
+    pad = Math.max(pad, headLen + strokeHalf + 4);
+  } else if (obj.type === 'sticky') {
+    // Sticky notes draw shadowBlur: 12, shadowOffsetY: 4
+    pad = Math.max(pad, 20);
+  } else if (obj.type === 'frame') {
+    // Frames render label tab above minY
+    pad = Math.max(pad, 34);
+  }
+  return pad;
+}
+
+/**
  * Filters board objects to only those whose world bounding box intersects the active viewport.
  */
 export function cullObjectsToBounds(objects, viewBounds, padding = 0) {
   if (!Array.isArray(objects) || objects.length === 0 || !viewBounds) {
     return [];
   }
-  const padded = padding > 0 ? expandBounds(viewBounds, padding) : viewBounds;
   const visible = [];
   for (const obj of objects) {
     if (!obj) {
       continue;
     }
     const worldBounds = getObjectBounds(obj);
-    if (boundsIntersect(worldBounds, padded)) {
+    const objPad = getObjectCullPadding(obj, padding);
+    const padded = objPad > 0 ? expandBounds(worldBounds, objPad) : worldBounds;
+    if (boundsIntersect(padded, viewBounds)) {
       visible.push(obj);
     }
   }
@@ -68,6 +93,8 @@ export class CanvasRenderer {
     this.width = 0;
     this.height = 0;
     this.dpr = 1;
+    this.scaleX = 1;
+    this.scaleY = 1;
     this._dirty = true;
     this._cursorDirty = false;
     this._rafId = null;
@@ -132,19 +159,23 @@ export class CanvasRenderer {
 
   resize() {
     const rect = (this.canvas.parentElement || this.canvas).getBoundingClientRect();
-    const width = Math.max(1, Math.floor(rect.width));
-    const height = Math.max(1, Math.floor(rect.height));
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const width = Math.max(1, Math.round(rect.width));
+    const height = Math.max(1, Math.round(rect.height));
+    const dpr = Math.min(window.devicePixelRatio || 1, 3);
+    const pixelWidth = Math.max(1, Math.round(width * dpr));
+    const pixelHeight = Math.max(1, Math.round(height * dpr));
 
     this.width = width;
     this.height = height;
     this.dpr = dpr;
+    this.scaleX = pixelWidth / width;
+    this.scaleY = pixelHeight / height;
 
-    this.canvas.width = Math.floor(width * dpr);
-    this.canvas.height = Math.floor(height * dpr);
+    this.canvas.width = pixelWidth;
+    this.canvas.height = pixelHeight;
     if (this.overlayCanvas) {
-      this.overlayCanvas.width = Math.floor(width * dpr);
-      this.overlayCanvas.height = Math.floor(height * dpr);
+      this.overlayCanvas.width = pixelWidth;
+      this.overlayCanvas.height = pixelHeight;
     }
     this.requestRender();
   }
@@ -226,7 +257,7 @@ export class CanvasRenderer {
     }
 
     ctx.save();
-    ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+    ctx.setTransform(this.scaleX, 0, 0, this.scaleY, 0, 0);
 
     // Light neutral workspace surface
     ctx.fillStyle = '#f6f7f9';
@@ -264,7 +295,7 @@ export class CanvasRenderer {
       return;
     }
     octx.save();
-    octx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+    octx.setTransform(this.scaleX, 0, 0, this.scaleY, 0, 0);
     octx.clearRect(0, 0, this.width, this.height);
 
     const cursors = this._overlay.remoteCursors;

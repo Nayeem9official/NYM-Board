@@ -29,6 +29,65 @@ export function cloneUint8Array(input) {
   return null;
 }
 
+export const TEMP_MEMORY_FALLBACK_MESSAGE =
+  'Browser storage is unavailable right now — running in temporary memory. Export JSON backups to keep your work.';
+
+export function extractStorageErrorDetails(error) {
+  if (!error) {
+    return { name: '', message: '', code: undefined };
+  }
+  if (typeof error === 'string') {
+    return { name: '', message: error.trim(), code: undefined };
+  }
+  const eventTargetErr = error?.target?.error || error?.srcElement?.error || null;
+  const cause = error?.cause || null;
+  const root = cause || eventTargetErr || error;
+  const nestedTargetErr = root?.target?.error || root?.srcElement?.error || null;
+  const leaf = nestedTargetErr || root;
+
+  let name = String(leaf?.name || root?.name || eventTargetErr?.name || error?.name || '').trim();
+  if (name === 'Error' || name === 'StorageError') {
+    const innerName = String(nestedTargetErr?.name || cause?.name || eventTargetErr?.name || '').trim();
+    if (innerName && innerName !== 'Error' && innerName !== 'StorageError') {
+      name = innerName;
+    }
+  }
+  const message = String(
+    leaf?.message || root?.message || eventTargetErr?.message || error?.message || '',
+  ).trim();
+  const code = leaf?.code ?? root?.code ?? eventTargetErr?.code ?? error?.code;
+
+  return { name, message, code };
+}
+
+export function isRecoverableConnectionError(error) {
+  const { name, message, code } = extractStorageErrorDetails(error);
+  const lowerMsg = message.toLowerCase();
+  return (
+    name === 'InvalidStateError' ||
+    name === 'TransactionInactiveError' ||
+    name === 'UnknownError' ||
+    name === 'AbortError' ||
+    code === 'BLOCKED' ||
+    lowerMsg.includes('closing') ||
+    lowerMsg.includes('closed') ||
+    lowerMsg.includes('blocked') ||
+    lowerMsg.includes('database connection')
+  );
+}
+
+export function isFallbackEligibleStorageError(error) {
+  const { name, code } = extractStorageErrorDetails(error);
+  return (
+    name === 'UnknownError' ||
+    name === 'SecurityError' ||
+    name === 'InvalidStateError' ||
+    name === 'VersionError' ||
+    code === 'UNAVAILABLE' ||
+    code === 'BLOCKED'
+  );
+}
+
 export function formatStorageErrorMessage(error) {
   if (!error) {
     return 'Unable to save to local browser storage (Unknown error)';
@@ -38,7 +97,8 @@ export function formatStorageErrorMessage(error) {
     const trimmed = error.trim();
     if (
       trimmed === 'Storage full — free up device space or export old boards to JSON.' ||
-      trimmed === 'Browser storage is blocked (check Private/Incognito mode or site cookie permissions).'
+      trimmed === 'Browser storage is blocked (check Private/Incognito mode or site cookie permissions).' ||
+      trimmed === TEMP_MEMORY_FALLBACK_MESSAGE
     ) {
       return trimmed;
     }
@@ -51,19 +111,21 @@ export function formatStorageErrorMessage(error) {
     if (trimmed === 'SecurityError' || trimmed === 'InvalidStateError') {
       return 'Browser storage is blocked (check Private/Incognito mode or site cookie permissions).';
     }
+    if (trimmed === 'UnknownError') {
+      return TEMP_MEMORY_FALLBACK_MESSAGE;
+    }
     if (trimmed === 'Unable to save to local browser storage.') {
       return 'Unable to save to local browser storage (Unknown error)';
     }
     return `Unable to save to local browser storage (${trimmed || 'Unknown error'})`;
   }
 
-  const root = error?.cause || error;
-  const errorName = root?.name || error?.name || '';
+  const { name: errorName, message: errorMessage, code } = extractStorageErrorDetails(error);
 
   if (
     errorName === 'QuotaExceededError' ||
-    root?.code === 22 ||
-    root?.code === 1014 ||
+    code === 22 ||
+    code === 1014 ||
     error?.code === 'QUOTA_EXCEEDED'
   ) {
     return 'Storage full — free up device space or export old boards to JSON.';
@@ -77,7 +139,17 @@ export function formatStorageErrorMessage(error) {
     return 'Browser storage is blocked (check Private/Incognito mode or site cookie permissions).';
   }
 
-  const displayName = errorName || 'Unknown error';
+  if (errorName === 'UnknownError' || code === 'BLOCKED') {
+    return TEMP_MEMORY_FALLBACK_MESSAGE;
+  }
+
+  if (errorMessage === TEMP_MEMORY_FALLBACK_MESSAGE) {
+    return TEMP_MEMORY_FALLBACK_MESSAGE;
+  }
+
+  const displayName = errorName && errorName !== 'Error' && errorName !== 'StorageError'
+    ? errorName
+    : errorMessage || 'Unknown error';
   return `Unable to save to local browser storage (${displayName})`;
 }
 
@@ -85,9 +157,8 @@ export function normalizeStorageError(error, fallbackMessage = '') {
   if (error instanceof StorageError) {
     return error;
   }
-  const root = error?.cause || error;
-  const errorName = root?.name || error?.name || '';
-  if (errorName === 'QuotaExceededError' || root?.code === 22 || root?.code === 1014) {
+  const { name: errorName, message: errorMessage, code } = extractStorageErrorDetails(error);
+  if (errorName === 'QuotaExceededError' || code === 22 || code === 1014) {
     return new StorageError(
       'QUOTA_EXCEEDED',
       'Storage full — free up device space or export old boards to JSON.',
@@ -101,7 +172,14 @@ export function normalizeStorageError(error, fallbackMessage = '') {
       error,
     );
   }
-  const message = fallbackMessage || `Unable to save to local browser storage (${errorName || 'Unknown error'})`;
+  if (errorName === 'UnknownError') {
+    return new StorageError('UNAVAILABLE', TEMP_MEMORY_FALLBACK_MESSAGE, error);
+  }
+  const displayDetail =
+    errorName && errorName !== 'Error'
+      ? errorName
+      : errorMessage || 'Unknown error';
+  const message = fallbackMessage || `Unable to save to local browser storage (${displayDetail})`;
   return new StorageError('TRANSACTION_ERROR', message, error);
 }
 
@@ -219,11 +297,12 @@ export class IndexedDBService {
       };
 
       request.onblocked = () => {
+        this.close();
         fail(new StorageError('BLOCKED', 'Database upgrade is blocked by another open tab.'));
       };
 
-      request.onerror = () => {
-        fail(request.error || new Error('Database open request failed.'));
+      request.onerror = (event) => {
+        fail(request.error || event?.target?.error || new Error('Database open request failed.'));
       };
 
       request.onsuccess = () => {
@@ -260,19 +339,10 @@ export class IndexedDBService {
         if (settled) return;
         settled = true;
 
-        const root = err?.cause || err;
-        const errName = root?.name || err?.name || '';
-        // If the database connection was closed or invalidated (e.g. mobile tab suspension/backgrounding),
-        // reset the cached DB connection and retry once with a fresh connection.
-        if (
-          !isRetry &&
-          (errName === 'InvalidStateError' ||
-            errName === 'TransactionInactiveError' ||
-            root?.message?.includes('closing') ||
-            root?.message?.includes('closed'))
-        ) {
-          this._db = null;
-          this._openPromise = null;
+        // If the database connection was closed, blocked, or hit a transient mobile UnknownError,
+        // close the stale handle and retry once with a fresh connection.
+        if (!isRetry && isRecoverableConnectionError(err)) {
+          this.close();
           try {
             const retryResult = await this._execRequest(storeName, mode, createRequest, true);
             resolve(retryResult);
@@ -295,19 +365,19 @@ export class IndexedDBService {
         request.onsuccess = () => {
           result = request.result;
         };
-        request.onerror = () => {
-          finishError(request.error || new Error('IndexedDB request failed.'));
+        request.onerror = (event) => {
+          finishError(request.error || event?.target?.error || new Error('IndexedDB request failed.'));
         };
         tx.oncomplete = () => {
           if (settled) return;
           settled = true;
           resolve(result);
         };
-        tx.onabort = () => {
-          finishError(tx.error || request.error || new Error('IndexedDB transaction aborted.'));
+        tx.onabort = (event) => {
+          finishError(tx.error || request.error || event?.target?.error || new Error('IndexedDB transaction aborted.'));
         };
-        tx.onerror = () => {
-          finishError(tx.error || request.error || new Error('IndexedDB transaction failed.'));
+        tx.onerror = (event) => {
+          finishError(tx.error || request.error || event?.target?.error || new Error('IndexedDB transaction failed.'));
         };
       } catch (error) {
         finishError(error);
@@ -365,17 +435,8 @@ export class IndexedDBService {
         const finishError = async (err) => {
           if (settled) return;
           settled = true;
-          const root = err?.cause || err;
-          const errName = root?.name || err?.name || '';
-          if (
-            !isRetry &&
-            (errName === 'InvalidStateError' ||
-              errName === 'TransactionInactiveError' ||
-              root?.message?.includes('closing') ||
-              root?.message?.includes('closed'))
-          ) {
-            this._db = null;
-            this._openPromise = null;
+          if (!isRetry && isRecoverableConnectionError(err)) {
+            this.close();
             try {
               await execute(true);
               resolve();
@@ -399,8 +460,8 @@ export class IndexedDBService {
             settled = true;
             resolve();
           };
-          tx.onabort = () => finishError(tx.error || new Error('IndexedDB delete transaction aborted.'));
-          tx.onerror = () => finishError(tx.error || new Error('IndexedDB delete transaction failed.'));
+          tx.onabort = (event) => finishError(tx.error || event?.target?.error || new Error('IndexedDB delete transaction aborted.'));
+          tx.onerror = (event) => finishError(tx.error || event?.target?.error || new Error('IndexedDB delete transaction failed.'));
         } catch (error) {
           finishError(error);
         }
@@ -411,9 +472,18 @@ export class IndexedDBService {
 
   close() {
     if (this._db) {
-      this._db.close();
+      try {
+        this._db.close();
+      } catch {
+        // Ignore close errors on already-closing connections
+      }
       this._db = null;
     }
     this._openPromise = null;
+  }
+
+  resetAndReopen() {
+    this.close();
+    return this.open();
   }
 }

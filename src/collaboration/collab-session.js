@@ -88,6 +88,9 @@ export class CollabSession {
     this._hostKeypair = hostKeypair || null;
     this._webrtcConnectedCount = 0;
     this._lastError = null;
+    this._serverKeyMismatch = false;
+    this._serverKeyMismatchCanOverride = false;
+    this._pendingServerPublicKey = '';
     this._destroyed = false;
     this._syncedPeers = new Set();
     this._assetReassembler = new AssetTransferReassembler();
@@ -341,6 +344,11 @@ export class CollabSession {
           if (!res.valid) {
             this._signalingAuthenticated = false;
             this._lastError = res.reason || 'Invalid server SessionTicket.';
+            if (res.keyMismatch) {
+              this._serverKeyMismatch = true;
+              this._serverKeyMismatchCanOverride = Boolean(res.canOverridePin);
+              this._pendingServerPublicKey = res.incomingServerPublicKey || '';
+            }
             this._onError(this._lastError);
             this._signaling?.close();
             this._emitStatus();
@@ -349,6 +357,9 @@ export class CollabSession {
           this._signalingAuthenticated = true;
           this._authRequired = false;
           this._lastError = null;
+          this._serverKeyMismatch = false;
+          this._serverKeyMismatchCanOverride = false;
+          this._pendingServerPublicKey = '';
           if (this._securityParams?.invite) {
             const { invite: _consumed, ...rest } = this._securityParams;
             this._securityParams = { ...rest, epoch: this.security.getCurrentEpoch() };
@@ -849,6 +860,36 @@ export class CollabSession {
     return this._signaling.reconnectNow();
   }
 
+  reconnectNow() {
+    if (this._destroyed || !this._signalingConfig.isWorkerConfigured) {
+      return false;
+    }
+    if (!this._hasSignalingCredential()) {
+      return false;
+    }
+    return this.connectSignaling();
+  }
+
+  trustNewServerKeyAndReconnect(incomingKey = '') {
+    const keyToTrust = String(incomingKey || this._pendingServerPublicKey || '').trim();
+    const result = this.security.trustNewServerPublicKey(keyToTrust);
+    if (!result.valid) {
+      this._lastError = result.reason || 'Unable to update pinned server key.';
+      this._emitStatus();
+      return result;
+    }
+    this._serverKeyMismatch = false;
+    this._serverKeyMismatchCanOverride = false;
+    this._pendingServerPublicKey = '';
+    this._lastError = null;
+    if (this._signalingConfig.isWorkerConfigured && this._hasSignalingCredential()) {
+      this.connectSignaling();
+    } else {
+      this._emitStatus();
+    }
+    return result;
+  }
+
   setSecurityParams(nextParams, { reconnect = false } = {}) {
     if (!nextParams || typeof nextParams !== 'object') {
       return;
@@ -990,6 +1031,9 @@ export class CollabSession {
       isLockedDown: this.security.isLockedDown(),
       isEncrypted: this.docStore.isEncrypted(),
       serverKeyStatus: this.security.getServerKeyStatus(),
+      serverKeyMismatch: this._serverKeyMismatch,
+      serverKeyMismatchCanOverride: this._serverKeyMismatchCanOverride,
+      pendingServerPublicKey: this._pendingServerPublicKey,
       lastError: this._lastError,
     };
   }

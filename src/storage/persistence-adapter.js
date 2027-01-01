@@ -13,6 +13,8 @@ import {
   normalizeStorageError,
   cloneUint8Array,
   requestPersistentStorage,
+  TEMP_MEMORY_FALLBACK_MESSAGE,
+  isFallbackEligibleStorageError,
 } from './indexeddb-service.js';
 import {
   serializeBoardDocument,
@@ -42,8 +44,8 @@ export async function computeAssetHash(bytes) {
 
 /**
  * Decoupled persistence adapter connecting Yjs DocStore to IndexedDB.
- * Keeps CRDT state and storage responsibilities strictly separated so future
- * remote synchronization (Phase 5) can attach alongside local persistence.
+ * Falls back transparently to in-session memory when IndexedDB is blocked or
+ * throws UnknownError/InvalidStateError/SecurityError so drawing never breaks.
  */
 export class PersistenceAdapter {
   constructor({
@@ -70,6 +72,12 @@ export class PersistenceAdapter {
     this._lastError = null;
     this._lastSavedAt = null;
     this._lastChangeOrigin = 'local';
+
+    // Seamless in-memory fallback backing stores used when IndexedDB is blocked/failing
+    this._usingMemoryFallback = false;
+    this._memoryDocs = new Map();
+    this._memoryAssets = new Map();
+    this._memoryLastActiveBoardId = null;
   }
 
   getStatus() {
@@ -80,6 +88,7 @@ export class PersistenceAdapter {
       revision: this._revision,
       savedRevision: this._savedRevision,
       lastChangeOrigin: this._lastChangeOrigin,
+      temporaryMemory: this._usingMemoryFallback,
     };
   }
 
@@ -94,22 +103,65 @@ export class PersistenceAdapter {
     this._onStatusChange(this.getStatus());
   }
 
+  _activateMemoryFallback(reason = TEMP_MEMORY_FALLBACK_MESSAGE) {
+    this._usingMemoryFallback = true;
+    this._setStatus('unavailable', { error: reason || TEMP_MEMORY_FALLBACK_MESSAGE });
+  }
+
+  _saveRecordToMemory(record) {
+    const safeRecord = serializeBoardDocument({
+      ...record,
+      yjsState: cloneUint8Array(record.yjsState),
+    });
+    this._memoryDocs.set(safeRecord.id, safeRecord);
+    this._memoryLastActiveBoardId = safeRecord.id;
+    return safeRecord;
+  }
+
+  async _flushMemoryToDb() {
+    for (const doc of this._memoryDocs.values()) {
+      try {
+        await this.db.put(STORAGE_CONFIG.stores.documents, doc);
+        await this._storeRecoverySnapshot(doc);
+      } catch {
+        // Active doc flush will report any remaining failure.
+      }
+    }
+    for (const asset of this._memoryAssets.values()) {
+      try {
+        await this.db.put(STORAGE_CONFIG.stores.assets, asset);
+      } catch {
+        // Non-fatal
+      }
+    }
+    if (this._memoryLastActiveBoardId) {
+      try {
+        await this.setLastActiveBoardId(this._memoryLastActiveBoardId);
+      } catch {
+        // Non-fatal
+      }
+    }
+  }
+
   async initialize() {
     if (!this.db.isSupported()) {
-      this._setStatus('unavailable', {
-        error: 'Browser storage is blocked (check Private/Incognito mode or site cookie permissions).',
-      });
+      this._activateMemoryFallback(TEMP_MEMORY_FALLBACK_MESSAGE);
       return false;
     }
 
     try {
       await requestPersistentStorage().catch(() => {});
       await this.db.open();
+      this._usingMemoryFallback = false;
       this._setStatus('saved', { error: null });
       return true;
     } catch (error) {
       const normalized = normalizeStorageError(error);
-      this._setStatus('unavailable', { error: normalized.message });
+      const fallbackMsg =
+        normalized.code === 'UNAVAILABLE' || isFallbackEligibleStorageError(error)
+          ? TEMP_MEMORY_FALLBACK_MESSAGE
+          : normalized.message;
+      this._activateMemoryFallback(fallbackMsg);
       return false;
     }
   }
@@ -152,7 +204,11 @@ export class PersistenceAdapter {
     }
     this._lastChangeOrigin = origin;
     this._revision += 1;
-    if (this._status === 'unavailable') {
+    if (this._status === 'unavailable' || this._usingMemoryFallback) {
+      const snapshot = this._captureSnapshot(this._docStore, this._revision);
+      this._saveRecordToMemory(snapshot);
+      this._savedRevision = this._revision;
+      this._lastSavedAt = snapshot.updatedAt;
       return;
     }
     this._setStatus('unsaved', { error: null });
@@ -173,8 +229,12 @@ export class PersistenceAdapter {
     if (!this._docStore) {
       return Promise.resolve({ skipped: true });
     }
-    if (this._status === 'unavailable') {
-      return Promise.resolve({ skipped: true, unavailable: true });
+    if (this._status === 'unavailable' || this._usingMemoryFallback) {
+      const snapshot = this._captureSnapshot(this._docStore, Math.max(1, this._revision));
+      this._saveRecordToMemory(snapshot);
+      this._savedRevision = Math.max(this._savedRevision, snapshot.revision);
+      this._lastSavedAt = snapshot.updatedAt;
+      return Promise.resolve({ skipped: true, unavailable: true, temporaryMemory: true });
     }
     if (this._revision === this._savedRevision && this._status === 'saved') {
       return Promise.resolve({ skipped: true });
@@ -235,6 +295,13 @@ export class PersistenceAdapter {
       return { saved: true, revision: record.revision, updatedAt: record.updatedAt };
     } catch (error) {
       const normalized = normalizeStorageError(error);
+      if (normalized.code !== 'QUOTA_EXCEEDED' && isFallbackEligibleStorageError(error)) {
+        this._saveRecordToMemory(record);
+        this._savedRevision = Math.max(this._savedRevision, record.revision);
+        this._lastSavedAt = record.updatedAt;
+        this._activateMemoryFallback(TEMP_MEMORY_FALLBACK_MESSAGE);
+        return { saved: false, temporaryMemory: true, revision: record.revision, updatedAt: record.updatedAt };
+      }
       this._setStatus('error', { error: normalized.message });
       throw normalized;
     } finally {
@@ -274,10 +341,28 @@ export class PersistenceAdapter {
     if (!this._docStore) {
       return { skipped: true };
     }
-    if (this._status === 'unavailable') {
+    if (this._status === 'unavailable' || this._usingMemoryFallback) {
+      if (typeof this.db.resetAndReopen === 'function') {
+        this.db.close?.();
+      }
       const ready = await this.initialize();
       if (!ready) {
-        return { skipped: true, unavailable: true };
+        return { skipped: true, unavailable: true, temporaryMemory: true };
+      }
+      await this._flushMemoryToDb();
+    } else if (typeof this.db.resetAndReopen === 'function' && this._status === 'error') {
+      try {
+        await this.db.resetAndReopen();
+      } catch (error) {
+        const normalized = normalizeStorageError(error);
+        if (normalized.code !== 'QUOTA_EXCEEDED' && isFallbackEligibleStorageError(error)) {
+          const snapshot = this._captureSnapshot(this._docStore, Math.max(1, this._revision));
+          this._saveRecordToMemory(snapshot);
+          this._activateMemoryFallback(TEMP_MEMORY_FALLBACK_MESSAGE);
+          return { skipped: true, unavailable: true, temporaryMemory: true };
+        }
+        this._setStatus('error', { error: normalized.message });
+        throw normalized;
       }
     }
     if (this._revision <= this._savedRevision) {
@@ -287,20 +372,24 @@ export class PersistenceAdapter {
   }
 
   async getLastActiveBoardId() {
-    if (!this.db.isSupported()) {
-      return null;
+    if (this._usingMemoryFallback || !this.db.isSupported()) {
+      return normalizeRoomId(this._memoryLastActiveBoardId);
     }
     try {
       const entry = await this.db.get(STORAGE_CONFIG.stores.meta, LAST_ACTIVE_BOARD_KEY);
-      return normalizeRoomId(entry?.value);
+      return normalizeRoomId(entry?.value) || normalizeRoomId(this._memoryLastActiveBoardId);
     } catch {
-      return null;
+      return normalizeRoomId(this._memoryLastActiveBoardId);
     }
   }
 
   async setLastActiveBoardId(boardId) {
     const safeId = normalizeRoomId(boardId);
-    if (!safeId || !this.db.isSupported()) {
+    if (!safeId) {
+      return;
+    }
+    this._memoryLastActiveBoardId = safeId;
+    if (this._usingMemoryFallback || !this.db.isSupported()) {
       return;
     }
     await this.db.put(STORAGE_CONFIG.stores.meta, {
@@ -316,8 +405,12 @@ export class PersistenceAdapter {
       return { found: false, corrupted: false, error: 'Invalid board identifier.' };
     }
 
-    if (this._status === 'unavailable') {
-      return { found: false, corrupted: false, unavailable: true };
+    if (this._status === 'unavailable' || this._usingMemoryFallback) {
+      const mem = this._memoryDocs.get(safeId);
+      if (mem) {
+        return { found: true, recovered: false, temporaryMemory: true, record: mem };
+      }
+      return { found: false, corrupted: false, unavailable: true, temporaryMemory: true };
     }
 
     let primaryInvalidReason = null;
@@ -336,6 +429,13 @@ export class PersistenceAdapter {
       }
     } catch (error) {
       const normalized = normalizeStorageError(error);
+      if (isFallbackEligibleStorageError(error)) {
+        this._activateMemoryFallback(TEMP_MEMORY_FALLBACK_MESSAGE);
+        const mem = this._memoryDocs.get(safeId);
+        if (mem) {
+          return { found: true, recovered: false, temporaryMemory: true, record: mem };
+        }
+      }
       return { found: false, corrupted: false, error: normalized.message };
     }
 
@@ -371,8 +471,11 @@ export class PersistenceAdapter {
   }
 
   async listBoards() {
-    if (this._status === 'unavailable') {
-      return { boards: [], skippedCorrupted: 0 };
+    if (this._status === 'unavailable' || this._usingMemoryFallback) {
+      const boards = Array.from(this._memoryDocs.values())
+        .map((rec) => summarizeStoredRecord(rec))
+        .sort((a, b) => b.updatedAt - a.updatedAt);
+      return { boards, skippedCorrupted: 0, temporaryMemory: true };
     }
 
     try {
@@ -393,6 +496,13 @@ export class PersistenceAdapter {
       return { boards, skippedCorrupted };
     } catch (error) {
       const normalized = normalizeStorageError(error);
+      if (isFallbackEligibleStorageError(error)) {
+        this._activateMemoryFallback(TEMP_MEMORY_FALLBACK_MESSAGE);
+        const boards = Array.from(this._memoryDocs.values())
+          .map((rec) => summarizeStoredRecord(rec))
+          .sort((a, b) => b.updatedAt - a.updatedAt);
+        return { boards, skippedCorrupted: 0, temporaryMemory: true, error: TEMP_MEMORY_FALLBACK_MESSAGE };
+      }
       this._setStatus('error', { error: normalized.message });
       return { boards: [], skippedCorrupted: 0, error: normalized.message };
     }
@@ -411,10 +521,21 @@ export class PersistenceAdapter {
       updatedAt: now,
     });
 
-    if (this._status !== 'unavailable') {
-      await this.db.put(STORAGE_CONFIG.stores.documents, record);
-      await this.setLastActiveBoardId(safeId);
-      await this._storeRecoverySnapshot(record);
+    if (this._status !== 'unavailable' && !this._usingMemoryFallback) {
+      try {
+        await this.db.put(STORAGE_CONFIG.stores.documents, record);
+        await this.setLastActiveBoardId(safeId);
+        await this._storeRecoverySnapshot(record);
+      } catch (error) {
+        if (isFallbackEligibleStorageError(error)) {
+          this._saveRecordToMemory(record);
+          this._activateMemoryFallback(TEMP_MEMORY_FALLBACK_MESSAGE);
+        } else {
+          throw normalizeStorageError(error);
+        }
+      }
+    } else {
+      this._saveRecordToMemory(record);
     }
 
     return record;
@@ -445,8 +566,21 @@ export class PersistenceAdapter {
       revision: loaded.record.revision + 1,
       updatedAt: Date.now(),
     });
-    await this.db.put(STORAGE_CONFIG.stores.documents, updated);
-    await this._storeRecoverySnapshot(updated);
+    if (this._status === 'unavailable' || this._usingMemoryFallback) {
+      this._saveRecordToMemory(updated);
+      return summarizeStoredRecord(updated);
+    }
+    try {
+      await this.db.put(STORAGE_CONFIG.stores.documents, updated);
+      await this._storeRecoverySnapshot(updated);
+    } catch (error) {
+      if (isFallbackEligibleStorageError(error)) {
+        this._saveRecordToMemory(updated);
+        this._activateMemoryFallback(TEMP_MEMORY_FALLBACK_MESSAGE);
+      } else {
+        throw normalizeStorageError(error);
+      }
+    }
     return summarizeStoredRecord(updated);
   }
 
@@ -460,24 +594,41 @@ export class PersistenceAdapter {
       this._clearDebounceTimer();
     }
 
-    await this.db.delete(STORAGE_CONFIG.stores.documents, safeId);
-    try {
-      const snapshots = await this.db.getAllByIndex(
-        STORAGE_CONFIG.stores.snapshots,
-        'boardId',
-        safeId,
-      );
-      await this.db.deleteMany(
-        STORAGE_CONFIG.stores.snapshots,
-        snapshots.map((item) => item.snapshotId),
-      );
-    } catch {
-      // Ignore snapshot cleanup error after primary deletion succeeds.
+    this._memoryDocs.delete(safeId);
+    if (this._memoryLastActiveBoardId === safeId) {
+      this._memoryLastActiveBoardId = null;
     }
 
-    const lastActive = await this.getLastActiveBoardId();
-    if (lastActive === safeId) {
-      await this.db.delete(STORAGE_CONFIG.stores.meta, LAST_ACTIVE_BOARD_KEY);
+    if (this._status === 'unavailable' || this._usingMemoryFallback) {
+      return;
+    }
+
+    try {
+      await this.db.delete(STORAGE_CONFIG.stores.documents, safeId);
+      try {
+        const snapshots = await this.db.getAllByIndex(
+          STORAGE_CONFIG.stores.snapshots,
+          'boardId',
+          safeId,
+        );
+        await this.db.deleteMany(
+          STORAGE_CONFIG.stores.snapshots,
+          snapshots.map((item) => item.snapshotId),
+        );
+      } catch {
+        // Ignore snapshot cleanup error after primary deletion succeeds.
+      }
+
+      const lastActive = await this.getLastActiveBoardId();
+      if (lastActive === safeId) {
+        await this.db.delete(STORAGE_CONFIG.stores.meta, LAST_ACTIVE_BOARD_KEY);
+      }
+    } catch (error) {
+      if (isFallbackEligibleStorageError(error)) {
+        this._activateMemoryFallback(TEMP_MEMORY_FALLBACK_MESSAGE);
+        return;
+      }
+      throw normalizeStorageError(error);
     }
   }
 
@@ -505,8 +656,23 @@ export class PersistenceAdapter {
       }
     }
 
-    if (this._status === 'unavailable' || !this.db.isSupported()) {
-      return { hash: computedHash, deduplicated: false, byteLength: bytes.byteLength, persisted: false };
+    const record = {
+      hash: computedHash,
+      mimeType: cleanMime,
+      byteLength: bytes.byteLength,
+      bytes: cloneUint8Array(bytes) || new Uint8Array(bytes),
+      createdAt: Number.isFinite(createdAt) ? createdAt : Date.now(),
+    };
+
+    if (this._status === 'unavailable' || this._usingMemoryFallback || !this.db.isSupported()) {
+      const existed = this._memoryAssets.has(computedHash);
+      this._memoryAssets.set(computedHash, record);
+      return {
+        hash: computedHash,
+        deduplicated: existed,
+        byteLength: bytes.byteLength,
+        persisted: false,
+      };
     }
 
     const existing = await this.db.get(STORAGE_CONFIG.stores.assets, computedHash).catch(() => null);
@@ -519,26 +685,32 @@ export class PersistenceAdapter {
       };
     }
 
-    const record = {
-      hash: computedHash,
-      mimeType: cleanMime,
-      byteLength: bytes.byteLength,
-      bytes: cloneUint8Array(bytes) || new Uint8Array(bytes),
-      createdAt: Number.isFinite(createdAt) ? createdAt : Date.now(),
-    };
-    await this.db.put(STORAGE_CONFIG.stores.assets, record);
-    return { hash: computedHash, deduplicated: false, byteLength: bytes.byteLength, persisted: true };
+    try {
+      await this.db.put(STORAGE_CONFIG.stores.assets, record);
+      return { hash: computedHash, deduplicated: false, byteLength: bytes.byteLength, persisted: true };
+    } catch (error) {
+      if (isFallbackEligibleStorageError(error)) {
+        this._memoryAssets.set(computedHash, record);
+        this._activateMemoryFallback(TEMP_MEMORY_FALLBACK_MESSAGE);
+        return { hash: computedHash, deduplicated: false, byteLength: bytes.byteLength, persisted: false };
+      }
+      throw normalizeStorageError(error);
+    }
   }
 
   async getAsset(hash) {
     const normalizedHash = typeof hash === 'string' ? hash.trim().toLowerCase() : '';
-    if (!isValidAssetHash(normalizedHash) || this._status === 'unavailable' || !this.db.isSupported()) {
+    if (!isValidAssetHash(normalizedHash)) {
       return null;
+    }
+    const memEntry = this._memoryAssets.get(normalizedHash);
+    if (this._status === 'unavailable' || this._usingMemoryFallback || !this.db.isSupported()) {
+      return memEntry ? { ...memEntry, bytes: cloneUint8Array(memEntry.bytes) } : null;
     }
     try {
       const entry = await this.db.get(STORAGE_CONFIG.stores.assets, normalizedHash);
       if (!entry || entry.hash !== normalizedHash) {
-        return null;
+        return memEntry ? { ...memEntry, bytes: cloneUint8Array(memEntry.bytes) } : null;
       }
       if (entry.bytes instanceof Uint8Array) {
         return { ...entry, bytes: new Uint8Array(entry.bytes) };
@@ -553,7 +725,7 @@ export class PersistenceAdapter {
       }
       return null;
     } catch {
-      return null;
+      return memEntry ? { ...memEntry, bytes: cloneUint8Array(memEntry.bytes) } : null;
     }
   }
 
@@ -564,24 +736,33 @@ export class PersistenceAdapter {
 
   async deleteAsset(hash) {
     const normalizedHash = typeof hash === 'string' ? hash.trim().toLowerCase() : '';
-    if (!isValidAssetHash(normalizedHash) || this._status === 'unavailable' || !this.db.isSupported()) {
+    if (!isValidAssetHash(normalizedHash)) {
       return false;
+    }
+    const removedMem = this._memoryAssets.delete(normalizedHash);
+    if (this._status === 'unavailable' || this._usingMemoryFallback || !this.db.isSupported()) {
+      return removedMem;
     }
     await this.db.delete(STORAGE_CONFIG.stores.assets, normalizedHash);
     return true;
   }
 
   async listAssetHashes() {
-    if (this._status === 'unavailable' || !this.db.isSupported()) {
-      return [];
+    const memHashes = Array.from(this._memoryAssets.keys()).filter((h) => isValidAssetHash(h));
+    if (this._status === 'unavailable' || this._usingMemoryFallback || !this.db.isSupported()) {
+      return memHashes;
     }
     try {
       const records = await this.db.getAll(STORAGE_CONFIG.stores.assets);
-      return records
-        .map((entry) => entry?.hash)
-        .filter((hash) => isValidAssetHash(hash));
+      const merged = new Set(memHashes);
+      for (const entry of records) {
+        if (isValidAssetHash(entry?.hash)) {
+          merged.add(entry.hash);
+        }
+      }
+      return Array.from(merged);
     } catch {
-      return [];
+      return memHashes;
     }
   }
 

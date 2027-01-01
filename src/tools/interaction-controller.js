@@ -72,6 +72,16 @@ export class InteractionController {
     this._onPointerUp = this._handlePointerUp.bind(this);
     this._onDoubleClick = this._handleDoubleClick.bind(this);
     this._onWheel = this._handleWheel.bind(this);
+    this._onTouchMove = (event) => {
+      if (event.cancelable) {
+        event.preventDefault();
+      }
+    };
+    this._onGestureStart = (event) => {
+      if (event.cancelable) {
+        event.preventDefault();
+      }
+    };
     this._onPointerLeave = () => {
       this.callbacks.onPointerLeave?.();
     };
@@ -83,6 +93,8 @@ export class InteractionController {
     this.canvas.addEventListener('pointerleave', this._onPointerLeave);
     this.canvas.addEventListener('dblclick', this._onDoubleClick);
     this.canvas.addEventListener('wheel', this._onWheel, { passive: false });
+    this.canvas.addEventListener('touchmove', this._onTouchMove, { passive: false });
+    this.canvas.addEventListener('gesturestart', this._onGestureStart, { passive: false });
   }
 
   setDocStore(nextDocStore) {
@@ -179,6 +191,10 @@ export class InteractionController {
     // Ignore secondary button except middle-click pan.
     if (event.button === 2) {
       return;
+    }
+
+    if (event.pointerType === 'touch' && event.cancelable) {
+      event.preventDefault();
     }
 
     // Commit any active inline text editor before starting a new canvas gesture.
@@ -988,5 +1004,7 @@ export class InteractionController {
     this.canvas.removeEventListener('pointerleave', this._onPointerLeave);
     this.canvas.removeEventListener('dblclick', this._onDoubleClick);
     this.canvas.removeEventListener('wheel', this._onWheel);
+    this.canvas.removeEventListener('touchmove', this._onTouchMove);
+    this.canvas.removeEventListener('gesturestart', this._onGestureStart);
   }
 }

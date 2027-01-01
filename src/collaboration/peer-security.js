@@ -92,6 +92,7 @@ export class HostKeyStore {
             db.createObjectStore(HOST_KEY_STORE_NAME, { keyPath: 'roomId' });
           }
         };
+        req.onblocked = () => resolve(null);
         req.onsuccess = () => {
           const db = req.result;
           const closeDb = () => {
@@ -101,17 +102,23 @@ export class HostKeyStore {
               // Ignore close errors
             }
           };
-          const tx = db.transaction(HOST_KEY_STORE_NAME, 'readonly');
-          const store = tx.objectStore(HOST_KEY_STORE_NAME);
-          const getReq = store.get(key);
-          tx.oncomplete = closeDb;
-          tx.onabort = closeDb;
-          tx.onerror = closeDb;
-          getReq.onsuccess = () => {
-            const record = getReq.result;
-            resolve(record ? record.keypair : null);
-          };
-          getReq.onerror = () => resolve(null);
+          db.onversionchange = closeDb;
+          try {
+            const tx = db.transaction(HOST_KEY_STORE_NAME, 'readonly');
+            const store = tx.objectStore(HOST_KEY_STORE_NAME);
+            const getReq = store.get(key);
+            tx.oncomplete = closeDb;
+            tx.onabort = closeDb;
+            tx.onerror = closeDb;
+            getReq.onsuccess = () => {
+              const record = getReq.result;
+              resolve(record ? record.keypair : null);
+            };
+            getReq.onerror = () => resolve(null);
+          } catch {
+            closeDb();
+            resolve(null);
+          }
         };
         req.onerror = () => resolve(null);
       } catch {
@@ -135,6 +142,7 @@ export class HostKeyStore {
             db.createObjectStore(HOST_KEY_STORE_NAME, { keyPath: 'roomId' });
           }
         };
+        req.onblocked = () => reject(new Error('Host keystore upgrade blocked by another tab.'));
         req.onsuccess = () => {
           const db = req.result;
           const closeDb = () => {
@@ -144,21 +152,27 @@ export class HostKeyStore {
               // Ignore close errors
             }
           };
-          const tx = db.transaction(HOST_KEY_STORE_NAME, 'readwrite');
-          const store = tx.objectStore(HOST_KEY_STORE_NAME);
-          store.put({ roomId: key, keypair, savedAt: Date.now() });
-          tx.oncomplete = () => {
+          db.onversionchange = closeDb;
+          try {
+            const tx = db.transaction(HOST_KEY_STORE_NAME, 'readwrite');
+            const store = tx.objectStore(HOST_KEY_STORE_NAME);
+            store.put({ roomId: key, keypair, savedAt: Date.now() });
+            tx.oncomplete = () => {
+              closeDb();
+              resolve(true);
+            };
+            tx.onerror = () => {
+              closeDb();
+              reject(tx.error || new Error('Failed to persist host keypair.'));
+            };
+            tx.onabort = () => {
+              closeDb();
+              reject(tx.error || new Error('Host keypair transaction aborted.'));
+            };
+          } catch (err) {
             closeDb();
-            resolve(true);
-          };
-          tx.onerror = () => {
-            closeDb();
-            reject(tx.error || new Error('Failed to persist host keypair.'));
-          };
-          tx.onabort = () => {
-            closeDb();
-            reject(tx.error || new Error('Host keypair transaction aborted.'));
-          };
+            reject(err);
+          }
         };
         req.onerror = () => reject(req.error || new Error('Failed to open host keystore.'));
       } catch (err) {
@@ -179,6 +193,7 @@ export class HostKeyStore {
     return new Promise((resolve) => {
       try {
         const req = this._idb.open(HOST_KEY_DB_NAME, 1);
+        req.onblocked = () => resolve(false);
         req.onsuccess = () => {
           const db = req.result;
           const closeDb = () => {
@@ -188,25 +203,31 @@ export class HostKeyStore {
               // Ignore close errors
             }
           };
+          db.onversionchange = closeDb;
           if (!db.objectStoreNames.contains(HOST_KEY_STORE_NAME)) {
             closeDb();
             resolve(true);
             return;
           }
-          const tx = db.transaction(HOST_KEY_STORE_NAME, 'readwrite');
-          tx.objectStore(HOST_KEY_STORE_NAME).delete(key);
-          tx.oncomplete = () => {
-            closeDb();
-            resolve(true);
-          };
-          tx.onerror = () => {
+          try {
+            const tx = db.transaction(HOST_KEY_STORE_NAME, 'readwrite');
+            tx.objectStore(HOST_KEY_STORE_NAME).delete(key);
+            tx.oncomplete = () => {
+              closeDb();
+              resolve(true);
+            };
+            tx.onerror = () => {
+              closeDb();
+              resolve(false);
+            };
+            tx.onabort = () => {
+              closeDb();
+              resolve(false);
+            };
+          } catch {
             closeDb();
             resolve(false);
-          };
-          tx.onabort = () => {
-            closeDb();
-            resolve(false);
-          };
+          }
         };
         req.onerror = () => resolve(false);
       } catch {
@@ -406,6 +427,8 @@ export class PeerSecurityManager {
         return {
           valid: false,
           keyMismatch: true,
+          incomingServerPublicKey: incoming,
+          canOverridePin: this._serverKeyPinSource !== 'config',
           reason:
             this._serverKeyPinSource === 'config'
               ? 'Server public key does not match configured pin.'
@@ -423,6 +446,32 @@ export class PeerSecurityManager {
       valid: true,
       ...this.getServerKeyStatus(),
     };
+  }
+
+  /**
+   * Explicitly replaces a TOFU-pinned server key after user confirmation.
+   * Refuses to override an explicit configuration pin.
+   */
+  trustNewServerPublicKey(serverPublicKey) {
+    if (this._explicitPinKey || this._serverKeyPinSource === 'config') {
+      return {
+        valid: false,
+        canOverridePin: false,
+        reason: 'Configured server public key pin cannot be overridden.',
+        ...this.getServerKeyStatus(),
+      };
+    }
+    const incoming = typeof serverPublicKey === 'string' ? serverPublicKey.trim() : '';
+    if (!incoming) {
+      return {
+        valid: false,
+        canOverridePin: true,
+        reason: 'No pending server public key available to trust.',
+        ...this.getServerKeyStatus(),
+      };
+    }
+    this.resetPinnedServerKey();
+    return this.verifyAndPinServerPublicKey(incoming);
   }
 
   getSessionTicketEnvelope() {
@@ -749,6 +798,8 @@ export class PeerSecurityManager {
           return {
             valid: false,
             keyMismatch: true,
+            incomingServerPublicKey: incomingKey,
+            canOverridePin: this._serverKeyPinSource !== 'config',
             reason:
               this._serverKeyPinSource === 'config'
                 ? 'Server public key does not match configured pin.'
