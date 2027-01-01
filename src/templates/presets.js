@@ -57,7 +57,7 @@ function createBuilder() {
   function box(ref, x, y, width, height, label, opts = {}) {
     const fill = opts.fillColor || '#ffffff';
     const stroke = opts.strokeColor || '#1e293b';
-    const rect = add(
+    return add(
       OBJECT_TYPES.RECT,
       {
         x,
@@ -68,31 +68,16 @@ function createBuilder() {
         strokeColor: stroke,
         strokeWidth: opts.strokeWidth ?? 2,
         rotation: opts.rotation ?? 0,
+        ...(label ? { text: label, fontSize: opts.fontSize ?? 14 } : {}),
       },
       ref,
     );
-    if (label) {
-      const lines = label.split('\n');
-      const fontSize = opts.fontSize ?? 14;
-      const estWidth = Math.max(...lines.map((l) => l.length)) * fontSize * 0.56;
-      const estHeight = lines.length * fontSize * 1.25;
-      add(OBJECT_TYPES.TEXT, {
-        x: Math.round(x + Math.max(8, (width - estWidth) / 2)),
-        y: Math.round(y + Math.max(6, (height - estHeight) / 2)),
-        text: label,
-        fontSize,
-        strokeColor: opts.textColor || '#0f172a',
-        fillColor: 'transparent',
-        strokeWidth: 0,
-      });
-    }
-    return rect;
   }
 
   function oval(ref, x, y, width, height, label, opts = {}) {
     const fill = opts.fillColor || '#eff6ff';
     const stroke = opts.strokeColor || '#2563eb';
-    const node = add(
+    return add(
       OBJECT_TYPES.ELLIPSE,
       {
         x,
@@ -102,23 +87,10 @@ function createBuilder() {
         fillColor: fill,
         strokeColor: stroke,
         strokeWidth: opts.strokeWidth ?? 2,
+        ...(label ? { text: label, fontSize: opts.fontSize ?? 14 } : {}),
       },
       ref,
     );
-    if (label) {
-      const fontSize = opts.fontSize ?? 14;
-      const estWidth = label.length * fontSize * 0.56;
-      add(OBJECT_TYPES.TEXT, {
-        x: Math.round(x + Math.max(8, (width - estWidth) / 2)),
-        y: Math.round(y + (height - fontSize * 1.2) / 2),
-        text: label,
-        fontSize,
-        strokeColor: opts.textColor || '#0f172a',
-        fillColor: 'transparent',
-        strokeWidth: 0,
-      });
-    }
-    return node;
   }
 
   function sticky(x, y, width, height, text, fillColor = '#fef3c7', opts = {}) {
@@ -163,6 +135,7 @@ function createBuilder() {
       strokeColor: opts.strokeColor || '#475569',
       fillColor: 'transparent',
       strokeWidth: opts.strokeWidth ?? 2,
+      routing: opts.routing || 'elbow',
       startAnchor: { objectId: source.id, anchor: fromSide },
       endAnchor: { objectId: target.id, anchor: toSide },
     });
@@ -171,34 +144,20 @@ function createBuilder() {
   function diamond(ref, cx, cy, size, labelText, opts = {}) {
     const x = cx - size / 2;
     const y = cy - size / 2;
-    const shape = add(
-      OBJECT_TYPES.RECT,
+    return add(
+      OBJECT_TYPES.DIAMOND,
       {
         x,
         y,
         width: size,
         height: size,
-        rotation: Math.PI / 4,
         fillColor: opts.fillColor || '#fef3c7',
         strokeColor: opts.strokeColor || '#d97706',
         strokeWidth: 2,
+        ...(labelText ? { text: labelText, fontSize: opts.fontSize ?? 13 } : {}),
       },
       ref,
     );
-    if (labelText) {
-      const fontSize = opts.fontSize ?? 13;
-      const estWidth = labelText.length * fontSize * 0.56;
-      add(OBJECT_TYPES.TEXT, {
-        x: Math.round(cx - estWidth / 2),
-        y: Math.round(cy - fontSize * 0.65),
-        text: labelText,
-        fontSize,
-        strokeColor: '#0f172a',
-        fillColor: 'transparent',
-        strokeWidth: 0,
-      });
-    }
-    return shape;
   }
 
   return { objects, frame, box, oval, sticky, label, arrow, diamond };

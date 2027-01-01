@@ -25,6 +25,9 @@ const ICON_PATHS = Object.freeze({
   ellipse: [
     ['circle', { cx: '12', cy: '12', r: '9' }],
   ],
+  diamond: [
+    ['polygon', { points: '12 2.5 21.5 12 12 21.5 2.5 12' }],
+  ],
   line: [
     ['line', { x1: '4', y1: '20', x2: '20', y2: '4' }],
   ],

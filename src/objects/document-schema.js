@@ -6,6 +6,7 @@ export const OBJECT_TYPES = Object.freeze({
   PEN: 'pen',
   RECT: 'rect',
   ELLIPSE: 'ellipse',
+  DIAMOND: 'diamond',
   LINE: 'line',
   ARROW: 'arrow',
   TEXT: 'text',
@@ -47,11 +48,18 @@ export function createBoardObject(type, props = {}) {
       break;
     case OBJECT_TYPES.RECT:
     case OBJECT_TYPES.ELLIPSE:
+    case OBJECT_TYPES.DIAMOND:
       object = {
         ...base,
         width: Number(props.width ?? 0),
         height: Number(props.height ?? 0),
       };
+      if (typeof props.text === 'string' && props.text.length > 0) {
+        object.text = props.text;
+      }
+      if (props.fontSize !== undefined && Number.isFinite(Number(props.fontSize))) {
+        object.fontSize = clamp(Number(props.fontSize), 10, 96);
+      }
       break;
     case OBJECT_TYPES.LINE:
     case OBJECT_TYPES.ARROW:
@@ -66,6 +74,9 @@ export function createBoardObject(type, props = {}) {
           ? { objectId: props.endAnchor.objectId, anchor: props.endAnchor.anchor }
           : null,
       };
+      if (props.routing === 'curved' || props.routing === 'elbow' || props.routing === 'straight') {
+        object.routing = props.routing;
+      }
       break;
     case OBJECT_TYPES.TEXT:
       object = {

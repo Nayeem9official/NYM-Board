@@ -5,6 +5,9 @@ import {
   getArrowEndpointHandles,
   getConnectionAnchors,
   getQuickCreateHandles,
+  getDiamondVertices,
+  computeConnectorPath,
+  getConnectorEndTangent,
   isConnectableObject,
   isQuickCreateEligible,
   canRotateObject,
@@ -86,6 +89,43 @@ function renderPen(ctx, obj) {
   ctx.stroke();
 }
 
+function renderShapeLabel(ctx, obj, bounds) {
+  const raw = typeof obj.text === 'string' ? obj.text : '';
+  if (!raw.trim()) {
+    return;
+  }
+  const factor = obj.type === 'diamond' ? 0.56 : obj.type === 'ellipse' ? 0.72 : 1;
+  const padX = obj.type === 'rect' ? 12 : 6;
+  const padY = obj.type === 'rect' ? 8 : 4;
+  const maxWidth = Math.max(8, bounds.width * factor - padX * 2);
+  const maxHeight = Math.max(8, bounds.height * factor - padY * 2);
+  const fontSize = Math.max(10, Math.min(48, Number(obj.fontSize) || 15));
+  const lineHeight = fontSize * 1.28;
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(
+    bounds.cx - maxWidth / 2,
+    bounds.cy - maxHeight / 2,
+    maxWidth,
+    maxHeight,
+  );
+  ctx.clip();
+
+  ctx.font = `500 ${fontSize}px ${FONT_STACK}`;
+  ctx.fillStyle = '#0f172a';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+
+  const lines = wrapTextLines(ctx, raw, maxWidth);
+  const totalHeight = lines.length * lineHeight;
+  const startY = bounds.cy - totalHeight / 2 + lineHeight / 2;
+  lines.forEach((line, index) => {
+    ctx.fillText(line, bounds.cx, startY + index * lineHeight);
+  });
+  ctx.restore();
+}
+
 function renderRect(ctx, obj) {
   const b = getObjectLocalBounds(obj);
   drawRoundedRectPath(ctx, b.minX, b.minY, b.width, b.height, 4);
@@ -99,6 +139,7 @@ function renderRect(ctx, obj) {
     ctx.lineWidth = obj.strokeWidth ?? 2;
     ctx.stroke();
   }
+  renderShapeLabel(ctx, obj, b);
 }
 
 function renderEllipse(ctx, obj) {
@@ -115,6 +156,30 @@ function renderEllipse(ctx, obj) {
     ctx.lineWidth = obj.strokeWidth ?? 2;
     ctx.stroke();
   }
+  renderShapeLabel(ctx, obj, b);
+}
+
+function renderDiamond(ctx, obj) {
+  const b = getObjectLocalBounds(obj);
+  const verts = getDiamondVertices(b);
+  ctx.beginPath();
+  ctx.moveTo(verts[0].x, verts[0].y);
+  for (let i = 1; i < verts.length; i += 1) {
+    ctx.lineTo(verts[i].x, verts[i].y);
+  }
+  ctx.closePath();
+
+  if (obj.fillColor && obj.fillColor !== 'transparent') {
+    ctx.fillStyle = obj.fillColor;
+    ctx.fill();
+  }
+  if ((obj.strokeWidth ?? 2) > 0 && obj.strokeColor !== 'transparent') {
+    ctx.strokeStyle = obj.strokeColor || '#111827';
+    ctx.lineWidth = obj.strokeWidth ?? 2;
+    ctx.lineJoin = 'round';
+    ctx.stroke();
+  }
+  renderShapeLabel(ctx, obj, b);
 }
 
 function renderLine(ctx, obj, withArrowHead = false) {
@@ -125,13 +190,23 @@ function renderLine(ctx, obj, withArrowHead = false) {
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
 
+  const path = computeConnectorPath(obj);
   ctx.beginPath();
-  ctx.moveTo(obj.x, obj.y);
-  ctx.lineTo(obj.x2, obj.y2);
+  if (path.routing === 'curved') {
+    ctx.moveTo(path.start.x, path.start.y);
+    ctx.bezierCurveTo(path.cp1.x, path.cp1.y, path.cp2.x, path.cp2.y, path.end.x, path.end.y);
+  } else {
+    const pts = path.points;
+    ctx.moveTo(pts[0].x, pts[0].y);
+    for (let i = 1; i < pts.length; i += 1) {
+      ctx.lineTo(pts[i].x, pts[i].y);
+    }
+  }
   ctx.stroke();
 
   if (withArrowHead) {
-    const angle = Math.atan2(obj.y2 - obj.y, obj.x2 - obj.x);
+    const tangent = getConnectorEndTangent(path);
+    const angle = Math.atan2(tangent.y, tangent.x);
     const headLen = Math.max(10, width * 3.8);
     ctx.beginPath();
     ctx.moveTo(obj.x2, obj.y2);
@@ -300,6 +375,9 @@ export function renderObject(ctx, obj, options = {}) {
       break;
     case 'ellipse':
       renderEllipse(ctx, obj);
+      break;
+    case 'diamond':
+      renderDiamond(ctx, obj);
       break;
     case 'line':
       renderLine(ctx, obj, false);

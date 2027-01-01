@@ -4,6 +4,9 @@ import {
   getObjectLocalBounds,
   getSelectionBounds,
   getStickyTextInset,
+  getDiamondVertices,
+  computeConnectorPath,
+  getConnectorEndTangent,
 } from '../objects/object-geometry.js';
 import { renderObject } from './object-renderer.js';
 import { imageCache } from './image-cache.js';
@@ -151,6 +154,35 @@ function wrapTextForSvg(text, maxWidth, fontSize) {
   return lines;
 }
 
+function renderShapeLabelSvg(obj, b, index) {
+  const raw = typeof obj.text === 'string' ? obj.text : '';
+  if (!raw.trim()) {
+    return '';
+  }
+  const factor = obj.type === 'diamond' ? 0.56 : obj.type === 'ellipse' ? 0.72 : 1;
+  const padX = obj.type === 'rect' ? 12 : 6;
+  const padY = obj.type === 'rect' ? 8 : 4;
+  const maxWidth = Math.max(8, b.width * factor - padX * 2);
+  const maxHeight = Math.max(8, b.height * factor - padY * 2);
+  const fontSize = Math.max(10, Math.min(48, Number(obj.fontSize) || 15));
+  const lineHeight = fontSize * 1.28;
+  const clipId = `nym-shape-clip-${index}`;
+  const lines = wrapTextForSvg(raw, maxWidth, fontSize);
+  const totalHeight = lines.length * lineHeight;
+  const startY = b.cy - totalHeight / 2 + lineHeight / 2;
+  const tspans = lines
+    .map(
+      (line, idx) =>
+        `<tspan x="${roundNum(b.cx)}" y="${roundNum(startY + idx * lineHeight)}">${escapeXml(line)}</tspan>`,
+    )
+    .join('');
+
+  return [
+    `<defs><clipPath id="${clipId}"><rect x="${roundNum(b.cx - maxWidth / 2)}" y="${roundNum(b.cy - maxHeight / 2)}" width="${roundNum(maxWidth)}" height="${roundNum(maxHeight)}" /></clipPath></defs>`,
+    `<text clip-path="url(#${clipId})" font-family="${SVG_FONT_STACK}" font-size="${roundNum(fontSize)}" font-weight="500" fill="#0f172a" text-anchor="middle" dominant-baseline="central">${tspans}</text>`,
+  ].join('');
+}
+
 function renderObjectToSvg(obj, index) {
   if (!obj) return '';
   const opacity = Number.isFinite(obj.opacity) ? Math.max(0, Math.min(1, obj.opacity)) : 1;
@@ -190,23 +222,43 @@ function renderObjectToSvg(obj, index) {
       const fill = obj.fillColor && obj.fillColor !== 'transparent' ? safeExportColor(obj.fillColor, 'none') : 'none';
       const sw = obj.strokeWidth ?? 2;
       const stroke = sw > 0 && obj.strokeColor !== 'transparent' ? safeExportColor(obj.strokeColor, '#111827') : 'none';
-      body = `<rect x="${roundNum(b.minX)}" y="${roundNum(b.minY)}" width="${roundNum(b.width)}" height="${roundNum(b.height)}" rx="4" ry="4" fill="${fill}" stroke="${stroke}" stroke-width="${roundNum(sw)}" />`;
+      body = `<rect x="${roundNum(b.minX)}" y="${roundNum(b.minY)}" width="${roundNum(b.width)}" height="${roundNum(b.height)}" rx="4" ry="4" fill="${fill}" stroke="${stroke}" stroke-width="${roundNum(sw)}" />${renderShapeLabelSvg(obj, b, index)}`;
       break;
     }
     case 'ellipse': {
       const fill = obj.fillColor && obj.fillColor !== 'transparent' ? safeExportColor(obj.fillColor, 'none') : 'none';
       const sw = obj.strokeWidth ?? 2;
       const stroke = sw > 0 && obj.strokeColor !== 'transparent' ? safeExportColor(obj.strokeColor, '#111827') : 'none';
-      body = `<ellipse cx="${roundNum(b.cx)}" cy="${roundNum(b.cy)}" rx="${roundNum(Math.max(0.5, b.width / 2))}" ry="${roundNum(Math.max(0.5, b.height / 2))}" fill="${fill}" stroke="${stroke}" stroke-width="${roundNum(sw)}" />`;
+      body = `<ellipse cx="${roundNum(b.cx)}" cy="${roundNum(b.cy)}" rx="${roundNum(Math.max(0.5, b.width / 2))}" ry="${roundNum(Math.max(0.5, b.height / 2))}" fill="${fill}" stroke="${stroke}" stroke-width="${roundNum(sw)}" />${renderShapeLabelSvg(obj, b, index)}`;
+      break;
+    }
+    case 'diamond': {
+      const fill = obj.fillColor && obj.fillColor !== 'transparent' ? safeExportColor(obj.fillColor, 'none') : 'none';
+      const sw = obj.strokeWidth ?? 2;
+      const stroke = sw > 0 && obj.strokeColor !== 'transparent' ? safeExportColor(obj.strokeColor, '#111827') : 'none';
+      const ptsAttr = getDiamondVertices(b)
+        .map((v) => `${roundNum(v.x)},${roundNum(v.y)}`)
+        .join(' ');
+      body = `<polygon points="${ptsAttr}" fill="${fill}" stroke="${stroke}" stroke-width="${roundNum(sw)}" stroke-linejoin="round" />${renderShapeLabelSvg(obj, b, index)}`;
       break;
     }
     case 'line':
     case 'arrow': {
       const sw = Math.max(1, obj.strokeWidth ?? 2);
       const stroke = safeExportColor(obj.strokeColor, '#111827');
-      body = `<line x1="${roundNum(obj.x)}" y1="${roundNum(obj.y)}" x2="${roundNum(obj.x2)}" y2="${roundNum(obj.y2)}" stroke="${stroke}" stroke-width="${roundNum(sw)}" stroke-linecap="round" />`;
+      const path = computeConnectorPath(obj);
+      if (path.routing === 'curved') {
+        const d = `M ${roundNum(path.start.x)} ${roundNum(path.start.y)} C ${roundNum(path.cp1.x)} ${roundNum(path.cp1.y)}, ${roundNum(path.cp2.x)} ${roundNum(path.cp2.y)}, ${roundNum(path.end.x)} ${roundNum(path.end.y)}`;
+        body = `<path d="${d}" fill="none" stroke="${stroke}" stroke-width="${roundNum(sw)}" stroke-linecap="round" stroke-linejoin="round" />`;
+      } else if (path.routing === 'elbow') {
+        const ptsAttr = path.points.map((pt) => `${roundNum(pt.x)},${roundNum(pt.y)}`).join(' ');
+        body = `<polyline points="${ptsAttr}" fill="none" stroke="${stroke}" stroke-width="${roundNum(sw)}" stroke-linecap="round" stroke-linejoin="round" />`;
+      } else {
+        body = `<line x1="${roundNum(obj.x)}" y1="${roundNum(obj.y)}" x2="${roundNum(obj.x2)}" y2="${roundNum(obj.y2)}" stroke="${stroke}" stroke-width="${roundNum(sw)}" stroke-linecap="round" />`;
+      }
       if (obj.type === 'arrow') {
-        const angle = Math.atan2(obj.y2 - obj.y, obj.x2 - obj.x);
+        const tangent = getConnectorEndTangent(path);
+        const angle = Math.atan2(tangent.y, tangent.x);
         const headLen = Math.max(10, sw * 3.8);
         const x1 = obj.x2 - headLen * Math.cos(angle - Math.PI / 6);
         const y1 = obj.y2 - headLen * Math.sin(angle - Math.PI / 6);
@@ -418,17 +470,27 @@ export function exportDocumentToMermaid(docStore, { direction = 'LR' } = {}) {
   const objects = docStore.getAllObjects();
   const frames = objects.filter((o) => o && o.type === 'frame');
   const nodeShapes = objects.filter(
-    (o) => o && (o.type === 'rect' || o.type === 'ellipse' || o.type === 'sticky'),
+    (o) => o && (o.type === 'rect' || o.type === 'ellipse' || o.type === 'diamond' || o.type === 'sticky'),
   );
   const textObjects = objects.filter((o) => o && o.type === 'text' && String(o.text || '').trim());
   const connectors = objects.filter((o) => o && (o.type === 'arrow' || o.type === 'line'));
 
-  // Associate standalone text objects inside a rect/ellipse as that shape's label
+  // Prefer native embedded shape.text; fall back to enclosed standalone text objects
   const consumedTextIds = new Set();
   const labelForShape = new Map();
   for (const shape of nodeShapes) {
     if (shape.type === 'sticky') {
       labelForShape.set(shape.id, escapeMermaidLabel(shape.text, 'Note'));
+      continue;
+    }
+    if (typeof shape.text === 'string' && shape.text.trim()) {
+      labelForShape.set(
+        shape.id,
+        escapeMermaidLabel(
+          shape.text,
+          shape.type === 'diamond' ? 'Decision' : shape.type === 'ellipse' ? 'Node' : 'Step',
+        ),
+      );
       continue;
     }
     const b = getObjectBounds(shape);
@@ -441,10 +503,16 @@ export function exportDocumentToMermaid(docStore, { direction = 'LR' } = {}) {
       for (const t of insideTexts) consumedTextIds.add(t.id);
       labelForShape.set(
         shape.id,
-        escapeMermaidLabel(insideTexts.map((t) => t.text).join(' '), shape.type === 'ellipse' ? 'Circle' : 'Box'),
+        escapeMermaidLabel(
+          insideTexts.map((t) => t.text).join(' '),
+          shape.type === 'diamond' ? 'Decision' : shape.type === 'ellipse' ? 'Circle' : 'Box',
+        ),
       );
     } else {
-      labelForShape.set(shape.id, shape.type === 'ellipse' ? 'Node' : 'Step');
+      labelForShape.set(
+        shape.id,
+        shape.type === 'diamond' ? 'Decision' : shape.type === 'ellipse' ? 'Node' : 'Step',
+      );
     }
   }
 
@@ -469,6 +537,9 @@ export function exportDocumentToMermaid(docStore, { direction = 'LR' } = {}) {
 
   const renderNodeLine = (obj, indent = '  ') => {
     const nid = getNodeId(obj.id);
+    if (obj.type === 'diamond') {
+      return `${indent}${nid}{"${labelForShape.get(obj.id) || 'Decision'}"}`;
+    }
     if (obj.type === 'ellipse') {
       return `${indent}${nid}(["${labelForShape.get(obj.id) || 'Node'}"])`;
     }

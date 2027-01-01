@@ -15,6 +15,7 @@ export class AppState extends EventTarget {
       strokeColor: DEFAULT_STYLE.strokeColor,
       fillColor: DEFAULT_STYLE.fillColor,
       strokeWidth: DEFAULT_STYLE.strokeWidth,
+      connectorRouting: 'straight',
       zoom: 1,
       pointerWorld: { x: 0, y: 0 },
       selectedIds: [],

@@ -481,8 +481,9 @@ function bootstrap() {
       return;
     }
 
+    const editableTypes = new Set(['text', 'sticky', 'frame', 'rect', 'ellipse', 'diamond']);
     const obj = docStore.getObject(editingId);
-    if (!obj || (obj.type !== 'text' && obj.type !== 'sticky' && obj.type !== 'frame')) {
+    if (!obj || !editableTypes.has(obj.type)) {
       shell.inlineEditor.hidden = true;
       appState.update({ editingObjectId: null });
       renderer.setOverlay({ previewOverrides: null });
@@ -491,11 +492,20 @@ function bootstrap() {
 
     const isSticky = obj.type === 'sticky';
     const isFrame = obj.type === 'frame';
+    const isShape = obj.type === 'rect' || obj.type === 'ellipse' || obj.type === 'diamond';
     const editor = shell.inlineEditor;
 
     // Pure-CSS docked composer: zero inline style assignments for strict CSP compliance.
     editor.classList.toggle('inline-editor--sticky', isSticky);
     editor.classList.toggle('inline-editor--frame', isFrame);
+    editor.classList.toggle('inline-editor--shape', isShape);
+    editor.placeholder = isShape
+      ? 'Type label inside shape… (Esc to cancel, Ctrl+Enter to save)'
+      : isFrame
+        ? 'Frame label…'
+        : isSticky
+          ? 'Sticky note text…'
+          : 'Text…';
     if (isSticky) {
       const normalizedFill = typeof obj.fillColor === 'string' ? obj.fillColor.trim().toLowerCase() : '';
       delete editor.dataset.strokeColor;
@@ -504,6 +514,9 @@ function bootstrap() {
       } else {
         delete editor.dataset.fillColor;
       }
+    } else if (isShape) {
+      delete editor.dataset.fillColor;
+      delete editor.dataset.strokeColor;
     } else {
       const normalizedStroke = typeof obj.strokeColor === 'string' ? obj.strokeColor.trim().toLowerCase() : '';
       delete editor.dataset.fillColor;
@@ -521,7 +534,15 @@ function bootstrap() {
       return;
     }
     const obj = docStore.getObject(editingId);
-    if (!obj || (obj.type !== 'text' && obj.type !== 'sticky' && obj.type !== 'frame')) {
+    if (
+      !obj ||
+      (obj.type !== 'text' &&
+        obj.type !== 'sticky' &&
+        obj.type !== 'frame' &&
+        obj.type !== 'rect' &&
+        obj.type !== 'ellipse' &&
+        obj.type !== 'diamond')
+    ) {
       return;
     }
     const overrides = new Map();
@@ -535,7 +556,15 @@ function bootstrap() {
 
   function beginTextEdit(objectId, isNew) {
     const obj = docStore.getObject(objectId);
-    if (!obj || (obj.type !== 'text' && obj.type !== 'sticky' && obj.type !== 'frame')) {
+    if (
+      !obj ||
+      (obj.type !== 'text' &&
+        obj.type !== 'sticky' &&
+        obj.type !== 'frame' &&
+        obj.type !== 'rect' &&
+        obj.type !== 'ellipse' &&
+        obj.type !== 'diamond')
+    ) {
       return;
     }
     if (obj.locked) {
@@ -589,7 +618,7 @@ function bootstrap() {
       return;
     }
 
-    if (nextText !== obj.text) {
+    if (nextText !== (obj.text || '')) {
       docStore.updateObject(editingId, { text: nextText });
     }
   }
@@ -640,12 +669,32 @@ function bootstrap() {
       return;
     }
 
-    const entries = selectedIds
-      .filter((id) => {
-        const obj = docStore.getObject(id);
-        return obj && !obj.locked;
-      })
-      .map((id) => ({ id, patch }));
+    const hasRoutingOnly =
+      Object.prototype.hasOwnProperty.call(patch, 'connectorRouting') &&
+      Object.keys(patch).length === 1;
+    const entries = [];
+    for (const id of selectedIds) {
+      const obj = docStore.getObject(id);
+      if (!obj || obj.locked) {
+        continue;
+      }
+      if (hasRoutingOnly) {
+        if (obj.type === 'line' || obj.type === 'arrow') {
+          entries.push({ id, patch: { routing: patch.connectorRouting } });
+        }
+      } else {
+        const nextPatch = { ...patch };
+        if (Object.prototype.hasOwnProperty.call(nextPatch, 'connectorRouting')) {
+          if (obj.type === 'line' || obj.type === 'arrow') {
+            nextPatch.routing = nextPatch.connectorRouting;
+          }
+          delete nextPatch.connectorRouting;
+        }
+        if (Object.keys(nextPatch).length > 0) {
+          entries.push({ id, patch: nextPatch });
+        }
+      }
+    }
     if (entries.length > 0) {
       docStore.updateObjects(entries);
     }
@@ -2227,6 +2276,26 @@ function bootstrap() {
         deleteSelectedObjects();
       }
       return;
+    }
+
+    if (event.key === 'Enter' && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      const selectedIds = appState.get('selectedIds') || [];
+      if (selectedIds.length === 1 && !docStore.isReadOnly()) {
+        const obj = docStore.getObject(selectedIds[0]);
+        if (
+          obj &&
+          (obj.type === 'rect' ||
+            obj.type === 'ellipse' ||
+            obj.type === 'diamond' ||
+            obj.type === 'sticky' ||
+            obj.type === 'text' ||
+            obj.type === 'frame')
+        ) {
+          event.preventDefault();
+          beginTextEdit(obj.id, false);
+          return;
+        }
+      }
     }
 
     const lowerKey = event.key.toLowerCase();

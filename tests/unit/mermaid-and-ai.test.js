@@ -109,14 +109,15 @@ describe('Mermaid flowchart parser and layout engine', () => {
     expect(cappedEdges.warnings.some((w) => w.includes('Maximum edge limit'))).toBe(true);
   });
 
-  it('creates schema-valid, viewport-centered objects with bound connectors and rotated diamonds', () => {
+  it('creates schema-valid, viewport-centered objects with native diamonds, embedded labels, and elbow connectors', () => {
     const source = `
       flowchart TD
       A[Start] --> B{Check}
       B -->|OK| C((Done))
     `;
     const result = mermaidToBoardObjects(source, { centerX: 400, centerY: -200 });
-    expect(result.objects.length).toBeGreaterThanOrEqual(8);
+    // 3 native labeled shapes + 2 elbow arrows + 1 edge label ("OK")
+    expect(result.objects.length).toBe(6);
 
     const ids = new Set(result.objects.map((o) => o.id));
     let minX = Infinity;
@@ -139,11 +140,18 @@ describe('Mermaid flowchart parser and layout engine', () => {
     expect(Math.abs((minY + maxY) / 2 - -200)).toBeLessThan(8);
 
     const shapes = result.objects.filter(
-      (o) => o.type === OBJECT_TYPES.RECT || o.type === OBJECT_TYPES.ELLIPSE,
+      (o) =>
+        o.type === OBJECT_TYPES.RECT ||
+        o.type === OBJECT_TYPES.ELLIPSE ||
+        o.type === OBJECT_TYPES.DIAMOND,
     );
     expect(shapes.length).toBe(3);
-    expect(shapes.some((s) => Math.abs(s.rotation - Math.PI / 4) < 0.001)).toBe(true);
-    expect(shapes.some((s) => s.type === OBJECT_TYPES.ELLIPSE)).toBe(true);
+    const diamond = shapes.find((s) => s.type === OBJECT_TYPES.DIAMOND);
+    expect(diamond).toBeTruthy();
+    expect(diamond.rotation).toBe(0);
+    expect(diamond.text).toBe('Check');
+    expect(shapes.find((s) => s.type === OBJECT_TYPES.RECT)?.text).toBe('Start');
+    expect(shapes.find((s) => s.type === OBJECT_TYPES.ELLIPSE)?.text).toBe('Done');
 
     // Top-down ordering: Start above Check above Done
     const sortedByY = [...shapes].sort((a, b) => a.y - b.y);
@@ -153,6 +161,7 @@ describe('Mermaid flowchart parser and layout engine', () => {
     const arrows = result.objects.filter((o) => o.type === OBJECT_TYPES.ARROW);
     expect(arrows.length).toBe(2);
     for (const arrow of arrows) {
+      expect(arrow.routing).toBe('elbow');
       expect(ids.has(arrow.startAnchor.objectId)).toBe(true);
       expect(ids.has(arrow.endAnchor.objectId)).toBe(true);
     }

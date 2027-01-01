@@ -1299,6 +1299,31 @@ export class WorkspaceShell {
       text: `${this.appState.get('strokeWidth')}px`,
     });
 
+    this._routingButtons = new Map();
+    const routingGrid = el('div', {
+      className: 'routing-group',
+      attrs: { role: 'group', 'aria-label': 'Connector routing style' },
+    });
+    for (const [id, label] of [
+      ['straight', 'Straight'],
+      ['curved', 'Curved'],
+      ['elbow', 'Elbow'],
+    ]) {
+      const btn = el('button', {
+        className: 'routing-btn',
+        attrs: {
+          type: 'button',
+          'aria-pressed': String(this.appState.get('connectorRouting') === id),
+        },
+        text: label,
+        events: {
+          click: () => this.callbacks.onStyleChange({ connectorRouting: id }),
+        },
+      });
+      this._routingButtons.set(id, btn);
+      routingGrid.append(btn);
+    }
+
     return el(
       'aside',
       {
@@ -1329,6 +1354,10 @@ export class WorkspaceShell {
         el('div', { className: 'inspector__section' }, [
           el('span', { className: 'inspector__label', text: 'Stroke Width' }),
           el('div', { className: 'range-row' }, [this.strokeWidthInput, this.strokeWidthValue]),
+        ]),
+        el('div', { className: 'inspector__section' }, [
+          el('span', { className: 'inspector__label', text: 'Connector Style' }),
+          routingGrid,
         ]),
         this._buildSelectionSection(),
       ],
@@ -2374,6 +2403,20 @@ export class WorkspaceShell {
     this.strokeWidthInput.value = String(state.strokeWidth);
     this.strokeWidthInput.disabled = isReadOnly;
     this.strokeWidthValue.textContent = `${state.strokeWidth}px`;
+
+    if (this._routingButtons) {
+      const selectedConnectors = (state.selectedIds || [])
+        .map((id) => this.docStore.getObject(id))
+        .filter((obj) => obj && (obj.type === 'line' || obj.type === 'arrow'));
+      const activeRouting =
+        selectedConnectors.length === 1
+          ? selectedConnectors[0].routing || 'straight'
+          : state.connectorRouting || 'straight';
+      for (const [id, btn] of this._routingButtons.entries()) {
+        btn.setAttribute('aria-pressed', String(id === activeRouting));
+        btn.disabled = isReadOnly;
+      }
+    }
 
     this.zoomReadout.textContent = `${Math.round(state.zoom * 100)}%`;
     this.coordReadout.textContent = `x: ${Math.round(state.pointerWorld.x)}  y: ${Math.round(state.pointerWorld.y)}`;

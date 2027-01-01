@@ -266,7 +266,7 @@ function estimateNodeSize(node) {
   const lines = node.label.split('\n');
   const maxLineLen = Math.max(4, ...lines.map((l) => l.length));
   if (node.shape === 'diamond') {
-    const size = Math.min(140, Math.max(92, maxLineLen * 7.5 + 32));
+    const size = Math.min(180, Math.max(116, maxLineLen * 9 + 46));
     return { width: Math.round(size), height: Math.round(size) };
   }
   const width = Math.min(240, Math.max(128, maxLineLen * 8.4 + 40));
@@ -433,45 +433,31 @@ export function mermaidToBoardObjects(rawSource, { centerX = 0, centerY = 0 } = 
   const createdByKey = new Map();
 
   for (const node of placed.values()) {
-    const objectId = createId(node.shape === 'ellipse' ? 'ellipse' : 'rect');
     const isDiamond = node.shape === 'diamond';
     const isEllipse = node.shape === 'ellipse';
+    const nodeType = isDiamond
+      ? OBJECT_TYPES.DIAMOND
+      : isEllipse
+        ? OBJECT_TYPES.ELLIPSE
+        : OBJECT_TYPES.RECT;
+    const objectId = createId(nodeType);
     const fillColor = isDiamond ? '#fef3c7' : isEllipse ? '#eff6ff' : '#ffffff';
     const strokeColor = isDiamond ? '#d97706' : isEllipse ? '#2563eb' : '#1e293b';
 
-    const shapeObj = createBoardObject(
-      isEllipse ? OBJECT_TYPES.ELLIPSE : OBJECT_TYPES.RECT,
-      {
-        id: objectId,
-        x: node.x,
-        y: node.y,
-        width: node.width,
-        height: node.height,
-        fillColor,
-        strokeColor,
-        strokeWidth: 2,
-        rotation: isDiamond ? Math.PI / 4 : 0,
-      },
-    );
+    const shapeObj = createBoardObject(nodeType, {
+      id: objectId,
+      x: node.x,
+      y: node.y,
+      width: node.width,
+      height: node.height,
+      fillColor,
+      strokeColor,
+      strokeWidth: 2,
+      text: node.label,
+      fontSize: 13,
+    });
     rawObjects.push(shapeObj);
     createdByKey.set(node.id, shapeObj);
-
-    const fontSize = 13;
-    const lines = node.label.split('\n');
-    const estW = Math.max(...lines.map((l) => l.length)) * fontSize * 0.56;
-    const estH = lines.length * fontSize * 1.25;
-    rawObjects.push(
-      createBoardObject(OBJECT_TYPES.TEXT, {
-        id: createId('text'),
-        x: Math.round(node.x + Math.max(6, (node.width - estW) / 2)),
-        y: Math.round(node.y + Math.max(6, (node.height - estH) / 2)),
-        text: node.label,
-        fontSize,
-        strokeColor: '#0f172a',
-        fillColor: 'transparent',
-        strokeWidth: 0,
-      }),
-    );
   }
 
   for (const edge of parsed.edges) {
@@ -495,6 +481,7 @@ export function mermaidToBoardObjects(rawSource, { centerX = 0, centerY = 0 } = 
         strokeColor: '#475569',
         fillColor: 'transparent',
         strokeWidth: 2,
+        routing: 'elbow',
         startAnchor: { objectId: source.id, anchor: sides.from },
         endAnchor: { objectId: target.id, anchor: sides.to },
       }),

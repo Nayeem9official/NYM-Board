@@ -58,14 +58,26 @@ export function getRawLocalBounds(obj) {
     }
     case 'line':
     case 'arrow': {
-      const minX = Math.min(obj.x, obj.x2);
-      const maxX = Math.max(obj.x, obj.x2);
-      const minY = Math.min(obj.y, obj.y2);
-      const maxY = Math.max(obj.y, obj.y2);
+      const routing = obj.routing || 'straight';
+      let minX = Math.min(obj.x, obj.x2);
+      let maxX = Math.max(obj.x, obj.x2);
+      let minY = Math.min(obj.y, obj.y2);
+      let maxY = Math.max(obj.y, obj.y2);
+      if (routing === 'elbow' || routing === 'curved') {
+        const path = computeConnectorPath(obj);
+        const pts = routing === 'elbow' ? path.points : [path.start, path.cp1, path.cp2, path.end];
+        for (const pt of pts) {
+          if (pt.x < minX) minX = pt.x;
+          if (pt.y < minY) minY = pt.y;
+          if (pt.x > maxX) maxX = pt.x;
+          if (pt.y > maxY) maxY = pt.y;
+        }
+      }
       return { minX, minY, maxX, maxY };
     }
     case 'rect':
     case 'ellipse':
+    case 'diamond':
     case 'sticky':
     case 'image':
     case 'frame': {
@@ -223,16 +235,25 @@ export function canRotateObject(obj) {
     obj &&
     (obj.type === 'rect' ||
       obj.type === 'ellipse' ||
+      obj.type === 'diamond' ||
       obj.type === 'sticky' ||
       obj.type === 'text' ||
       obj.type === 'image')
   );
 }
 
+export function isLabelableShape(obj) {
+  return Boolean(obj) && (obj.type === 'rect' || obj.type === 'ellipse' || obj.type === 'diamond');
+}
+
 export function isConnectableObject(obj) {
   return (
     Boolean(obj) &&
-    (obj.type === 'rect' || obj.type === 'ellipse' || obj.type === 'sticky' || obj.type === 'image')
+    (obj.type === 'rect' ||
+      obj.type === 'ellipse' ||
+      obj.type === 'diamond' ||
+      obj.type === 'sticky' ||
+      obj.type === 'image')
   );
 }
 
@@ -240,7 +261,10 @@ export function isQuickCreateEligible(obj) {
   return (
     Boolean(obj) &&
     !obj.locked &&
-    (obj.type === 'rect' || obj.type === 'ellipse' || obj.type === 'sticky')
+    (obj.type === 'rect' ||
+      obj.type === 'ellipse' ||
+      obj.type === 'diamond' ||
+      obj.type === 'sticky')
   );
 }
 
@@ -520,6 +544,209 @@ export function distanceToSegment(px, py, x1, y1, x2, y2) {
   return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
 }
 
+const ELBOW_STUB_PX = 24;
+const CARDINAL_VECTORS = Object.freeze({
+  top: { x: 0, y: -1 },
+  right: { x: 1, y: 0 },
+  bottom: { x: 0, y: 1 },
+  left: { x: -1, y: 0 },
+});
+
+function inferAnchorDirection(fromPt, toPt, anchorRef) {
+  const side = anchorRef?.anchor;
+  if (side && CARDINAL_VECTORS[side]) {
+    return side;
+  }
+  const dx = toPt.x - fromPt.x;
+  const dy = toPt.y - fromPt.y;
+  if (Math.abs(dx) >= Math.abs(dy)) {
+    return dx >= 0 ? 'right' : 'left';
+  }
+  return dy >= 0 ? 'bottom' : 'top';
+}
+
+function dedupePolyline(points) {
+  const out = [];
+  for (const pt of points) {
+    const prev = out[out.length - 1];
+    if (prev && Math.abs(prev.x - pt.x) < 0.5 && Math.abs(prev.y - pt.y) < 0.5) {
+      continue;
+    }
+    out.push(pt);
+    // Collapse collinear middle vertex (prev2 -> prev -> pt)
+    while (out.length >= 3) {
+      const c = out[out.length - 1];
+      const b = out[out.length - 2];
+      const a = out[out.length - 3];
+      const sameX = Math.abs(a.x - b.x) < 0.5 && Math.abs(b.x - c.x) < 0.5;
+      const sameY = Math.abs(a.y - b.y) < 0.5 && Math.abs(b.y - c.y) < 0.5;
+      if (sameX || sameY) {
+        out.splice(out.length - 2, 1);
+      } else {
+        break;
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * Computes clean 90-degree orthogonal (elbow) polyline points between start and end
+ * points respecting anchor exit/entry directions.
+ */
+export function computeElbowPath(obj, stubPx = ELBOW_STUB_PX) {
+  const start = { x: obj.x, y: obj.y };
+  const end = { x: obj.x2, y: obj.y2 };
+  const dx = end.x - start.x;
+  const dy = end.y - start.y;
+
+  if (Math.hypot(dx, dy) < 1) {
+    return [start, end];
+  }
+
+  const startDir = inferAnchorDirection(start, end, obj.startAnchor);
+  const endDir = inferAnchorDirection(end, start, obj.endAnchor);
+  const sVec = CARDINAL_VECTORS[startDir];
+  const eVec = CARDINAL_VECTORS[endDir];
+  const startHoriz = sVec.x !== 0;
+  const endHoriz = eVec.x !== 0;
+
+  const safeStub = Math.max(8, Math.min(stubPx, Math.max(Math.abs(dx), Math.abs(dy)) * 0.45 + 6));
+  const pStart = { x: start.x + sVec.x * safeStub, y: start.y + sVec.y * safeStub };
+  const pEnd = { x: end.x + eVec.x * safeStub, y: end.y + eVec.y * safeStub };
+
+  // Directly aligned opposite faces -> crisp straight line
+  if (startHoriz && endHoriz && sVec.x === -eVec.x && Math.abs(dy) < 1 && dx * sVec.x >= 0) {
+    return [start, end];
+  }
+  if (!startHoriz && !endHoriz && sVec.y === -eVec.y && Math.abs(dx) < 1 && dy * sVec.y >= 0) {
+    return [start, end];
+  }
+
+  let raw = [start];
+
+  if (startHoriz && endHoriz) {
+    const facing = sVec.x === -eVec.x && (end.x - start.x) * sVec.x >= 0;
+    if (facing) {
+      const midX = (start.x + end.x) / 2;
+      raw.push({ x: midX, y: start.y }, { x: midX, y: end.y });
+    } else if (sVec.x === eVec.x) {
+      const edgeX = sVec.x > 0 ? Math.max(pStart.x, pEnd.x) : Math.min(pStart.x, pEnd.x);
+      raw.push({ x: edgeX, y: start.y }, { x: edgeX, y: end.y });
+    } else {
+      const midY = (start.y + end.y) / 2;
+      raw.push(pStart, { x: pStart.x, y: midY }, { x: pEnd.x, y: midY }, pEnd);
+    }
+  } else if (!startHoriz && !endHoriz) {
+    const facing = sVec.y === -eVec.y && (end.y - start.y) * sVec.y >= 0;
+    if (facing) {
+      const midY = (start.y + end.y) / 2;
+      raw.push({ x: start.x, y: midY }, { x: end.x, y: midY });
+    } else if (sVec.y === eVec.y) {
+      const edgeY = sVec.y > 0 ? Math.max(pStart.y, pEnd.y) : Math.min(pStart.y, pEnd.y);
+      raw.push({ x: start.x, y: edgeY }, { x: end.x, y: edgeY });
+    } else {
+      const midX = (start.x + end.x) / 2;
+      raw.push(pStart, { x: midX, y: pStart.y }, { x: midX, y: pEnd.y }, pEnd);
+    }
+  } else if (startHoriz && !endHoriz) {
+    const canSingleBend = (end.x - start.x) * sVec.x >= 0 && (start.y - end.y) * eVec.y >= 0;
+    if (canSingleBend) {
+      raw.push({ x: end.x, y: start.y });
+    } else {
+      raw.push(pStart, { x: pStart.x, y: pEnd.y }, pEnd);
+    }
+  } else {
+    const canSingleBend = (end.y - start.y) * sVec.y >= 0 && (start.x - end.x) * eVec.x >= 0;
+    if (canSingleBend) {
+      raw.push({ x: start.x, y: end.y });
+    } else {
+      raw.push(pStart, { x: pEnd.x, y: pStart.y }, pEnd);
+    }
+  }
+
+  raw.push(end);
+  return dedupePolyline(raw);
+}
+
+/**
+ * Computes smooth cubic Bezier control points oriented along anchor directions.
+ */
+export function computeCurvedConnectorPoints(obj) {
+  const start = { x: obj.x, y: obj.y };
+  const end = { x: obj.x2, y: obj.y2 };
+  const dist = Math.hypot(end.x - start.x, end.y - start.y);
+  const handleLen = Math.max(28, Math.min(140, dist * 0.42));
+  const startDir = inferAnchorDirection(start, end, obj.startAnchor);
+  const endDir = inferAnchorDirection(end, start, obj.endAnchor);
+  const sVec = CARDINAL_VECTORS[startDir];
+  const eVec = CARDINAL_VECTORS[endDir];
+  return {
+    start,
+    cp1: { x: start.x + sVec.x * handleLen, y: start.y + sVec.y * handleLen },
+    cp2: { x: end.x + eVec.x * handleLen, y: end.y + eVec.y * handleLen },
+    end,
+  };
+}
+
+export function computeConnectorPath(obj) {
+  const routing = obj?.routing || 'straight';
+  if (routing === 'elbow') {
+    return { routing: 'elbow', points: computeElbowPath(obj) };
+  }
+  if (routing === 'curved') {
+    return { routing: 'curved', ...computeCurvedConnectorPoints(obj) };
+  }
+  return {
+    routing: 'straight',
+    points: [
+      { x: obj.x, y: obj.y },
+      { x: obj.x2, y: obj.y2 },
+    ],
+  };
+}
+
+export function getConnectorEndTangent(path) {
+  if (!path) {
+    return { x: 1, y: 0 };
+  }
+  if (path.routing === 'curved') {
+    let dx = path.end.x - path.cp2.x;
+    let dy = path.end.y - path.cp2.y;
+    if (Math.hypot(dx, dy) < 0.5) {
+      dx = path.end.x - path.start.x;
+      dy = path.end.y - path.start.y;
+    }
+    return { x: dx, y: dy };
+  }
+  const pts = path.points || [];
+  if (pts.length >= 2) {
+    const prev = pts[pts.length - 2];
+    const last = pts[pts.length - 1];
+    return { x: last.x - prev.x, y: last.y - prev.y };
+  }
+  return { x: 1, y: 0 };
+}
+
+function evalCubicBezier(p0, p1, p2, p3, t) {
+  const mt = 1 - t;
+  const mt2 = mt * mt;
+  const t2 = t * t;
+  return {
+    x: mt2 * mt * p0.x + 3 * mt2 * t * p1.x + 3 * mt * t2 * p2.x + t2 * t * p3.x,
+    y: mt2 * mt * p0.y + 3 * mt2 * t * p1.y + 3 * mt * t2 * p2.y + t2 * t * p3.y,
+  };
+}
+
+export function getDiamondVertices(bounds) {
+  return [
+    { x: bounds.cx, y: bounds.minY },
+    { x: bounds.maxX, y: bounds.cy },
+    { x: bounds.cx, y: bounds.maxY },
+    { x: bounds.minX, y: bounds.cy },
+  ];
+}
+
 export function hitTestObject(worldPt, obj, zoom = 1) {
   const safeZoom = Math.max(0.1, zoom);
   const tol = LINE_HIT_TOLERANCE_PX / safeZoom;
@@ -551,6 +778,35 @@ export function hitTestObject(worldPt, obj, zoom = 1) {
     case 'line':
     case 'arrow': {
       const threshold = tol + (obj.strokeWidth || 2) / 2;
+      const path = computeConnectorPath(obj);
+      if (path.routing === 'elbow') {
+        for (let i = 0; i < path.points.length - 1; i += 1) {
+          const d = distanceToSegment(
+            pt.x,
+            pt.y,
+            path.points[i].x,
+            path.points[i].y,
+            path.points[i + 1].x,
+            path.points[i + 1].y,
+          );
+          if (d <= threshold) {
+            return true;
+          }
+        }
+        return false;
+      }
+      if (path.routing === 'curved') {
+        const steps = 16;
+        let prev = path.start;
+        for (let i = 1; i <= steps; i += 1) {
+          const cur = evalCubicBezier(path.start, path.cp1, path.cp2, path.end, i / steps);
+          if (distanceToSegment(pt.x, pt.y, prev.x, prev.y, cur.x, cur.y) <= threshold) {
+            return true;
+          }
+          prev = cur;
+        }
+        return false;
+      }
       return distanceToSegment(pt.x, pt.y, obj.x, obj.y, obj.x2, obj.y2) <= threshold;
     }
     case 'rect': {
@@ -562,6 +818,28 @@ export function hitTestObject(worldPt, obj, zoom = 1) {
       const inOuter = pt.x >= b.minX - tol && pt.x <= b.maxX + tol && pt.y >= b.minY - tol && pt.y <= b.maxY + tol;
       const inInner = pt.x > b.minX + tol && pt.x < b.maxX - tol && pt.y > b.minY + tol && pt.y < b.maxY - tol;
       return inOuter && !inInner;
+    }
+    case 'diamond': {
+      const b = getObjectLocalBounds(obj);
+      const rx = b.width / 2;
+      const ry = b.height / 2;
+      if (rx < 0.001 || ry < 0.001) {
+        return false;
+      }
+      const isFilled = obj.fillColor && obj.fillColor !== 'transparent';
+      if (isFilled) {
+        const norm = Math.abs(pt.x - b.cx) / (rx + tol / 2) + Math.abs(pt.y - b.cy) / (ry + tol / 2);
+        return norm <= 1;
+      }
+      const verts = getDiamondVertices(b);
+      for (let i = 0; i < 4; i += 1) {
+        const v1 = verts[i];
+        const v2 = verts[(i + 1) % 4];
+        if (distanceToSegment(pt.x, pt.y, v1.x, v1.y, v2.x, v2.y) <= tol) {
+          return true;
+        }
+      }
+      return false;
     }
     case 'sticky':
     case 'image': {
@@ -690,6 +968,7 @@ export function resizeObjectPatch(obj, startBounds, nextBounds) {
   switch (obj.type) {
     case 'rect':
     case 'ellipse':
+    case 'diamond':
     case 'sticky':
     case 'image':
     case 'frame': {

@@ -8,12 +8,19 @@ export const ALLOWED_OBJECT_TYPES = Object.freeze([
   'pen',
   'rect',
   'ellipse',
+  'diamond',
   'line',
   'arrow',
   'text',
   'sticky',
   'image',
   'frame',
+]);
+
+export const ALLOWED_CONNECTOR_ROUTINGS = Object.freeze([
+  'straight',
+  'curved',
+  'elbow',
 ]);
 
 export const ALLOWED_ANCHOR_SIDES = Object.freeze([
@@ -181,11 +188,18 @@ export function validateBoardObject(candidate) {
     if (!isValidAnchorRef(candidate.startAnchor) || !isValidAnchorRef(candidate.endAnchor)) {
       return { valid: false, reason: 'Invalid connector anchor reference.' };
     }
+    if (
+      candidate.routing !== undefined &&
+      !ALLOWED_CONNECTOR_ROUTINGS.includes(candidate.routing)
+    ) {
+      return { valid: false, reason: 'Invalid connector routing style.' };
+    }
   }
 
   if (
     (candidate.type === 'rect' ||
       candidate.type === 'ellipse' ||
+      candidate.type === 'diamond' ||
       candidate.type === 'sticky' ||
       candidate.type === 'image' ||
       candidate.type === 'frame') &&
@@ -241,7 +255,11 @@ export function validateBoardObject(candidate) {
   }
 
   if (
-    (candidate.type === 'text' || candidate.type === 'sticky') &&
+    (candidate.type === 'text' ||
+      candidate.type === 'sticky' ||
+      candidate.type === 'rect' ||
+      candidate.type === 'ellipse' ||
+      candidate.type === 'diamond') &&
     candidate.text !== undefined
   ) {
     if (typeof candidate.text !== 'string') {
@@ -298,9 +316,18 @@ export function sanitizeBoardObject(obj) {
     } else {
       clean.endAnchor = null;
     }
-  } else if (obj.type === 'rect' || obj.type === 'ellipse') {
+    if (obj.routing && ALLOWED_CONNECTOR_ROUTINGS.includes(obj.routing)) {
+      clean.routing = obj.routing;
+    }
+  } else if (obj.type === 'rect' || obj.type === 'ellipse' || obj.type === 'diamond') {
     clean.width = obj.width;
     clean.height = obj.height;
+    if (typeof obj.text === 'string' && obj.text.length > 0) {
+      clean.text = obj.text;
+    }
+    if (isFiniteNumber(obj.fontSize)) {
+      clean.fontSize = clamp(obj.fontSize, 6, 200);
+    }
   } else if (obj.type === 'frame') {
     clean.width = obj.width;
     clean.height = obj.height;

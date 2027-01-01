@@ -29,7 +29,11 @@ const MIN_RESIZE_EDGE_PX = 8;
  * Builds a matching sibling node `gap` units away from `sourceObj` plus a bound arrow
  * connector between their opposing anchors.
  */
-export function createQuickCreatePair(sourceObj, direction, { gap = QUICK_CREATE_GAP_PX } = {}) {
+export function createQuickCreatePair(
+  sourceObj,
+  direction,
+  { gap = QUICK_CREATE_GAP_PX, routing = 'straight' } = {},
+) {
   const placement = buildQuickCreatePlacement(sourceObj, direction, gap);
   if (!placement) {
     return null;
@@ -55,6 +59,7 @@ export function createQuickCreatePair(sourceObj, direction, { gap = QUICK_CREATE
     strokeWidth: Math.max(2, Math.min(4, sourceObj.strokeWidth || 2)),
     startAnchor: { objectId: sourceObj.id, anchor: placement.sourceAnchor },
     endAnchor: { objectId: node.id, anchor: placement.targetAnchor },
+    routing: routing === 'elbow' || routing === 'curved' ? routing : 'straight',
   });
   return { node, arrow, placement };
 }
@@ -63,7 +68,13 @@ function constrainShapePoint(start, end, tool) {
   const dx = end.x - start.x;
   const dy = end.y - start.y;
 
-  if (tool === TOOLS.RECT || tool === TOOLS.ELLIPSE || tool === TOOLS.STICKY || tool === TOOLS.FRAME) {
+  if (
+    tool === TOOLS.RECT ||
+    tool === TOOLS.ELLIPSE ||
+    tool === TOOLS.DIAMOND ||
+    tool === TOOLS.STICKY ||
+    tool === TOOLS.FRAME
+  ) {
     const side = Math.max(Math.abs(dx), Math.abs(dy));
     return {
       x: start.x + (dx < 0 ? -side : side),
@@ -332,6 +343,7 @@ export class InteractionController {
     if (
       activeTool === TOOLS.RECT ||
       activeTool === TOOLS.ELLIPSE ||
+      activeTool === TOOLS.DIAMOND ||
       activeTool === TOOLS.LINE ||
       activeTool === TOOLS.ARROW
     ) {
@@ -400,7 +412,8 @@ export class InteractionController {
         touch: event.pointerType === 'touch',
       });
       if (quickDir) {
-        const pair = createQuickCreatePair(selectedObjects[0], quickDir);
+        const routing = this.appState.get('connectorRouting') || 'straight';
+        const pair = createQuickCreatePair(selectedObjects[0], quickDir, { routing });
         if (pair) {
           this.docStore.addObjects([pair.node, pair.arrow]);
           this.appState.update({ selectedIds: [pair.node.id], activeTool: TOOLS.SELECT });
@@ -811,7 +824,7 @@ export class InteractionController {
 
     const endPt = event.shiftKey ? constrainShapePoint(startWorld, worldPt, tool) : worldPt;
 
-    if (tool === TOOLS.RECT || tool === TOOLS.ELLIPSE) {
+    if (tool === TOOLS.RECT || tool === TOOLS.ELLIPSE || tool === TOOLS.DIAMOND) {
       const draft = createBoardObject(tool, {
         x: Math.min(startWorld.x, endPt.x),
         y: Math.min(startWorld.y, endPt.y),
@@ -830,6 +843,7 @@ export class InteractionController {
       const endSnap = findNearestAnchor(worldPt, this.docStore.getAllObjects(), this.viewport.zoom);
       const targetPt = endSnap ? { x: endSnap.x, y: endSnap.y } : endPt;
       const endAnchor = endSnap ? { objectId: endSnap.objectId, anchor: endSnap.anchor } : null;
+      const routing = this.appState.get('connectorRouting') || 'straight';
       const draft = createBoardObject(tool, {
         x: startWorld.x,
         y: startWorld.y,
@@ -840,6 +854,7 @@ export class InteractionController {
         strokeColor,
         fillColor: 'transparent',
         strokeWidth,
+        routing,
       });
       this._gesture.draft = draft;
       this.renderer.setOverlay({
@@ -1070,7 +1085,9 @@ export class InteractionController {
       if (draft) {
         const isLargeEnough =
           gesture.tool === TOOLS.PEN ||
-          (gesture.tool === TOOLS.RECT || gesture.tool === TOOLS.ELLIPSE
+          (gesture.tool === TOOLS.RECT ||
+          gesture.tool === TOOLS.ELLIPSE ||
+          gesture.tool === TOOLS.DIAMOND
             ? draft.width >= MIN_DRAW_DISTANCE || draft.height >= MIN_DRAW_DISTANCE
             : Math.hypot(draft.x2 - draft.x, draft.y2 - draft.y) >= MIN_DRAW_DISTANCE);
 
@@ -1161,7 +1178,14 @@ export class InteractionController {
         return;
       }
     }
-    if (hit.type === 'text' || hit.type === 'sticky' || hit.type === 'frame') {
+    if (
+      hit.type === 'text' ||
+      hit.type === 'sticky' ||
+      hit.type === 'frame' ||
+      hit.type === 'rect' ||
+      hit.type === 'ellipse' ||
+      hit.type === 'diamond'
+    ) {
       if (hit.locked) {
         this.callbacks.onObjectLockedBlocked?.();
         return;
