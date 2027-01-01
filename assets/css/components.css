@@ -613,6 +613,18 @@
   box-shadow: 0 12px 32px rgba(17, 24, 39, 0.16), 0 0 0 3px var(--color-accent-soft);
 }
 
+.inline-editor[data-dock='top'] {
+  top: 12px;
+  bottom: auto;
+}
+
+@media (pointer: coarse), (max-width: 768px) {
+  .inline-editor {
+    font-size: 1rem;
+    max-height: 124px;
+  }
+}
+
 .inline-editor--sticky {
   min-height: 92px;
   border-radius: 10px;

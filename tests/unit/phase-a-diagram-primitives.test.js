@@ -6,6 +6,7 @@ import {
   getConnectionAnchors,
   getQuickCreateHandles,
   getObjectBounds,
+  getObjectLocalBounds,
   resizeObjectPatch,
   canRotateObject,
   isConnectableObject,
@@ -13,11 +14,14 @@ import {
   computeElbowPath,
   computeConnectorPath,
   getConnectorEndTangent,
+  getShapeLabelBox,
 } from '../../src/objects/object-geometry.js';
 import { renderObject } from '../../src/canvas/object-renderer.js';
 import { exportDocumentToSvg, exportDocumentToMermaid } from '../../src/canvas/exporter.js';
 import { DocStore } from '../../src/collaboration/doc-store.js';
-import { createQuickCreatePair } from '../../src/tools/interaction-controller.js';
+import { AppState } from '../../src/app/app-state.js';
+import { Viewport } from '../../src/canvas/viewport.js';
+import { InteractionController, createQuickCreatePair } from '../../src/tools/interaction-controller.js';
 import { SHORTCUT_TO_TOOL, TOOLS } from '../../src/tools/tool-constants.js';
 
 function createMockCtx() {
@@ -190,6 +194,323 @@ describe('Phase A: Embedded Shape Labels (Canvas, SVG, PNG, Mermaid, Undo)', () 
     expect(mmd).toContain('(["Cache &lt;Hit&gt;"])');
     expect(mmd).toContain('-->');
 
+    store.destroy();
+  });
+});
+
+function assertStrictlyOrthogonal(pts) {
+  expect(pts.length).toBeGreaterThanOrEqual(2);
+  for (let i = 0; i < pts.length - 1; i += 1) {
+    const sameX = Math.abs(pts[i].x - pts[i + 1].x) < 0.01;
+    const sameY = Math.abs(pts[i].y - pts[i + 1].y) < 0.01;
+    expect(sameX || sameY).toBe(true);
+    // Avoid degenerate zero-length duplicate segments
+    expect(Math.hypot(pts[i + 1].x - pts[i].x, pts[i + 1].y - pts[i].y)).toBeGreaterThan(0.4);
+  }
+}
+
+function createMockCanvas() {
+  const listeners = new Map();
+  return {
+    dataset: {},
+    addEventListener(type, fn) {
+      if (!listeners.has(type)) listeners.set(type, new Set());
+      listeners.get(type).add(fn);
+    },
+    removeEventListener(type, fn) {
+      listeners.get(type)?.delete(fn);
+    },
+    dispatch(type, event) {
+      for (const fn of listeners.get(type) || []) {
+        fn(event);
+      }
+    },
+    getBoundingClientRect() {
+      return { left: 0, top: 0, width: 800, height: 600 };
+    },
+    setPointerCapture() {},
+    releasePointerCapture() {},
+    hasPointerCapture() {
+      return false;
+    },
+  };
+}
+
+describe('Phase A Micro-Bug Audit Edge Cases', () => {
+  it('keeps diamond and ellipse label boxes strictly inside angled/curved borders across aspect ratios', () => {
+    const diamondCases = [
+      { width: 120, height: 120 },
+      { width: 180, height: 100 },
+      { width: 100, height: 180 },
+      { width: 40, height: 40 },
+    ];
+    for (const dims of diamondCases) {
+      const d = createBoardObject(OBJECT_TYPES.DIAMOND, {
+        id: `diam_box_${dims.width}_${dims.height}`,
+        x: 10,
+        y: 20,
+        ...dims,
+      });
+      const b = getObjectLocalBounds(d);
+      const box = getShapeLabelBox(d, b);
+      const rx = b.width / 2;
+      const ry = b.height / 2;
+      const corners = [
+        { x: box.minX, y: box.minY },
+        { x: box.maxX, y: box.minY },
+        { x: box.maxX, y: box.maxY },
+        { x: box.minX, y: box.maxY },
+      ];
+      for (const c of corners) {
+        const diamondNorm = Math.abs(c.x - b.cx) / rx + Math.abs(c.y - b.cy) / ry;
+        expect(diamondNorm).toBeLessThan(1);
+      }
+    }
+
+    const e = createBoardObject(OBJECT_TYPES.ELLIPSE, {
+      id: 'elli_box_1',
+      x: 0,
+      y: 0,
+      width: 140,
+      height: 80,
+    });
+    const eb = getObjectLocalBounds(e);
+    const ebox = getShapeLabelBox(e, eb);
+    const normSq =
+      ((ebox.maxX - eb.cx) / (eb.width / 2)) ** 2 + ((ebox.maxY - eb.cy) / (eb.height / 2)) ** 2;
+    expect(normSq).toBeLessThan(1);
+  });
+
+  it('wraps long unbroken words cleanly inside narrow diamond bounds on Canvas and SVG', () => {
+    const longWord = 'AuthenticationDecisionHandler';
+    const d = createBoardObject(OBJECT_TYPES.DIAMOND, {
+      id: 'diam_long_word',
+      x: 0,
+      y: 0,
+      width: 140,
+      height: 120,
+      text: longWord,
+      fontSize: 14,
+      fillColor: '#fef3c7',
+    });
+    const box = getShapeLabelBox(d);
+    const ctx = createMockCtx();
+    renderObject(ctx, d);
+
+    const clipCall = ctx.calls.find((c) => c[0] === 'rect');
+    expect(clipCall[3]).toBeCloseTo(box.width, 4);
+    expect(clipCall[4]).toBeCloseTo(box.height, 4);
+
+    const fillCalls = ctx.calls.filter((c) => c[0] === 'fillText');
+    expect(fillCalls.length).toBeGreaterThan(2);
+    expect(fillCalls.map((c) => c[1]).join('')).toBe(longWord);
+
+    const store = new DocStore('phase-a-long-word');
+    store.addObject(d);
+    const svg = exportDocumentToSvg(store);
+    const tspanMatches = svg.match(/<tspan /g) || [];
+    expect(tspanMatches.length).toBeGreaterThan(2);
+    store.destroy();
+  });
+
+  it('handles overlapping, same-axis, perpendicular zero-offset, ultra-close, and zero-length elbow connectors without flipped arrowheads', () => {
+    // Overlapping opposite-facing horizontal (right -> left, dx = -10, dy = 0)
+    const overlapHoriz = createBoardObject(OBJECT_TYPES.ARROW, {
+      id: 'arr_ov_h',
+      x: 100,
+      y: 100,
+      x2: 90,
+      y2: 100,
+      routing: 'elbow',
+      startAnchor: { objectId: 'node_a', anchor: 'right' },
+      endAnchor: { objectId: 'node_b', anchor: 'left' },
+    });
+    const ptsOvH = computeElbowPath(overlapHoriz);
+    expect(ptsOvH.length).toBeGreaterThan(2);
+    assertStrictlyOrthogonal(ptsOvH);
+    const tOvH = getConnectorEndTangent(computeConnectorPath(overlapHoriz));
+    expect(tOvH.x).toBeGreaterThan(0);
+    expect(Math.abs(tOvH.y)).toBeLessThan(0.01);
+
+    // Overlapping opposite-facing vertical (bottom -> top, dx = 0, dy = -10)
+    const overlapVert = createBoardObject(OBJECT_TYPES.ARROW, {
+      id: 'arr_ov_v',
+      x: 100,
+      y: 100,
+      x2: 100,
+      y2: 90,
+      routing: 'elbow',
+      startAnchor: { objectId: 'node_a', anchor: 'bottom' },
+      endAnchor: { objectId: 'node_b', anchor: 'top' },
+    });
+    const ptsOvV = computeElbowPath(overlapVert);
+    expect(ptsOvV.length).toBeGreaterThan(2);
+    assertStrictlyOrthogonal(ptsOvV);
+    const tOvV = getConnectorEndTangent(computeConnectorPath(overlapVert));
+    expect(tOvV.y).toBeGreaterThan(0);
+    expect(Math.abs(tOvV.x)).toBeLessThan(0.01);
+
+    // Same-side collinear (right -> right, dy = 0)
+    const sameSide = createBoardObject(OBJECT_TYPES.ARROW, {
+      id: 'arr_same_r',
+      x: 100,
+      y: 100,
+      x2: 110,
+      y2: 100,
+      routing: 'elbow',
+      startAnchor: { objectId: 'node_a', anchor: 'right' },
+      endAnchor: { objectId: 'node_b', anchor: 'right' },
+    });
+    const ptsSame = computeElbowPath(sameSide);
+    expect(ptsSame.length).toBeGreaterThan(2);
+    assertStrictlyOrthogonal(ptsSame);
+    expect(getConnectorEndTangent(computeConnectorPath(sameSide)).x).toBeLessThan(0);
+
+    // Perpendicular zero-offset (right -> top, dy = 0) enters top downward
+    const perpZero = createBoardObject(OBJECT_TYPES.ARROW, {
+      id: 'arr_perp_0',
+      x: 100,
+      y: 100,
+      x2: 200,
+      y2: 100,
+      routing: 'elbow',
+      startAnchor: { objectId: 'node_a', anchor: 'right' },
+      endAnchor: { objectId: 'node_b', anchor: 'top' },
+    });
+    const ptsPerp = computeElbowPath(perpZero);
+    assertStrictlyOrthogonal(ptsPerp);
+    expect(getConnectorEndTangent(computeConnectorPath(perpZero)).y).toBeGreaterThan(0);
+
+    // Ultra-close opposite-facing (dx = 4, dy = 12)
+    const ultraClose = createBoardObject(OBJECT_TYPES.ARROW, {
+      id: 'arr_close',
+      x: 100,
+      y: 100,
+      x2: 104,
+      y2: 112,
+      routing: 'elbow',
+      startAnchor: { objectId: 'node_a', anchor: 'right' },
+      endAnchor: { objectId: 'node_b', anchor: 'left' },
+    });
+    const ptsClose = computeElbowPath(ultraClose);
+    assertStrictlyOrthogonal(ptsClose);
+    expect(getConnectorEndTangent(computeConnectorPath(ultraClose)).x).toBeGreaterThan(0);
+
+    // Zero-length connector tangent falls back cleanly to endAnchor entry direction
+    const zeroLen = createBoardObject(OBJECT_TYPES.ARROW, {
+      id: 'arr_zero',
+      x: 100,
+      y: 100,
+      x2: 100,
+      y2: 100,
+      routing: 'elbow',
+      startAnchor: { objectId: 'node_a', anchor: 'right' },
+      endAnchor: { objectId: 'node_b', anchor: 'left' },
+    });
+    expect(getConnectorEndTangent(computeConnectorPath(zeroLen))).toEqual({ x: 1, y: 0 });
+  });
+
+  it('spawns matching diamonds connected to exact cardinal vertices from all 4 + handles', () => {
+    const src = createBoardObject(OBJECT_TYPES.DIAMOND, {
+      id: 'diam_qc_src',
+      x: 100,
+      y: 100,
+      width: 120,
+      height: 100,
+    });
+    const anchors = Object.fromEntries(
+      getConnectionAnchors(src).map((a) => [a.anchor, { x: a.x, y: a.y }]),
+    );
+    const opposite = { top: 'bottom', right: 'left', bottom: 'top', left: 'right' };
+
+    for (const dir of ['top', 'right', 'bottom', 'left']) {
+      const pair = createQuickCreatePair(src, dir, { routing: 'elbow' });
+      expect(pair.node.type).toBe(OBJECT_TYPES.DIAMOND);
+      expect(pair.arrow.routing).toBe('elbow');
+      expect(pair.arrow.startAnchor).toEqual({ objectId: src.id, anchor: dir });
+      expect(pair.arrow.endAnchor).toEqual({ objectId: pair.node.id, anchor: opposite[dir] });
+      expect(pair.arrow.x).toBeCloseTo(anchors[dir].x, 4);
+      expect(pair.arrow.y).toBeCloseTo(anchors[dir].y, 4);
+    }
+  });
+
+  it('opens embedded label editor on mobile double-tap and guards against pinch, drag, and duplicate dblclick', () => {
+    const canvas = createMockCanvas();
+    const viewport = new Viewport();
+    const store = new DocStore('phase-a-touch');
+    const diam = createBoardObject(OBJECT_TYPES.DIAMOND, {
+      id: 'diam_touch_1',
+      x: 100,
+      y: 100,
+      width: 120,
+      height: 120,
+      fillColor: '#fef3c7',
+    });
+    store.addObject(diam);
+    const appState = new AppState({ roomId: 'phase-a-touch', activeTool: TOOLS.SELECT });
+    const renderer = {
+      width: 800,
+      height: 600,
+      setOverlay() {},
+      requestRender() {},
+      getVisibleObjects: (objs) => objs,
+    };
+    const editCalls = [];
+    const controller = new InteractionController({
+      canvas,
+      viewport,
+      renderer,
+      docStore: store,
+      appState,
+      callbacks: {
+        onSetPanning() {},
+        onBeginTextEdit: (id, isNew) => editCalls.push({ id, isNew }),
+        onCommitTextEdit() {},
+        onViewportChanged() {},
+      },
+    });
+
+    const mkTouch = (id, x, y) => ({
+      pointerId: id,
+      pointerType: 'touch',
+      button: 0,
+      clientX: x,
+      clientY: y,
+      cancelable: true,
+      preventDefault() {},
+    });
+
+    // Two quick single-finger taps (with 2px jitter) open the label editor without native dblclick
+    canvas.dispatch('pointerdown', mkTouch(1, 160, 160));
+    canvas.dispatch('pointermove', mkTouch(1, 162, 160));
+    canvas.dispatch('pointerup', mkTouch(1, 162, 160));
+    expect(editCalls.length).toBe(0);
+
+    canvas.dispatch('pointerdown', mkTouch(2, 161, 161));
+    canvas.dispatch('pointerup', mkTouch(2, 161, 161));
+    expect(editCalls).toEqual([{ id: diam.id, isNew: false }]);
+    expect(store.getObject(diam.id).x).toBe(100);
+
+    // Duplicate synthetic dblclick right after touch double-tap is suppressed
+    canvas.dispatch('dblclick', { clientX: 160, clientY: 160 });
+    expect(editCalls.length).toBe(1);
+
+    // Two-finger pinch cancels pending tap and never opens editor
+    canvas.dispatch('pointerdown', mkTouch(3, 160, 160));
+    canvas.dispatch('pointerdown', mkTouch(4, 240, 240));
+    canvas.dispatch('pointerup', mkTouch(4, 240, 240));
+    canvas.dispatch('pointerup', mkTouch(3, 160, 160));
+    canvas.dispatch('pointerdown', mkTouch(5, 160, 160));
+    canvas.dispatch('pointerup', mkTouch(5, 160, 160));
+    expect(editCalls.length).toBe(1);
+
+    // Drag > 12px cancels tap and never opens editor
+    canvas.dispatch('pointerdown', mkTouch(6, 160, 160));
+    canvas.dispatch('pointermove', mkTouch(6, 190, 160));
+    canvas.dispatch('pointerup', mkTouch(6, 190, 160));
+    expect(editCalls.length).toBe(1);
+
+    controller.destroy();
     store.destroy();
   });
 });

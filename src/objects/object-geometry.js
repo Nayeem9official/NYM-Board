@@ -246,6 +246,48 @@ export function isLabelableShape(obj) {
   return Boolean(obj) && (obj.type === 'rect' || obj.type === 'ellipse' || obj.type === 'diamond');
 }
 
+/**
+ * Returns the safe inscribed inner rectangle (with padding) for embedded shape labels.
+ * Guarantees all 4 corners lie strictly inside the angled edges of a diamond
+ * (|dx|/rx + |dy|/ry <= 0.92 < 1) and strictly inside an ellipse curve
+ * ((dx/rx)^2 + (dy/ry)^2 <= 0.88 < 1).
+ */
+export function getShapeLabelBox(obj, bounds) {
+  const b = bounds || getObjectLocalBounds(obj);
+  const type = obj?.type;
+  let fw = 1;
+  let fh = 1;
+  let padXCap = 12;
+  let padYCap = 8;
+  if (type === 'diamond') {
+    fw = 0.5;
+    fh = 0.42;
+    padXCap = 6;
+    padYCap = 4;
+  } else if (type === 'ellipse') {
+    fw = 0.66;
+    fh = 0.66;
+    padXCap = 6;
+    padYCap = 4;
+  }
+  const innerW = Math.max(4, b.width * fw);
+  const innerH = Math.max(4, b.height * fh);
+  const padX = Math.min(padXCap, innerW * 0.08);
+  const padY = Math.min(padYCap, innerH * 0.08);
+  const width = Math.max(4, innerW - padX * 2);
+  const height = Math.max(4, innerH - padY * 2);
+  return {
+    minX: b.cx - width / 2,
+    minY: b.cy - height / 2,
+    maxX: b.cx + width / 2,
+    maxY: b.cy + height / 2,
+    width,
+    height,
+    cx: b.cx,
+    cy: b.cy,
+  };
+}
+
 export function isConnectableObject(obj) {
   return (
     Boolean(obj) &&
@@ -631,10 +673,31 @@ export function computeElbowPath(obj, stubPx = ELBOW_STUB_PX) {
       const midX = (start.x + end.x) / 2;
       raw.push({ x: midX, y: start.y }, { x: midX, y: end.y });
     } else if (sVec.x === eVec.x) {
-      const edgeX = sVec.x > 0 ? Math.max(pStart.x, pEnd.x) : Math.min(pStart.x, pEnd.x);
-      raw.push({ x: edgeX, y: start.y }, { x: edgeX, y: end.y });
+      if (Math.abs(dy) < 1) {
+        const detourY = start.y - Math.max(safeStub * 1.5, 28);
+        const stepOutX =
+          Math.abs(pEnd.x - pStart.x) >= 8
+            ? pEnd.x
+            : sVec.x > 0
+              ? Math.max(pStart.x, pEnd.x) + 12
+              : Math.min(pStart.x, pEnd.x) - 12;
+        raw.push(
+          pStart,
+          { x: pStart.x, y: detourY },
+          { x: stepOutX, y: detourY },
+          { x: stepOutX, y: end.y },
+        );
+      } else {
+        const edgeX = sVec.x > 0 ? Math.max(pStart.x, pEnd.x) : Math.min(pStart.x, pEnd.x);
+        raw.push({ x: edgeX, y: start.y }, { x: edgeX, y: end.y });
+      }
     } else {
-      const midY = (start.y + end.y) / 2;
+      // Overlapping or reversed opposite-facing horizontal anchors: detour vertically
+      // so the connector never collapses straight through shapes or flips its arrowhead.
+      const detourGap = Math.max(safeStub * 1.5, 28);
+      const midY = Math.abs(dy) < detourGap
+        ? Math.min(start.y, end.y) - detourGap
+        : (start.y + end.y) / 2;
       raw.push(pStart, { x: pStart.x, y: midY }, { x: pEnd.x, y: midY }, pEnd);
     }
   } else if (!startHoriz && !endHoriz) {
@@ -643,21 +706,43 @@ export function computeElbowPath(obj, stubPx = ELBOW_STUB_PX) {
       const midY = (start.y + end.y) / 2;
       raw.push({ x: start.x, y: midY }, { x: end.x, y: midY });
     } else if (sVec.y === eVec.y) {
-      const edgeY = sVec.y > 0 ? Math.max(pStart.y, pEnd.y) : Math.min(pStart.y, pEnd.y);
-      raw.push({ x: start.x, y: edgeY }, { x: end.x, y: edgeY });
+      if (Math.abs(dx) < 1) {
+        const detourX = start.x - Math.max(safeStub * 1.5, 28);
+        const stepOutY =
+          Math.abs(pEnd.y - pStart.y) >= 8
+            ? pEnd.y
+            : sVec.y > 0
+              ? Math.max(pStart.y, pEnd.y) + 12
+              : Math.min(pStart.y, pEnd.y) - 12;
+        raw.push(
+          pStart,
+          { x: detourX, y: pStart.y },
+          { x: detourX, y: stepOutY },
+          { x: end.x, y: stepOutY },
+        );
+      } else {
+        const edgeY = sVec.y > 0 ? Math.max(pStart.y, pEnd.y) : Math.min(pStart.y, pEnd.y);
+        raw.push({ x: start.x, y: edgeY }, { x: end.x, y: edgeY });
+      }
     } else {
-      const midX = (start.x + end.x) / 2;
+      // Overlapping or reversed opposite-facing vertical anchors: detour horizontally.
+      const detourGap = Math.max(safeStub * 1.5, 28);
+      const midX = Math.abs(dx) < detourGap
+        ? Math.min(start.x, end.x) - detourGap
+        : (start.x + end.x) / 2;
       raw.push(pStart, { x: midX, y: pStart.y }, { x: midX, y: pEnd.y }, pEnd);
     }
   } else if (startHoriz && !endHoriz) {
-    const canSingleBend = (end.x - start.x) * sVec.x >= 0 && (start.y - end.y) * eVec.y >= 0;
+    const canSingleBend =
+      (end.x - start.x) * sVec.x >= 1 && (start.y - end.y) * eVec.y >= 1;
     if (canSingleBend) {
       raw.push({ x: end.x, y: start.y });
     } else {
       raw.push(pStart, { x: pStart.x, y: pEnd.y }, pEnd);
     }
   } else {
-    const canSingleBend = (end.y - start.y) * sVec.y >= 0 && (start.x - end.x) * eVec.x >= 0;
+    const canSingleBend =
+      (end.y - start.y) * sVec.y >= 1 && (start.x - end.x) * eVec.x >= 1;
     if (canSingleBend) {
       raw.push({ x: start.x, y: end.y });
     } else {
@@ -691,11 +776,12 @@ export function computeCurvedConnectorPoints(obj) {
 
 export function computeConnectorPath(obj) {
   const routing = obj?.routing || 'straight';
+  const endAnchor = obj?.endAnchor || null;
   if (routing === 'elbow') {
-    return { routing: 'elbow', points: computeElbowPath(obj) };
+    return { routing: 'elbow', points: computeElbowPath(obj), endAnchor };
   }
   if (routing === 'curved') {
-    return { routing: 'curved', ...computeCurvedConnectorPoints(obj) };
+    return { routing: 'curved', ...computeCurvedConnectorPoints(obj), endAnchor };
   }
   return {
     routing: 'straight',
@@ -703,12 +789,21 @@ export function computeConnectorPath(obj) {
       { x: obj.x, y: obj.y },
       { x: obj.x2, y: obj.y2 },
     ],
+    endAnchor,
   };
 }
 
 export function getConnectorEndTangent(path) {
+  const anchorSide = path?.endAnchor?.anchor;
+  const fallbackVec =
+    anchorSide && CARDINAL_VECTORS[anchorSide]
+      ? {
+          x: -CARDINAL_VECTORS[anchorSide].x || 0,
+          y: -CARDINAL_VECTORS[anchorSide].y || 0,
+        }
+      : { x: 1, y: 0 };
   if (!path) {
-    return { x: 1, y: 0 };
+    return fallbackVec;
   }
   if (path.routing === 'curved') {
     let dx = path.end.x - path.cp2.x;
@@ -717,15 +812,20 @@ export function getConnectorEndTangent(path) {
       dx = path.end.x - path.start.x;
       dy = path.end.y - path.start.y;
     }
-    return { x: dx, y: dy };
+    return Math.hypot(dx, dy) >= 0.5 ? { x: dx, y: dy } : fallbackVec;
   }
   const pts = path.points || [];
   if (pts.length >= 2) {
-    const prev = pts[pts.length - 2];
     const last = pts[pts.length - 1];
-    return { x: last.x - prev.x, y: last.y - prev.y };
+    for (let i = pts.length - 2; i >= 0; i -= 1) {
+      const dx = last.x - pts[i].x;
+      const dy = last.y - pts[i].y;
+      if (Math.hypot(dx, dy) >= 0.5) {
+        return { x: dx, y: dy };
+      }
+    }
   }
-  return { x: 1, y: 0 };
+  return fallbackVec;
 }
 
 function evalCubicBezier(p0, p1, p2, p3, t) {

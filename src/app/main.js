@@ -19,7 +19,7 @@ import {
   importJsonIntoDocStore,
 } from '../canvas/exporter.js';
 import { createBoardObject, OBJECT_TYPES } from '../objects/document-schema.js';
-import { computeCascadedInsertCenter } from '../objects/object-geometry.js';
+import { computeCascadedInsertCenter, getObjectBounds } from '../objects/object-geometry.js';
 import { instantiateTemplate } from '../templates/presets.js';
 import { mermaidToBoardObjects } from '../templates/mermaid-importer.js';
 import { prepareImageBlobForBoard } from '../utils/image-import.js';
@@ -499,6 +499,18 @@ function bootstrap() {
     editor.classList.toggle('inline-editor--sticky', isSticky);
     editor.classList.toggle('inline-editor--frame', isFrame);
     editor.classList.toggle('inline-editor--shape', isShape);
+
+    const keyboardOpen = document.documentElement.dataset.keyboardOpen === 'true';
+    let dock = keyboardOpen ? 'top' : 'bottom';
+    if (!keyboardOpen && renderer?.height > 0) {
+      const b = getObjectBounds(obj);
+      const screenPt = viewport.worldToScreen(b.cx, b.cy);
+      if (screenPt.y >= renderer.height * 0.55) {
+        dock = 'top';
+      }
+    }
+    editor.dataset.dock = dock;
+
     editor.placeholder = isShape
       ? 'Type label inside shape… (Esc to cancel, Ctrl+Enter to save)'
       : isFrame
@@ -580,8 +592,8 @@ function bootstrap() {
     shell.inlineEditor.value = editingInitialText;
     shell.inlineEditor.hidden = false;
     positionInlineEditor();
+    shell.inlineEditor.focus({ preventScroll: true });
     window.requestAnimationFrame(() => {
-      shell.inlineEditor.focus();
       shell.inlineEditor.select();
     });
   }
@@ -2106,12 +2118,19 @@ function bootstrap() {
     const keyboardOpen = baseHeight > 0 && vv.height < baseHeight * 0.78;
     if (keyboardOpen) {
       document.documentElement.dataset.keyboardOpen = 'true';
-      const active = document.activeElement;
-      if (active && isEditableTarget(active) && typeof active.scrollIntoView === 'function') {
-        active.scrollIntoView({ block: 'nearest' });
+      if (appState.get('editingObjectId')) {
+        positionInlineEditor();
+      } else {
+        const active = document.activeElement;
+        if (active && isEditableTarget(active) && typeof active.scrollIntoView === 'function') {
+          active.scrollIntoView({ block: 'nearest' });
+        }
       }
     } else {
       delete document.documentElement.dataset.keyboardOpen;
+      if (appState.get('editingObjectId')) {
+        positionInlineEditor();
+      }
     }
   };
   if (window.visualViewport) {

@@ -5,6 +5,7 @@ import {
   getSelectionBounds,
   getStickyTextInset,
   getDiamondVertices,
+  getShapeLabelBox,
   computeConnectorPath,
   getConnectorEndTangent,
 } from '../objects/object-geometry.js';
@@ -127,9 +128,9 @@ function drawCanvasDotGrid(ctx, logicalWidth, logicalHeight, originX, originY) {
   ctx.fill();
 }
 
-function wrapTextForSvg(text, maxWidth, fontSize) {
+function wrapTextForSvg(text, maxWidth, fontSize, { breakWords = false } = {}) {
   const approxCharWidth = Math.max(4, fontSize * 0.56);
-  const maxChars = Math.max(4, Math.floor(maxWidth / approxCharWidth));
+  const maxChars = Math.max(2, Math.floor(maxWidth / approxCharWidth));
   const paragraphs = String(text || '').split('\n');
   const lines = [];
 
@@ -142,10 +143,25 @@ function wrapTextForSvg(text, maxWidth, fontSize) {
     let current = '';
     for (const word of words) {
       const candidate = current ? `${current} ${word}` : word;
-      if (candidate.length <= maxChars || !current) {
+      if (candidate.length <= maxChars || (!breakWords && !current)) {
         current = candidate;
+      } else if (breakWords && word.length > maxChars) {
+        if (current) {
+          lines.push(current);
+          current = '';
+        }
+        for (let i = 0; i < word.length; i += maxChars) {
+          const part = word.slice(i, i + maxChars);
+          if (i + maxChars < word.length) {
+            lines.push(part);
+          } else {
+            current = part;
+          }
+        }
       } else {
-        lines.push(current);
+        if (current) {
+          lines.push(current);
+        }
         current = word;
       }
     }
@@ -159,26 +175,25 @@ function renderShapeLabelSvg(obj, b, index) {
   if (!raw.trim()) {
     return '';
   }
-  const factor = obj.type === 'diamond' ? 0.56 : obj.type === 'ellipse' ? 0.72 : 1;
-  const padX = obj.type === 'rect' ? 12 : 6;
-  const padY = obj.type === 'rect' ? 8 : 4;
-  const maxWidth = Math.max(8, b.width * factor - padX * 2);
-  const maxHeight = Math.max(8, b.height * factor - padY * 2);
+  const box = getShapeLabelBox(obj, b);
   const fontSize = Math.max(10, Math.min(48, Number(obj.fontSize) || 15));
   const lineHeight = fontSize * 1.28;
   const clipId = `nym-shape-clip-${index}`;
-  const lines = wrapTextForSvg(raw, maxWidth, fontSize);
+  const lines = wrapTextForSvg(raw, box.width, fontSize, { breakWords: true });
   const totalHeight = lines.length * lineHeight;
-  const startY = b.cy - totalHeight / 2 + lineHeight / 2;
+  const startY =
+    totalHeight > box.height
+      ? box.minY + lineHeight / 2
+      : box.cy - totalHeight / 2 + lineHeight / 2;
   const tspans = lines
     .map(
       (line, idx) =>
-        `<tspan x="${roundNum(b.cx)}" y="${roundNum(startY + idx * lineHeight)}">${escapeXml(line)}</tspan>`,
+        `<tspan x="${roundNum(box.cx)}" y="${roundNum(startY + idx * lineHeight)}">${escapeXml(line)}</tspan>`,
     )
     .join('');
 
   return [
-    `<defs><clipPath id="${clipId}"><rect x="${roundNum(b.cx - maxWidth / 2)}" y="${roundNum(b.cy - maxHeight / 2)}" width="${roundNum(maxWidth)}" height="${roundNum(maxHeight)}" /></clipPath></defs>`,
+    `<defs><clipPath id="${clipId}"><rect x="${roundNum(box.minX)}" y="${roundNum(box.minY)}" width="${roundNum(box.width)}" height="${roundNum(box.height)}" /></clipPath></defs>`,
     `<text clip-path="url(#${clipId})" font-family="${SVG_FONT_STACK}" font-size="${roundNum(fontSize)}" font-weight="500" fill="#0f172a" text-anchor="middle" dominant-baseline="central">${tspans}</text>`,
   ].join('');
 }

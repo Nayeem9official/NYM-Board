@@ -6,6 +6,7 @@ import {
   getConnectionAnchors,
   getQuickCreateHandles,
   getDiamondVertices,
+  getShapeLabelBox,
   computeConnectorPath,
   getConnectorEndTangent,
   isConnectableObject,
@@ -19,6 +20,24 @@ const FONT_STACK = "'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Robo
 const SELECTION_COLOR = '#2563eb';
 const HOVER_COLOR = 'rgba(37, 99, 235, 0.55)';
 const ERASER_HIGHLIGHT_COLOR = '#dc2626';
+
+function breakOverlongWord(ctx, word, maxWidth) {
+  const chunks = [];
+  let chunk = '';
+  for (const ch of word) {
+    const next = chunk + ch;
+    if (ctx.measureText(next).width <= maxWidth || !chunk) {
+      chunk = next;
+    } else {
+      chunks.push(chunk);
+      chunk = ch;
+    }
+  }
+  if (chunk) {
+    chunks.push(chunk);
+  }
+  return chunks;
+}
 
 function wrapTextLines(ctx, text, maxWidth) {
   const paragraphs = String(text || '').split('\n');
@@ -34,10 +53,22 @@ function wrapTextLines(ctx, text, maxWidth) {
     let current = '';
     for (const word of words) {
       const candidate = current ? `${current} ${word}` : word;
-      if (ctx.measureText(candidate).width <= maxWidth || !current) {
+      if (ctx.measureText(candidate).width <= maxWidth) {
         current = candidate;
+      } else if (ctx.measureText(word).width > maxWidth) {
+        if (current) {
+          lines.push(current);
+          current = '';
+        }
+        const parts = breakOverlongWord(ctx, word, maxWidth);
+        for (let i = 0; i < parts.length - 1; i += 1) {
+          lines.push(parts[i]);
+        }
+        current = parts[parts.length - 1] || '';
       } else {
-        lines.push(current);
+        if (current) {
+          lines.push(current);
+        }
         current = word;
       }
     }
@@ -94,22 +125,13 @@ function renderShapeLabel(ctx, obj, bounds) {
   if (!raw.trim()) {
     return;
   }
-  const factor = obj.type === 'diamond' ? 0.56 : obj.type === 'ellipse' ? 0.72 : 1;
-  const padX = obj.type === 'rect' ? 12 : 6;
-  const padY = obj.type === 'rect' ? 8 : 4;
-  const maxWidth = Math.max(8, bounds.width * factor - padX * 2);
-  const maxHeight = Math.max(8, bounds.height * factor - padY * 2);
+  const box = getShapeLabelBox(obj, bounds);
   const fontSize = Math.max(10, Math.min(48, Number(obj.fontSize) || 15));
   const lineHeight = fontSize * 1.28;
 
   ctx.save();
   ctx.beginPath();
-  ctx.rect(
-    bounds.cx - maxWidth / 2,
-    bounds.cy - maxHeight / 2,
-    maxWidth,
-    maxHeight,
-  );
+  ctx.rect(box.minX, box.minY, box.width, box.height);
   ctx.clip();
 
   ctx.font = `500 ${fontSize}px ${FONT_STACK}`;
@@ -117,11 +139,14 @@ function renderShapeLabel(ctx, obj, bounds) {
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
 
-  const lines = wrapTextLines(ctx, raw, maxWidth);
+  const lines = wrapTextLines(ctx, raw, box.width);
   const totalHeight = lines.length * lineHeight;
-  const startY = bounds.cy - totalHeight / 2 + lineHeight / 2;
+  const startY =
+    totalHeight > box.height
+      ? box.minY + lineHeight / 2
+      : box.cy - totalHeight / 2 + lineHeight / 2;
   lines.forEach((line, index) => {
-    ctx.fillText(line, bounds.cx, startY + index * lineHeight);
+    ctx.fillText(line, box.cx, startY + index * lineHeight);
   });
   ctx.restore();
 }

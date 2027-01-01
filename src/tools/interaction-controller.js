@@ -24,6 +24,10 @@ const MIN_PEN_SAMPLE_DISTANCE_PX = 1.5;
 const ROTATE_SNAP_RAD = Math.PI / 12; // 15 degrees
 const SMART_SNAP_THRESHOLD_PX = 6;
 const MIN_RESIZE_EDGE_PX = 8;
+const TOUCH_DOUBLE_TAP_MS = 320;
+const TOUCH_DOUBLE_TAP_RADIUS_PX = 28;
+const TOUCH_TAP_SLOP_PX = 10;
+const TOUCH_DRAG_SLOP_PX = 5;
 
 /**
  * Builds a matching sibling node `gap` units away from `sourceObj` plus a bound arrow
@@ -118,6 +122,9 @@ export class InteractionController {
     this._hoveredId = null;
     this._hoveredQuickDir = null;
     this._enteredGroupId = null;
+    this._lastTouchTap = null;
+    this._touchTapStart = null;
+    this._lastTouchDoubleTapAt = 0;
 
     this._onPointerDown = this._handlePointerDown.bind(this);
     this._onPointerMove = this._handlePointerMove.bind(this);
@@ -154,6 +161,8 @@ export class InteractionController {
     this._hoveredId = null;
     this._hoveredQuickDir = null;
     this._enteredGroupId = null;
+    this._lastTouchTap = null;
+    this._touchTapStart = null;
     this.docStore = nextDocStore;
     this.syncSelectionOverlay();
   }
@@ -219,6 +228,8 @@ export class InteractionController {
       this.callbacks.onSetPanning(false);
       this._setCursor('');
     }
+    this._lastTouchTap = null;
+    this._touchTapStart = null;
     this._cancelActiveGesture();
 
     const pts = Array.from(this._activePointers.values());
@@ -267,6 +278,15 @@ export class InteractionController {
 
     const screenPt = this._getScreenPoint(event);
     this._activePointers.set(event.pointerId, screenPt);
+
+    if (event.pointerType === 'touch') {
+      if (this._activePointers.size === 1) {
+        this._touchTapStart = { pointerId: event.pointerId, screenPt, moved: false };
+      } else {
+        this._lastTouchTap = null;
+        this._touchTapStart = null;
+      }
+    }
 
     if (this._activePointers.size > 2) {
       return;
@@ -415,6 +435,8 @@ export class InteractionController {
         const routing = this.appState.get('connectorRouting') || 'straight';
         const pair = createQuickCreatePair(selectedObjects[0], quickDir, { routing });
         if (pair) {
+          this._touchTapStart = null;
+          this._lastTouchTap = null;
           this.docStore.addObjects([pair.node, pair.arrow]);
           this.appState.update({ selectedIds: [pair.node.id], activeTool: TOOLS.SELECT });
           this.renderer.setOverlay({
@@ -531,6 +553,8 @@ export class InteractionController {
       this._mode = 'move';
       this._gesture = {
         startWorld: worldPt,
+        startScreen: this._getScreenPoint(event),
+        touchDragConfirmed: event.pointerType !== 'touch',
         originals: moveOriginals,
         previews: null,
       };
@@ -558,6 +582,21 @@ export class InteractionController {
 
     if (this._activePointers.has(event.pointerId)) {
       this._activePointers.set(event.pointerId, screenPt);
+    }
+
+    if (
+      this._touchTapStart &&
+      this._touchTapStart.pointerId === event.pointerId &&
+      !this._touchTapStart.moved
+    ) {
+      const tapDist = Math.hypot(
+        screenPt.x - this._touchTapStart.screenPt.x,
+        screenPt.y - this._touchTapStart.screenPt.y,
+      );
+      if (tapDist > TOUCH_TAP_SLOP_PX) {
+        this._touchTapStart.moved = true;
+        this._lastTouchTap = null;
+      }
     }
 
     if (this._activePointers.size === 2 && this._pinchState) {
@@ -621,6 +660,16 @@ export class InteractionController {
     }
 
     if (this._mode === 'move') {
+      if (event.pointerType === 'touch' && !this._gesture.touchDragConfirmed) {
+        const movePx = Math.hypot(
+          screenPt.x - this._gesture.startScreen.x,
+          screenPt.y - this._gesture.startScreen.y,
+        );
+        if (movePx < TOUCH_DRAG_SLOP_PX) {
+          return;
+        }
+        this._gesture.touchDragConfirmed = true;
+      }
       let dx = worldPt.x - this._gesture.startWorld.x;
       let dy = worldPt.y - this._gesture.startWorld.y;
       const allObjects = this.docStore.getAllObjects();
@@ -1010,6 +1059,13 @@ export class InteractionController {
 
   _handlePointerUp(event) {
     this._activePointers.delete(event.pointerId);
+    const tapCandidate =
+      this._touchTapStart && this._touchTapStart.pointerId === event.pointerId
+        ? this._touchTapStart
+        : null;
+    if (tapCandidate) {
+      this._touchTapStart = null;
+    }
     try {
       if (this.canvas.hasPointerCapture(event.pointerId)) {
         this.canvas.releasePointerCapture(event.pointerId);
@@ -1020,11 +1076,15 @@ export class InteractionController {
 
     if (this._pinchState && this._activePointers.size < 2) {
       this._pinchState = null;
+      this._lastTouchTap = null;
       this.renderer.setOverlay({ isDragging: false, alignmentGuides: [] });
       return;
     }
 
     if (!this._mode) {
+      if (tapCandidate && !tapCandidate.moved && event.pointerType === 'touch') {
+        this._processTouchTap(event, this._getScreenPoint(event));
+      }
       return;
     }
 
@@ -1148,9 +1208,57 @@ export class InteractionController {
       activeAnchor: null,
     });
     this._setCursor('');
+
+    if (
+      mode === 'move' &&
+      !gesture?.previews?.length &&
+      event.pointerType === 'touch' &&
+      tapCandidate &&
+      !tapCandidate.moved &&
+      this._activePointers.size === 0
+    ) {
+      this._processTouchTap(event, this._getScreenPoint(event));
+    }
+  }
+
+  _processTouchTap(event, screenPt) {
+    if (this.appState.get('activeTool') !== TOOLS.SELECT) {
+      this._lastTouchTap = null;
+      return;
+    }
+    const worldPt = this.viewport.screenToWorld(screenPt.x, screenPt.y);
+    const hit = hitTestTopObject(worldPt, this.docStore.getAllObjects(), this.viewport.zoom);
+    const now = Date.now();
+    const prev = this._lastTouchTap;
+
+    if (
+      hit &&
+      prev &&
+      prev.objectId === hit.id &&
+      now - prev.time <= TOUCH_DOUBLE_TAP_MS &&
+      Math.hypot(screenPt.x - prev.screenPt.x, screenPt.y - prev.screenPt.y) <=
+        TOUCH_DOUBLE_TAP_RADIUS_PX
+    ) {
+      this._lastTouchTap = null;
+      this._lastTouchDoubleTapAt = now;
+      this._activateDoubleClickAt(worldPt);
+      return;
+    }
+
+    this._lastTouchTap = hit ? { time: now, screenPt, objectId: hit.id } : null;
   }
 
   _handleDoubleClick(event) {
+    // Suppress duplicate native dblclick immediately after a handled touch double-tap.
+    if (Date.now() - this._lastTouchDoubleTapAt < 450) {
+      return;
+    }
+    const screenPt = this._getScreenPoint(event);
+    const worldPt = this.viewport.screenToWorld(screenPt.x, screenPt.y);
+    this._activateDoubleClickAt(worldPt);
+  }
+
+  _activateDoubleClickAt(worldPt) {
     if (this.docStore.isReadOnly()) {
       this.callbacks.onReadOnlyBlocked?.();
       return;
@@ -1158,8 +1266,6 @@ export class InteractionController {
     if (this.appState.get('activeTool') !== TOOLS.SELECT) {
       return;
     }
-    const screenPt = this._getScreenPoint(event);
-    const worldPt = this.viewport.screenToWorld(screenPt.x, screenPt.y);
     const hit = hitTestTopObject(worldPt, this.docStore.getAllObjects(), this.viewport.zoom);
     if (!hit) {
       this._enteredGroupId = null;
@@ -1229,6 +1335,8 @@ export class InteractionController {
     this._cancelActiveGesture();
     this._activePointers.clear();
     this._pinchState = null;
+    this._lastTouchTap = null;
+    this._touchTapStart = null;
     this._hoveredId = null;
     this.callbacks.onSetPanning(false);
     this.canvas.removeEventListener('pointerdown', this._onPointerDown);

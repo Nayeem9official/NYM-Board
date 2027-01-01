@@ -362,6 +362,12 @@
   bottom: var(--space-3);
 }
 
+:root[data-keyboard-open='true'] .inline-editor {
+  top: 10px;
+  bottom: auto;
+  max-height: 36vh;
+}
+
 .modal-backdrop[hidden] {
   display: none;
 }
