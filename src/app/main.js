@@ -1781,13 +1781,49 @@ function bootstrap() {
   window.addEventListener('appinstalled', handleAppInstalled);
 
   // Register CSP-safe Service Worker in production builds for offline-first app shell caching
+  let swRegistration = null;
+  let handleSwControllerChange = null;
+  let handleSwVisibilityUpdate = null;
   if (
     typeof navigator !== 'undefined' &&
     'serviceWorker' in navigator &&
     typeof import.meta !== 'undefined' &&
     import.meta.env?.PROD
   ) {
-    navigator.serviceWorker.register('./sw.js', { scope: './' }).catch(() => {});
+    const hadController = Boolean(navigator.serviceWorker.controller);
+    let swReloadTriggered = false;
+    handleSwControllerChange = () => {
+      if (!hadController || swReloadTriggered) {
+        return;
+      }
+      swReloadTriggered = true;
+      shell?.showToast('Update available — reloading latest version…');
+      persistence
+        .flush()
+        .catch(() => {})
+        .finally(() => {
+          window.location.reload();
+        });
+    };
+    navigator.serviceWorker.addEventListener('controllerchange', handleSwControllerChange);
+
+    handleSwVisibilityUpdate = () => {
+      if (document.visibilityState === 'visible') {
+        swRegistration?.update?.().catch(() => {});
+      }
+    };
+    document.addEventListener('visibilitychange', handleSwVisibilityUpdate);
+
+    navigator.serviceWorker
+      .register('./sw.js', { scope: './', updateViaCache: 'none' })
+      .then((reg) => {
+        swRegistration = reg;
+        if (reg.waiting) {
+          reg.waiting.postMessage({ type: 'SKIP_WAITING' });
+        }
+        reg.update?.().catch(() => {});
+      })
+      .catch(() => {});
   }
 
   function isEditableTarget(target) {
@@ -1989,6 +2025,12 @@ function bootstrap() {
     if (window.visualViewport) {
       window.visualViewport.removeEventListener('resize', syncVisualViewport);
       window.visualViewport.removeEventListener('scroll', syncVisualViewport);
+    }
+    if (handleSwControllerChange && typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+      navigator.serviceWorker.removeEventListener('controllerchange', handleSwControllerChange);
+    }
+    if (handleSwVisibilityUpdate) {
+      document.removeEventListener('visibilitychange', handleSwVisibilityUpdate);
     }
     delete document.documentElement.dataset.keyboardOpen;
     if (unsubDocRender) {

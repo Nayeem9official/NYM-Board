@@ -79,6 +79,18 @@ export default defineConfig({
         if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
           fs.cpSync(srcAssets, distAssets, { recursive: true, force: true });
         }
+        const distSwPath = path.resolve(distDir, 'sw.js');
+        if (fs.existsSync(distSwPath)) {
+          const buildStamp = Date.now().toString(36);
+          const swContent = fs.readFileSync(distSwPath, 'utf8');
+          const stamped = swContent.replace(
+            /const CACHE_VERSION = '[^']*';/,
+            `const CACHE_VERSION = 'b-${buildStamp}';`,
+          );
+          if (stamped !== swContent) {
+            fs.writeFileSync(distSwPath, stamped, 'utf8');
+          }
+        }
       },
     },
   ],

@@ -8,7 +8,8 @@
  */
 
 const CACHE_PREFIX = 'nym-board-shell-';
-const CACHE_NAME = `${CACHE_PREFIX}v1`;
+const CACHE_VERSION = 'v2';
+const CACHE_NAME = `${CACHE_PREFIX}${CACHE_VERSION}`;
 
 const PRECACHE_URLS = [
   './',
@@ -23,6 +24,7 @@ const PRECACHE_URLS = [
 function isCacheableStaticRequest(request, url) {
   if (request.method !== 'GET') return false;
   if (url.origin !== self.location.origin) return false;
+  if (url.pathname.endsWith('/sw.js')) return false;
   if (url.pathname.includes('/api/')) return false;
   if (url.pathname.endsWith('/health')) return false;
   if (url.pathname === '/ws' || url.pathname.endsWith('/ws') || url.pathname.includes('/ws/')) {
@@ -38,6 +40,12 @@ self.addEventListener('install', (event) => {
       .then((cache) => cache.addAll(PRECACHE_URLS))
       .then(() => self.skipWaiting()),
   );
+});
+
+self.addEventListener('message', (event) => {
+  if (event?.data?.type === 'SKIP_WAITING') {
+    self.skipWaiting();
+  }
 });
 
 self.addEventListener('activate', (event) => {

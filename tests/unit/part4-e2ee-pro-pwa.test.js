@@ -272,4 +272,101 @@ describe('Part 4 — E2E Export Selector & Global PWA Compliance', () => {
     expect(html).not.toContain("'unsafe-inline'");
     expect(html).not.toContain("'unsafe-eval'");
   });
+
+  it('auto-activates updated SW with skipWaiting, clients.claim, stale cache pruning, and controllerchange handling', async () => {
+    const swSrc = fs.readFileSync(path.join(ROOT, 'public/sw.js'), 'utf8');
+    const listeners = {};
+    const deletedCaches = [];
+    const storedCaches = new Map([
+      ['nym-board-shell-v1', new Set(['./old.js'])],
+      ['nym-board-shell-old-build', new Set(['./stale.js'])],
+      ['unrelated-app-cache', new Set(['./keep.js'])],
+    ]);
+    let skipWaitingCalled = 0;
+    let clientsClaimCalled = 0;
+
+    const mockCaches = {
+      async open(name) {
+        if (!storedCaches.has(name)) storedCaches.set(name, new Set());
+        return {
+          async addAll(urls) {
+            for (const u of urls) storedCaches.get(name).add(u);
+          },
+          async put(req) {
+            storedCaches.get(name).add(String(req));
+          },
+        };
+      },
+      async keys() {
+        return Array.from(storedCaches.keys());
+      },
+      async delete(name) {
+        deletedCaches.push(name);
+        return storedCaches.delete(name);
+      },
+      async match() {
+        return undefined;
+      },
+    };
+
+    const mockSelf = {
+      location: { origin: 'https://nym-board.pages.dev' },
+      addEventListener(type, fn) {
+        listeners[type] = fn;
+      },
+      skipWaiting() {
+        skipWaitingCalled += 1;
+        return Promise.resolve();
+      },
+      clients: {
+        claim() {
+          clientsClaimCalled += 1;
+          return Promise.resolve();
+        },
+      },
+    };
+
+    const fn = new Function('self', 'caches', 'fetch', swSrc);
+    fn(mockSelf, mockCaches, () => Promise.resolve({ ok: true, type: 'basic', clone: () => ({}) }));
+
+    const runWaitUntil = async (eventName, extra = {}) => {
+      const promises = [];
+      listeners[eventName]?.({
+        ...extra,
+        waitUntil(p) {
+          promises.push(p);
+        },
+      });
+      await Promise.all(promises);
+    };
+
+    await runWaitUntil('install');
+    expect(skipWaitingCalled).toBe(1);
+
+    await runWaitUntil('activate');
+    expect(clientsClaimCalled).toBe(1);
+    expect(deletedCaches.sort()).toEqual(['nym-board-shell-old-build', 'nym-board-shell-v1']);
+    expect(storedCaches.has('unrelated-app-cache')).toBe(true);
+    expect(storedCaches.has('nym-board-shell-v2')).toBe(true);
+
+    // SKIP_WAITING message triggers skipWaiting defensively
+    listeners.message?.({ data: { type: 'SKIP_WAITING' } });
+    expect(skipWaitingCalled).toBe(2);
+
+    // Verify fetch handler never intercepts sw.js itself
+    let responded = false;
+    listeners.fetch?.({
+      request: { method: 'GET', mode: 'cors', url: 'https://nym-board.pages.dev/sw.js' },
+      respondWith() {
+        responded = true;
+      },
+    });
+    expect(responded).toBe(false);
+
+    // Verify main.js registers with updateViaCache: 'none' and cleans up controllerchange listener
+    const mainSrc = fs.readFileSync(path.join(ROOT, 'src/app/main.js'), 'utf8');
+    expect(mainSrc).toContain("updateViaCache: 'none'");
+    expect(mainSrc).toContain("addEventListener('controllerchange'");
+    expect(mainSrc).toContain("removeEventListener('controllerchange'");
+  });
 });
