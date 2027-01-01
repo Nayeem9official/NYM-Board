@@ -9,22 +9,120 @@ export class StorageError extends Error {
   }
 }
 
-export function normalizeStorageError(error, fallbackMessage = 'Local storage operation failed.') {
+export function cloneUint8Array(input) {
+  if (!input) {
+    return null;
+  }
+  if (input instanceof Uint8Array) {
+    const copy = new Uint8Array(input.byteLength);
+    copy.set(new Uint8Array(input.buffer, input.byteOffset, input.byteLength));
+    return copy;
+  }
+  if (ArrayBuffer.isView(input)) {
+    const copy = new Uint8Array(input.byteLength);
+    copy.set(new Uint8Array(input.buffer, input.byteOffset, input.byteLength));
+    return copy;
+  }
+  if (input instanceof ArrayBuffer) {
+    return new Uint8Array(input.slice(0));
+  }
+  return null;
+}
+
+export function formatStorageErrorMessage(error) {
+  if (!error) {
+    return 'Unable to save to local browser storage (Unknown error)';
+  }
+
+  if (typeof error === 'string') {
+    const trimmed = error.trim();
+    if (
+      trimmed === 'Storage full — free up device space or export old boards to JSON.' ||
+      trimmed === 'Browser storage is blocked (check Private/Incognito mode or site cookie permissions).'
+    ) {
+      return trimmed;
+    }
+    if (trimmed.startsWith('Unable to save to local browser storage (')) {
+      return trimmed;
+    }
+    if (trimmed === 'QuotaExceededError') {
+      return 'Storage full — free up device space or export old boards to JSON.';
+    }
+    if (trimmed === 'SecurityError' || trimmed === 'InvalidStateError') {
+      return 'Browser storage is blocked (check Private/Incognito mode or site cookie permissions).';
+    }
+    if (trimmed === 'Unable to save to local browser storage.') {
+      return 'Unable to save to local browser storage (Unknown error)';
+    }
+    return `Unable to save to local browser storage (${trimmed || 'Unknown error'})`;
+  }
+
+  const root = error?.cause || error;
+  const errorName = root?.name || error?.name || '';
+
+  if (
+    errorName === 'QuotaExceededError' ||
+    root?.code === 22 ||
+    root?.code === 1014 ||
+    error?.code === 'QUOTA_EXCEEDED'
+  ) {
+    return 'Storage full — free up device space or export old boards to JSON.';
+  }
+
+  if (
+    errorName === 'SecurityError' ||
+    errorName === 'InvalidStateError' ||
+    error?.code === 'UNAVAILABLE'
+  ) {
+    return 'Browser storage is blocked (check Private/Incognito mode or site cookie permissions).';
+  }
+
+  const displayName = errorName || 'Unknown error';
+  return `Unable to save to local browser storage (${displayName})`;
+}
+
+export function normalizeStorageError(error, fallbackMessage = '') {
   if (error instanceof StorageError) {
     return error;
   }
-  const errorName = error?.name || '';
-  if (errorName === 'QuotaExceededError' || error?.code === 22 || error?.code === 1014) {
+  const root = error?.cause || error;
+  const errorName = root?.name || error?.name || '';
+  if (errorName === 'QuotaExceededError' || root?.code === 22 || root?.code === 1014) {
     return new StorageError(
       'QUOTA_EXCEEDED',
-      'Browser storage quota exceeded. Export boards to JSON and delete unused boards to free space.',
+      'Storage full — free up device space or export old boards to JSON.',
       error,
     );
   }
   if (errorName === 'SecurityError' || errorName === 'InvalidStateError') {
-    return new StorageError('UNAVAILABLE', 'IndexedDB is unavailable in this browser context.', error);
+    return new StorageError(
+      'UNAVAILABLE',
+      'Browser storage is blocked (check Private/Incognito mode or site cookie permissions).',
+      error,
+    );
   }
-  return new StorageError('TRANSACTION_ERROR', error?.message || fallbackMessage, error);
+  const message = fallbackMessage || `Unable to save to local browser storage (${errorName || 'Unknown error'})`;
+  return new StorageError('TRANSACTION_ERROR', message, error);
+}
+
+export async function requestPersistentStorage() {
+  try {
+    if (
+      typeof navigator !== 'undefined' &&
+      navigator.storage &&
+      typeof navigator.storage.persist === 'function'
+    ) {
+      let isPersisted = false;
+      if (typeof navigator.storage.persisted === 'function') {
+        isPersisted = await navigator.storage.persisted().catch(() => false);
+      }
+      if (!isPersisted) {
+        await navigator.storage.persist().catch(() => false);
+      }
+    }
+  } catch {
+    // Non-fatal: Storage persistence request is an enhancement for mobile eviction protection.
+  }
 }
 
 /**
@@ -88,7 +186,7 @@ export class IndexedDBService {
 
     if (!this.isSupported()) {
       return Promise.reject(
-        new StorageError('UNAVAILABLE', 'IndexedDB is not supported in this environment.'),
+        new StorageError('UNAVAILABLE', 'Browser storage is blocked (check Private/Incognito mode or site cookie permissions).'),
       );
     }
 
@@ -139,6 +237,7 @@ export class IndexedDBService {
           this.close();
         };
 
+        requestPersistentStorage().catch(() => {});
         resolve(db);
       };
     });
@@ -146,14 +245,44 @@ export class IndexedDBService {
     return this._openPromise;
   }
 
-  async _execRequest(storeName, mode, createRequest) {
-    const db = await this.open();
+  async _execRequest(storeName, mode, createRequest, isRetry = false) {
+    let db;
+    try {
+      db = await this.open();
+    } catch (err) {
+      throw normalizeStorageError(err);
+    }
+
     return new Promise((resolve, reject) => {
       let tx;
       let settled = false;
-      const finishError = (err) => {
+      const finishError = async (err) => {
         if (settled) return;
         settled = true;
+
+        const root = err?.cause || err;
+        const errName = root?.name || err?.name || '';
+        // If the database connection was closed or invalidated (e.g. mobile tab suspension/backgrounding),
+        // reset the cached DB connection and retry once with a fresh connection.
+        if (
+          !isRetry &&
+          (errName === 'InvalidStateError' ||
+            errName === 'TransactionInactiveError' ||
+            root?.message?.includes('closing') ||
+            root?.message?.includes('closed'))
+        ) {
+          this._db = null;
+          this._openPromise = null;
+          try {
+            const retryResult = await this._execRequest(storeName, mode, createRequest, true);
+            resolve(retryResult);
+            return;
+          } catch (retryErr) {
+            reject(normalizeStorageError(retryErr));
+            return;
+          }
+        }
+
         reject(normalizeStorageError(err));
       };
 
@@ -167,7 +296,7 @@ export class IndexedDBService {
           result = request.result;
         };
         request.onerror = () => {
-          finishError(request.error);
+          finishError(request.error || new Error('IndexedDB request failed.'));
         };
         tx.oncomplete = () => {
           if (settled) return;
@@ -199,7 +328,21 @@ export class IndexedDBService {
   }
 
   put(storeName, record) {
-    return this._execRequest(storeName, 'readwrite', (store) => store.put(record));
+    if (!record || typeof record !== 'object') {
+      return this._execRequest(storeName, 'readwrite', (store) => store.put(record));
+    }
+    // Cleanly clone binary buffers (yjsState, bytes) so structured clone never fails with DataCloneError
+    let safeRecord = record;
+    if (record.yjsState || record.bytes) {
+      safeRecord = { ...record };
+      if (record.yjsState) {
+        safeRecord.yjsState = cloneUint8Array(record.yjsState);
+      }
+      if (record.bytes) {
+        safeRecord.bytes = cloneUint8Array(record.bytes);
+      }
+    }
+    return this._execRequest(storeName, 'readwrite', (store) => store.put(safeRecord));
   }
 
   delete(storeName, key) {
@@ -210,32 +353,60 @@ export class IndexedDBService {
     if (!Array.isArray(keys) || keys.length === 0) {
       return;
     }
-    const db = await this.open();
-    return new Promise((resolve, reject) => {
-      let settled = false;
-      const finishError = (err) => {
-        if (settled) return;
-        settled = true;
-        reject(normalizeStorageError(err));
-      };
-
+    const execute = async (isRetry = false) => {
+      let db;
       try {
-        const tx = db.transaction([storeName], 'readwrite');
-        const store = tx.objectStore(storeName);
-        for (const key of keys) {
-          store.delete(key);
-        }
-        tx.oncomplete = () => {
+        db = await this.open();
+      } catch (err) {
+        throw normalizeStorageError(err);
+      }
+      return new Promise((resolve, reject) => {
+        let settled = false;
+        const finishError = async (err) => {
           if (settled) return;
           settled = true;
-          resolve();
+          const root = err?.cause || err;
+          const errName = root?.name || err?.name || '';
+          if (
+            !isRetry &&
+            (errName === 'InvalidStateError' ||
+              errName === 'TransactionInactiveError' ||
+              root?.message?.includes('closing') ||
+              root?.message?.includes('closed'))
+          ) {
+            this._db = null;
+            this._openPromise = null;
+            try {
+              await execute(true);
+              resolve();
+              return;
+            } catch (retryErr) {
+              reject(normalizeStorageError(retryErr));
+              return;
+            }
+          }
+          reject(normalizeStorageError(err));
         };
-        tx.onabort = () => finishError(tx.error || new Error('IndexedDB delete transaction aborted.'));
-        tx.onerror = () => finishError(tx.error || new Error('IndexedDB delete transaction failed.'));
-      } catch (error) {
-        finishError(error);
-      }
-    });
+
+        try {
+          const tx = db.transaction([storeName], 'readwrite');
+          const store = tx.objectStore(storeName);
+          for (const key of keys) {
+            store.delete(key);
+          }
+          tx.oncomplete = () => {
+            if (settled) return;
+            settled = true;
+            resolve();
+          };
+          tx.onabort = () => finishError(tx.error || new Error('IndexedDB delete transaction aborted.'));
+          tx.onerror = () => finishError(tx.error || new Error('IndexedDB delete transaction failed.'));
+        } catch (error) {
+          finishError(error);
+        }
+      });
+    };
+    return execute();
   }
 
   close() {

@@ -8,7 +8,12 @@ import {
   sanitizeBoardTitle,
 } from '../utils/validation.js';
 import { STORAGE_CONFIG } from './storage-constants.js';
-import { IndexedDBService, normalizeStorageError } from './indexeddb-service.js';
+import {
+  IndexedDBService,
+  normalizeStorageError,
+  cloneUint8Array,
+  requestPersistentStorage,
+} from './indexeddb-service.js';
 import {
   serializeBoardDocument,
   validateStoredRecord,
@@ -92,12 +97,13 @@ export class PersistenceAdapter {
   async initialize() {
     if (!this.db.isSupported()) {
       this._setStatus('unavailable', {
-        error: 'Local IndexedDB storage is unavailable in this browser.',
+        error: 'Browser storage is blocked (check Private/Incognito mode or site cookie permissions).',
       });
       return false;
     }
 
     try {
+      await requestPersistentStorage().catch(() => {});
       await this.db.open();
       this._setStatus('saved', { error: null });
       return true;
@@ -186,11 +192,12 @@ export class PersistenceAdapter {
 
   _captureSnapshot(docStore, revision) {
     const now = Date.now();
+    const rawState = docStore.encodeState();
     return serializeBoardDocument({
       id: docStore.roomId,
       title: docStore.getTitle(DEFAULT_BOARD_TITLE),
       objects: docStore.getAllObjects(),
-      yjsState: docStore.encodeState(),
+      yjsState: cloneUint8Array(rawState),
       revision: Math.max(1, revision),
       createdAt: this._boardCreatedAt,
       updatedAt: now,
@@ -238,6 +245,8 @@ export class PersistenceAdapter {
   async _storeRecoverySnapshot(record) {
     const snapshotRecord = {
       ...record,
+      objects: Array.isArray(record.objects) ? record.objects.slice() : [],
+      yjsState: cloneUint8Array(record.yjsState),
       snapshotId: `${record.id}:${record.revision}:${record.updatedAt}`,
       boardId: record.id,
     };
@@ -514,7 +523,7 @@ export class PersistenceAdapter {
       hash: computedHash,
       mimeType: cleanMime,
       byteLength: bytes.byteLength,
-      bytes: new Uint8Array(bytes),
+      bytes: cloneUint8Array(bytes) || new Uint8Array(bytes),
       createdAt: Number.isFinite(createdAt) ? createdAt : Date.now(),
     };
     await this.db.put(STORAGE_CONFIG.stores.assets, record);

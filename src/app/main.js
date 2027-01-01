@@ -41,6 +41,10 @@ import {
   isValidAesKeyBase64Url,
 } from '../utils/crypto.js';
 import { PersistenceAdapter } from '../storage/persistence-adapter.js';
+import {
+  requestPersistentStorage,
+  formatStorageErrorMessage,
+} from '../storage/indexeddb-service.js';
 import { InteractionController } from '../tools/interaction-controller.js';
 import { SHORTCUT_TO_TOOL, TOOLS } from '../tools/tool-constants.js';
 import { WorkspaceShell } from '../ui/workspace-shell.js';
@@ -109,6 +113,9 @@ function bootstrap() {
     throw new Error('NYM Board root element (#app) was not found.');
   }
 
+  // Safely request persistent storage on mobile / desktop browsers to protect against eviction
+  requestPersistentStorage().catch(() => {});
+
   const hashInfo = parseRoomSecurityFromHash();
   const initialRoomId = hashInfo.roomId || getRoomIdFromLocalStorage() || createRoomId();
   let activeSecurityParams = hashInfo.securityParams;
@@ -152,7 +159,7 @@ function bootstrap() {
     onStatusChange(statusInfo) {
       appState.update({
         saveStatus: statusInfo.status,
-        saveError: statusInfo.error,
+        saveError: statusInfo.error ? formatStorageErrorMessage(statusInfo.error) : null,
         lastSavedAt: statusInfo.lastSavedAt,
       });
     },
@@ -969,7 +976,9 @@ function bootstrap() {
           await refreshBoardsList();
           shell.showToast('Saved locally');
         } catch {
-          shell.showToast(appState.get('saveError') || 'Save failed — export JSON to back up');
+          shell.showToast(
+            formatStorageErrorMessage(appState.get('saveError')) || 'Save failed — export JSON to back up',
+          );
         }
       },
       onCopyRoomLink() {

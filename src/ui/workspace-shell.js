@@ -12,6 +12,7 @@ import { COLLABORATOR_COLORS } from '../collaboration/awareness.js';
 import { el, clearChildren } from '../utils/dom.js';
 import { createIcon } from './icons.js';
 import { DialogFocusController } from './dialog-focus.js';
+import { formatStorageErrorMessage } from '../storage/indexeddb-service.js';
 import brandMarkUrl from '../../assets/icons/nym-board-mark.svg';
 
 const ALLOWLISTED_SWATCH_COLORS = new Set([...STROKE_PALETTE, ...FILL_PALETTE]);
@@ -2017,14 +2018,15 @@ export class WorkspaceShell {
       unavailable: 'Storage unavailable',
     };
     this.saveStatusLabel.textContent = statusMap[saveStatus] || 'Local';
-    this.saveStatusBtn.title = state.saveError
-      ? `${statusMap[saveStatus]}: ${state.saveError}`
+    const formattedError = state.saveError ? formatStorageErrorMessage(state.saveError) : '';
+    this.saveStatusBtn.title = formattedError
+      ? `${statusMap[saveStatus]}: ${formattedError}`
       : state.lastSavedAt
         ? `Last saved locally at ${this._formatTimestamp(state.lastSavedAt)}`
         : 'Saved locally in this browser (IndexedDB)';
 
     this.boardsErrorBanner.hidden = !(state.saveStatus === 'error' || state.saveStatus === 'unavailable');
-    this.boardsErrorText.textContent = state.saveError || 'Unable to save to local browser storage.';
+    this.boardsErrorText.textContent = formattedError || formatStorageErrorMessage(state.saveError);
 
     this.roomModalBackdrop.hidden = !state.roomModalOpen;
     this.roomIdInput.value = state.roomId;
