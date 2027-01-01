@@ -19,6 +19,7 @@ import {
   importJsonIntoDocStore,
 } from '../canvas/exporter.js';
 import { createBoardObject, OBJECT_TYPES } from '../objects/document-schema.js';
+import { instantiateTemplate } from '../templates/presets.js';
 import { prepareImageBlobForBoard } from '../utils/image-import.js';
 import { DocStore } from '../collaboration/doc-store.js';
 import { CollabSession } from '../collaboration/collab-session.js';
@@ -820,6 +821,44 @@ function bootstrap() {
       },
       onToggleLockSelected() {
         toggleLockSelectedObjects();
+      },
+      onToggleTemplatesModal(open) {
+        if (open && docStore.isReadOnly()) {
+          notifyReadOnlyBlocked();
+          return;
+        }
+        appState.update({
+          templatesModalOpen: Boolean(open),
+          boardsModalOpen: open ? false : appState.get('boardsModalOpen'),
+          roomModalOpen: open ? false : appState.get('roomModalOpen'),
+          shortcutsModalOpen: open ? false : appState.get('shortcutsModalOpen'),
+          exportMenuOpen: false,
+        });
+      },
+      onInsertTemplate(templateId) {
+        if (docStore.isReadOnly()) {
+          notifyReadOnlyBlocked();
+          return;
+        }
+        const center = viewport.screenToWorld(renderer.width / 2, renderer.height / 2);
+        const result = instantiateTemplate(templateId, {
+          centerX: center.x,
+          centerY: center.y,
+        });
+        if (!result || result.objects.length === 0) {
+          shell.showToast('Unable to load selected template');
+          return;
+        }
+        docStore.addObjects(result.objects);
+        const nextIds = result.objects.map((obj) => obj.id);
+        appState.update({
+          templatesModalOpen: false,
+          activeTool: TOOLS.SELECT,
+          selectedIds: nextIds,
+        });
+        renderer.setOverlay({ selectedIds: nextIds, hoveredObject: null });
+        renderer.requestRender();
+        shell.showToast(`Inserted ${result.preset.title} template`);
       },
       onGroupSelected() {
         groupSelectedObjects();
@@ -1992,6 +2031,10 @@ function bootstrap() {
       }
       if (appState.get('boardsModalOpen')) {
         appState.update({ boardsModalOpen: false });
+        return;
+      }
+      if (appState.get('templatesModalOpen')) {
+        appState.update({ templatesModalOpen: false });
         return;
       }
       if (appState.get('shortcutsModalOpen')) {

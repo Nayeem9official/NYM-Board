@@ -10,6 +10,7 @@ import { TOOL_DEFINITIONS } from '../tools/tool-constants.js';
 import { sanitizeBoardTitle, normalizeRoomId, isValidColor } from '../utils/validation.js';
 import { COLLABORATOR_COLORS } from '../collaboration/awareness.js';
 import { el, clearChildren } from '../utils/dom.js';
+import { TEMPLATE_PRESETS } from '../templates/presets.js';
 import { createIcon } from './icons.js';
 import { DialogFocusController } from './dialog-focus.js';
 import { formatStorageErrorMessage } from '../storage/indexeddb-service.js';
@@ -336,6 +337,20 @@ export class WorkspaceShell {
       [createIcon('share'), el('span', { text: 'Room' })],
     );
 
+    this.templatesBtn = el(
+      'button',
+      {
+        className: 'templates-btn',
+        attrs: {
+          type: 'button',
+          title: 'Insert diagram template',
+          'aria-label': 'Open templates library',
+        },
+        events: { click: () => this.callbacks.onToggleTemplatesModal?.(true) },
+      },
+      [createIcon('templates'), el('span', { className: 'templates-btn__label', text: 'Templates' })],
+    );
+
     this.presentBtn = el(
       'button',
       {
@@ -380,6 +395,7 @@ export class WorkspaceShell {
         this.saveStatusBtn,
         this.roomBadge,
         this.installAppBtn,
+        this.templatesBtn,
         this.presentBtn,
         this.inspectorToggleBtn,
         el('div', { className: 'menu-anchor' }, [
@@ -459,6 +475,15 @@ export class WorkspaceShell {
           events: { click: () => this.callbacks.onSelectTool('rect') },
         },
         [el('span', { text: 'Shape' }), el('kbd', { className: 'kbd', text: 'R' })],
+      ),
+      el(
+        'button',
+        {
+          className: 'hint-btn',
+          attrs: { type: 'button' },
+          events: { click: () => this.callbacks.onToggleTemplatesModal?.(true) },
+        },
+        [createIcon('templates'), el('span', { text: 'Templates' })],
       ),
     ];
 
@@ -650,6 +675,7 @@ export class WorkspaceShell {
     // Modals
     this.roomModalBackdrop = this._buildRoomModal();
     this.boardsModalBackdrop = this._buildBoardsModal();
+    this.templatesModalBackdrop = this._buildTemplatesModal();
     this.shortcutsModalBackdrop = this._buildShortcutsModal();
 
     // Presentation Mode Floating Navigation Bar
@@ -754,9 +780,105 @@ export class WorkspaceShell {
       this.followBanner,
       this.roomModalBackdrop,
       this.boardsModalBackdrop,
+      this.templatesModalBackdrop,
       this.shortcutsModalBackdrop,
       this.toastRegion,
     );
+  }
+
+  _buildTemplatePreviewSvg(primitives) {
+    const svgNs = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(svgNs, 'svg');
+    svg.setAttribute('viewBox', '0 0 120 72');
+    svg.setAttribute('class', 'template-card__preview');
+    svg.setAttribute('aria-hidden', 'true');
+    for (const [tag, attrs] of primitives || []) {
+      const node = document.createElementNS(svgNs, tag);
+      for (const [k, v] of Object.entries(attrs)) {
+        node.setAttribute(k, String(v));
+      }
+      svg.appendChild(node);
+    }
+    return svg;
+  }
+
+  _buildTemplatesModal() {
+    const grid = el('div', { className: 'templates-grid', attrs: { role: 'list' } });
+    for (const tpl of TEMPLATE_PRESETS) {
+      grid.append(
+        el(
+          'button',
+          {
+            className: 'template-card',
+            attrs: {
+              type: 'button',
+              role: 'listitem',
+              'aria-label': `Insert ${tpl.title} template`,
+            },
+            dataset: { templateId: tpl.id },
+            events: {
+              click: () => this.callbacks.onInsertTemplate?.(tpl.id),
+            },
+          },
+          [
+            this._buildTemplatePreviewSvg(tpl.preview),
+            el('div', { className: 'template-card__meta' }, [
+              el('span', { className: 'template-card__title', text: tpl.title }),
+              el('span', { className: 'template-card__category', text: tpl.category }),
+            ]),
+            el('p', { className: 'template-card__desc', text: tpl.description }),
+          ],
+        ),
+      );
+    }
+
+    const backdrop = el(
+      'div',
+      {
+        className: 'modal-backdrop',
+        attrs: {
+          hidden: true,
+          role: 'dialog',
+          'aria-modal': 'true',
+          'aria-labelledby': 'templates-modal-title',
+        },
+        events: {
+          click: (event) => {
+            if (event.target === backdrop) {
+              this.callbacks.onToggleTemplatesModal?.(false);
+            }
+          },
+        },
+      },
+      [
+        el('div', { className: 'modal modal--wide' }, [
+          el('div', { className: 'modal__header' }, [
+            el('div', {}, [
+              el('h2', {
+                className: 'modal__title',
+                id: 'templates-modal-title',
+                text: 'Templates Library',
+              }),
+              el('p', {
+                className: 'modal__subtitle',
+                text: 'Offline-ready diagram presets — inserted at the center of your view in one undo step.',
+              }),
+            ]),
+            el(
+              'button',
+              {
+                className: 'btn btn--ghost btn--icon',
+                attrs: { type: 'button', 'aria-label': 'Close templates dialog' },
+                events: { click: () => this.callbacks.onToggleTemplatesModal?.(false) },
+              },
+              [createIcon('close')],
+            ),
+          ]),
+          el('div', { className: 'modal__body' }, [grid]),
+        ]),
+      ],
+    );
+    return backdrop;
   }
 
   _buildSelectionBar() {
@@ -2127,6 +2249,9 @@ export class WorkspaceShell {
     this.clearBoardBtn.classList.toggle('btn--danger', this._confirmClearBoard);
     this.clearBoardBtn.classList.toggle('btn--ghost', !this._confirmClearBoard);
 
+    if (this.templatesBtn) {
+      this.templatesBtn.disabled = isReadOnly;
+    }
     for (const btn of this._emptyEditHints) {
       btn.disabled = isReadOnly;
     }
@@ -2171,6 +2296,9 @@ export class WorkspaceShell {
     this._syncRoomModalDetails(state);
 
     this.boardsModalBackdrop.hidden = !state.boardsModalOpen;
+    if (this.templatesModalBackdrop) {
+      this.templatesModalBackdrop.hidden = !state.templatesModalOpen;
+    }
     this.shortcutsModalBackdrop.hidden = !state.shortcutsModalOpen;
 
     if (state.boardsModalOpen) {
@@ -2189,6 +2317,8 @@ export class WorkspaceShell {
     // Accessible focus trapping for the currently active modal
     if (state.boardsModalOpen) {
       this._focusController.activate(this.boardsModalBackdrop);
+    } else if (state.templatesModalOpen) {
+      this._focusController.activate(this.templatesModalBackdrop);
     } else if (state.roomModalOpen) {
       this._focusController.activate(this.roomModalBackdrop);
     } else if (state.shortcutsModalOpen) {

@@ -24,6 +24,7 @@ export class AppState extends EventTarget {
       exportBackground: 'solid',
       roomModalOpen: false,
       boardsModalOpen: false,
+      templatesModalOpen: false,
       shortcutsModalOpen: false,
       boards: [],
       boardsLoading: false,

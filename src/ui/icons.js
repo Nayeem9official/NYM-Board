@@ -234,6 +234,11 @@ const ICON_PATHS = Object.freeze({
     ['path', { d: 'M19.07 4.93a10 10 0 0 1 0 14.14' }],
     ['path', { d: 'M4.93 19.07a10 10 0 0 1 0-14.14' }],
   ],
+  templates: [
+    ['rect', { x: '3', y: '3', width: '18', height: '7', rx: '1.5' }],
+    ['rect', { x: '3', y: '14', width: '8', height: '7', rx: '1.5' }],
+    ['rect', { x: '14', y: '14', width: '7', height: '7', rx: '1.5' }],
+  ],
 });
 
 export function createIcon(name) {
