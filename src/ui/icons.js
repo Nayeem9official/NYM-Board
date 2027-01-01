@@ -212,6 +212,28 @@ const ICON_PATHS = Object.freeze({
     ['path', { d: 'M10 7h3a2 2 0 0 1 2 2v5' }],
     ['polyline', { points: '13 12 15 14 17 12' }],
   ],
+  group: [
+    ['rect', { x: '3', y: '3', width: '7', height: '7', rx: '1' }],
+    ['rect', { x: '14', y: '14', width: '7', height: '7', rx: '1' }],
+    ['rect', { x: '14', y: '3', width: '7', height: '7', rx: '1' }],
+    ['rect', { x: '3', y: '14', width: '7', height: '7', rx: '1' }],
+  ],
+  ungroup: [
+    ['rect', { x: '3', y: '3', width: '8', height: '8', rx: '1' }],
+    ['rect', { x: '13', y: '13', width: '8', height: '8', rx: '1' }],
+    ['line', { x1: '3', y1: '21', x2: '21', y2: '3', 'stroke-dasharray': '2 3' }],
+  ],
+  eye: [
+    ['path', { d: 'M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z' }],
+    ['circle', { cx: '12', cy: '12', r: '3' }],
+  ],
+  spotlight: [
+    ['circle', { cx: '12', cy: '12', r: '2.5' }],
+    ['path', { d: 'M16.24 7.76a6 6 0 0 1 0 8.49' }],
+    ['path', { d: 'M7.76 16.24a6 6 0 0 1 0-8.49' }],
+    ['path', { d: 'M19.07 4.93a10 10 0 0 1 0 14.14' }],
+    ['path', { d: 'M4.93 19.07a10 10 0 0 1 0-14.14' }],
+  ],
 });
 
 export function createIcon(name) {

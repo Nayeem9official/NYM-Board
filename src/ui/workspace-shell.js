@@ -711,6 +711,30 @@ export class WorkspaceShell {
       ],
     );
 
+    this.followBannerLabel = el('span', { text: '' });
+    this.followBannerStopBtn = el('button', {
+      className: 'follow-banner__stop',
+      attrs: { type: 'button', 'aria-label': 'Stop following' },
+      text: 'Stop',
+      events: {
+        click: () => {
+          if (this.appState.get('followingPeerId')) {
+            this.callbacks.onStopFollowing?.();
+          } else if (this.appState.get('isSpotlighting')) {
+            this.callbacks.onToggleSpotlight?.(false);
+          }
+        },
+      },
+    });
+    this.followBanner = el(
+      'div',
+      {
+        className: 'follow-banner',
+        attrs: { role: 'status', 'aria-live': 'polite', hidden: true },
+      },
+      [createIcon('eye'), this.followBannerLabel, this.followBannerStopBtn],
+    );
+
     // Toast Region
     this.toastRegion = el('div', {
       className: 'toast-region',
@@ -727,6 +751,7 @@ export class WorkspaceShell {
       this.minimap,
       bottomRight,
       this.presentationBar,
+      this.followBanner,
       this.roomModalBackdrop,
       this.boardsModalBackdrop,
       this.shortcutsModalBackdrop,
@@ -803,6 +828,32 @@ export class WorkspaceShell {
           },
           [createIcon('layersDown')],
         ),
+        (this.selGroupBtn = el(
+          'button',
+          {
+            className: 'sel-bar__btn',
+            attrs: {
+              type: 'button',
+              title: 'Group selected (Ctrl+G)',
+              'aria-label': 'Group selected',
+            },
+            events: { click: () => this.callbacks.onGroupSelected?.() },
+          },
+          [createIcon('group')],
+        )),
+        (this.selUngroupBtn = el(
+          'button',
+          {
+            className: 'sel-bar__btn',
+            attrs: {
+              type: 'button',
+              title: 'Ungroup selected (Ctrl+Shift+G)',
+              'aria-label': 'Ungroup selected',
+            },
+            events: { click: () => this.callbacks.onUngroupSelected?.() },
+          },
+          [createIcon('ungroup')],
+        )),
         (this.selLockBtn = el(
           'button',
           {
@@ -1046,6 +1097,20 @@ export class WorkspaceShell {
       this.roomKeyMismatchBox,
     );
 
+    this.spotlightToggleBtn = el(
+      'button',
+      {
+        className: 'spotlight-toggle-btn',
+        attrs: {
+          type: 'button',
+          'aria-pressed': 'false',
+          title: 'Broadcast your camera view so others follow you',
+        },
+        events: { click: () => this.callbacks.onToggleSpotlight?.() },
+      },
+      [createIcon('spotlight'), el('span', { text: 'Follow Me / Spotlight' })],
+    );
+
     this.roomParticipantsList = el('div', {
       className: 'participants-list',
       attrs: { role: 'list', 'aria-label': 'Active participants' },
@@ -1144,7 +1209,10 @@ export class WorkspaceShell {
           el('div', { className: 'modal__body' }, [
             this.roomStatusCard,
             el('div', { className: 'modal__field' }, [
-              el('span', { className: 'modal__label', text: 'Participants' }),
+              el('div', { className: 'participants-header' }, [
+                el('span', { className: 'modal__label', text: 'Participants' }),
+                this.spotlightToggleBtn,
+              ]),
               this.roomParticipantsList,
             ]),
             el('div', { className: 'modal__field' }, [
@@ -1561,6 +1629,8 @@ export class WorkspaceShell {
         items: [
           ['Undo', ['Ctrl', 'Z']],
           ['Redo', ['Ctrl', 'Y']],
+          ['Group', ['Ctrl', 'G']],
+          ['Ungroup', ['Ctrl', 'Shift', 'G']],
           ['Duplicate', ['Ctrl', 'D']],
           ['Paste Image', ['Ctrl', 'V']],
           ['Select All', ['Ctrl', 'A']],
@@ -1998,11 +2068,48 @@ export class WorkspaceShell {
 
     const selectedObjects = selectedIds.map((id) => this.docStore.getObject(id)).filter(Boolean);
     const allLocked = selectedObjects.length > 0 && selectedObjects.every((obj) => Boolean(obj.locked));
+    const uniqueGroupIds = new Set(selectedObjects.map((obj) => obj.groupId).filter(Boolean));
+    const hasGroupedSelection = uniqueGroupIds.size > 0;
+    const allShareSingleGroup =
+      selectedObjects.length >= 2 &&
+      uniqueGroupIds.size === 1 &&
+      selectedObjects.every((obj) => Boolean(obj.groupId));
+    const canGroup = !isReadOnly && !allLocked && selectedObjects.length >= 2 && !allShareSingleGroup;
+    const canUngroup = !isReadOnly && !allLocked && hasGroupedSelection;
+
+    this.selBarCount.textContent = allShareSingleGroup
+      ? `${selectedCount} grouped`
+      : selectedCount === 1
+        ? '1 selected'
+        : `${selectedCount} selected`;
+
+    if (this.selGroupBtn) {
+      this.selGroupBtn.disabled = !canGroup;
+    }
+    if (this.selUngroupBtn) {
+      this.selUngroupBtn.disabled = !canUngroup;
+    }
     if (this.selLockBtn) {
       this.selLockBtn.setAttribute('aria-pressed', String(allLocked));
       this.selLockBtn.title = allLocked ? 'Unlock selected object' : 'Lock selected object';
       clearChildren(this.selLockBtn);
       this.selLockBtn.append(createIcon(allLocked ? 'unlock' : 'lock'));
+    }
+
+    if (this.followBanner) {
+      if (state.followingPeerId) {
+        this.followBanner.hidden = false;
+        this.followBannerLabel.textContent = `Following ${state.followingPeerName || 'collaborator'} — pan or zoom to stop`;
+        this.followBannerStopBtn.textContent = 'Stop';
+        this.followBannerStopBtn.setAttribute('aria-label', 'Stop following');
+      } else if (state.isSpotlighting) {
+        this.followBanner.hidden = false;
+        this.followBannerLabel.textContent = 'Spotlight active — others follow your view';
+        this.followBannerStopBtn.textContent = 'Stop';
+        this.followBannerStopBtn.setAttribute('aria-label', 'Stop spotlight mode');
+      } else {
+        this.followBanner.hidden = true;
+      }
     }
 
     this.deleteSelectedBtn.disabled = isReadOnly || !hasSelection || allLocked;
@@ -2191,10 +2298,24 @@ export class WorkspaceShell {
       return;
     }
 
+    if (this.spotlightToggleBtn) {
+      const canSpotlight =
+        state.role !== 'viewer' &&
+        (state.hostKeyRegistered || !state.authRequired || Boolean(state.isSpotlighting));
+      this.spotlightToggleBtn.hidden = !canSpotlight;
+      this.spotlightToggleBtn.setAttribute('aria-pressed', String(Boolean(state.isSpotlighting)));
+    }
+
     const participants = state.participants || [];
-    const renderKey = participants
-      .map((p) => `${p.peerId}:${p.name}:${p.color}:${p.isLocal ? '1' : '0'}:${p.transport || ''}`)
-      .join('|');
+    const followingId = state.followingPeerId || '';
+    const renderKey = [
+      followingId,
+      state.isSpotlighting ? '1' : '0',
+      ...participants.map(
+        (p) =>
+          `${p.peerId}:${p.name}:${p.color}:${p.isLocal ? '1' : '0'}:${p.transport || ''}:${p.spotlight ? '1' : '0'}`,
+      ),
+    ].join('|');
     if (renderKey === this._participantsRenderKey) {
       return;
     }
@@ -2210,16 +2331,48 @@ export class WorkspaceShell {
       const candidateColor =
         isValidColor(peer.color) && peer.color !== 'transparent' ? peer.color.toLowerCase() : '#2563eb';
       const safeColor = ALLOWLISTED_PEER_COLORS.has(candidateColor) ? candidateColor : '#2563eb';
-      this.roomParticipantsList.append(
-        el('span', { className: 'participant-chip', attrs: { role: 'listitem' } }, [
-          el('span', {
-            className: 'participant-chip__dot',
-            attrs: { 'aria-hidden': 'true' },
-            dataset: { peerColor: safeColor },
+      const children = [
+        el('span', {
+          className: 'participant-chip__dot',
+          attrs: { 'aria-hidden': 'true' },
+          dataset: { peerColor: safeColor },
+        }),
+        el('span', { text: peer.name }),
+        el('span', { className: 'participant-chip__meta', text: meta }),
+      ];
+
+      if (peer.spotlight && !peer.isLocal) {
+        children.push(el('span', { className: 'participant-chip__spotlight', text: 'Live' }));
+      }
+
+      if (!peer.isLocal) {
+        const isFollowingThisPeer = followingId === peer.peerId;
+        children.push(
+          el('button', {
+            className: 'participant-chip__follow',
+            attrs: {
+              type: 'button',
+              'aria-pressed': String(isFollowingThisPeer),
+              'aria-label': isFollowingThisPeer
+                ? `Stop following ${peer.name}`
+                : `Follow ${peer.name}`,
+            },
+            text: isFollowingThisPeer ? 'Following' : 'Follow',
+            events: {
+              click: () => {
+                if (isFollowingThisPeer) {
+                  this.callbacks.onStopFollowing?.();
+                } else {
+                  this.callbacks.onFollowPeer?.(peer.peerId);
+                }
+              },
+            },
           }),
-          el('span', { text: peer.name }),
-          el('span', { className: 'participant-chip__meta', text: meta }),
-        ]),
+        );
+      }
+
+      this.roomParticipantsList.append(
+        el('span', { className: 'participant-chip', attrs: { role: 'listitem' } }, children),
       );
     }
   }

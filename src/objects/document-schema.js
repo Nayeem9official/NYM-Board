@@ -33,6 +33,9 @@ export function createBoardObject(type, props = {}) {
   if (props.locked === true) {
     base.locked = true;
   }
+  if (typeof props.groupId === 'string' && props.groupId.trim()) {
+    base.groupId = props.groupId.trim();
+  }
 
   let object;
   switch (type) {

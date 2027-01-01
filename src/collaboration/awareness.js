@@ -13,8 +13,28 @@ export const COLLABORATOR_COLORS = Object.freeze([
 ]);
 
 export const DEFAULT_CURSOR_THROTTLE_MS = 50;
+export const DEFAULT_VIEWPORT_THROTTLE_MS = 100;
 export const DEFAULT_PRESENCE_TIMEOUT_MS = 15000;
 export const DEFAULT_PRUNE_INTERVAL_MS = 3000;
+
+export function sanitizeViewport(viewport) {
+  if (!viewport || typeof viewport !== 'object') {
+    return null;
+  }
+  if (
+    !isFiniteNumber(viewport.x) ||
+    !isFiniteNumber(viewport.y) ||
+    !isFiniteNumber(viewport.zoom)
+  ) {
+    return null;
+  }
+  const zoom = Math.min(5.0, Math.max(0.1, viewport.zoom));
+  return {
+    x: Math.round(viewport.x * 10) / 10,
+    y: Math.round(viewport.y * 10) / 10,
+    zoom: Math.round(zoom * 1000) / 1000,
+  };
+}
 
 function pickCollaboratorColor(seed) {
   let hash = 0;
@@ -54,23 +74,30 @@ export class AwarenessStore {
   constructor({
     profile = null,
     cursorThrottleMs = DEFAULT_CURSOR_THROTTLE_MS,
+    viewportThrottleMs = DEFAULT_VIEWPORT_THROTTLE_MS,
     presenceTimeoutMs = DEFAULT_PRESENCE_TIMEOUT_MS,
     pruneIntervalMs = DEFAULT_PRUNE_INTERVAL_MS,
     onBroadcast = () => {},
   } = {}) {
     this.profile = createLocalProfile(profile || {});
     this.cursorThrottleMs = cursorThrottleMs;
+    this.viewportThrottleMs = viewportThrottleMs;
     this.presenceTimeoutMs = presenceTimeoutMs;
     this._onBroadcast = onBroadcast;
 
     this._localCursor = null;
     this._localLaser = false;
+    this._localViewport = null;
+    this._localSpotlight = false;
     this._remotePeers = new Map();
     this._listeners = new Set();
 
     this._lastSentAt = 0;
+    this._lastViewportSentAt = 0;
     this._throttleTimer = null;
+    this._viewportThrottleTimer = null;
     this._pendingCursorBroadcast = false;
+    this._pendingViewportBroadcast = false;
     this._destroyed = false;
 
     this._pruneTimer =
@@ -101,7 +128,12 @@ export class AwarenessStore {
 
   getSnapshot() {
     return {
-      local: { ...this.profile, cursor: this._localCursor ? { ...this._localCursor } : null },
+      local: {
+        ...this.profile,
+        cursor: this._localCursor ? { ...this._localCursor } : null,
+        viewport: this._localViewport ? { ...this._localViewport } : null,
+        spotlight: this._localSpotlight,
+      },
       remotePeers: this.getRemotePeers(),
       participants: this.getParticipants(),
     };
@@ -111,6 +143,8 @@ export class AwarenessStore {
     return Array.from(this._remotePeers.values()).map((peer) => ({
       ...peer,
       cursor: peer.cursor ? { ...peer.cursor } : null,
+      viewport: peer.viewport ? { ...peer.viewport } : null,
+      spotlight: Boolean(peer.spotlight),
     }));
   }
 
@@ -122,6 +156,8 @@ export class AwarenessStore {
         color: this.profile.color,
         isLocal: true,
         cursor: this._localCursor ? { ...this._localCursor } : null,
+        viewport: this._localViewport ? { ...this._localViewport } : null,
+        spotlight: this._localSpotlight,
         transport: 'local',
       },
       ...this.getRemotePeers().map((peer) => ({
@@ -131,11 +167,17 @@ export class AwarenessStore {
     ];
   }
 
-  buildPresencePayload(cursor = this._localCursor, laser = this._localLaser) {
+  buildPresencePayload(
+    cursor = this._localCursor,
+    laser = this._localLaser,
+    viewport = this._localViewport,
+    spotlight = this._localSpotlight,
+  ) {
     const validCursor =
       cursor && isFiniteNumber(cursor.x) && isFiniteNumber(cursor.y)
         ? { x: Math.round(cursor.x * 10) / 10, y: Math.round(cursor.y * 10) / 10 }
         : null;
+    const validViewport = sanitizeViewport(viewport);
 
     const payload = {
       peerId: this.profile.peerId,
@@ -146,6 +188,12 @@ export class AwarenessStore {
     };
     if (laser && validCursor) {
       payload.laser = true;
+    }
+    if (validViewport) {
+      payload.viewport = validViewport;
+    }
+    if (spotlight) {
+      payload.spotlight = true;
     }
     return payload;
   }
@@ -174,14 +222,73 @@ export class AwarenessStore {
     this._scheduleBroadcast(true);
   }
 
+  setLocalViewport(viewportState, { immediate = false } = {}) {
+    if (this._destroyed) {
+      return;
+    }
+    const clean = sanitizeViewport(viewportState);
+    if (!clean) {
+      return;
+    }
+    this._localViewport = clean;
+
+    const now = Date.now();
+    const elapsed = now - this._lastViewportSentAt;
+    if (immediate || elapsed >= this.viewportThrottleMs) {
+      this._clearViewportThrottleTimer();
+      this._pendingViewportBroadcast = false;
+      this._lastViewportSentAt = now;
+      this._lastSentAt = now;
+      this._onBroadcast(this.buildPresencePayload());
+      return;
+    }
+
+    this._pendingViewportBroadcast = true;
+    if (this._viewportThrottleTimer === null) {
+      this._viewportThrottleTimer = setTimeout(() => {
+        this._viewportThrottleTimer = null;
+        if (this._pendingViewportBroadcast && !this._destroyed) {
+          this._pendingViewportBroadcast = false;
+          const sentAt = Date.now();
+          this._lastViewportSentAt = sentAt;
+          this._lastSentAt = sentAt;
+          this._onBroadcast(this.buildPresencePayload());
+        }
+      }, Math.max(10, this.viewportThrottleMs - elapsed));
+    }
+  }
+
+  setLocalSpotlight(enabled) {
+    if (this._destroyed) {
+      return;
+    }
+    const next = Boolean(enabled);
+    if (this._localSpotlight === next) {
+      return;
+    }
+    this._localSpotlight = next;
+    this.broadcastNow();
+    this._emit();
+  }
+
+  isLocalSpotlight() {
+    return this._localSpotlight;
+  }
+
   broadcastNow() {
     if (this._destroyed) {
       return;
     }
     this._clearThrottleTimer();
+    this._clearViewportThrottleTimer();
     this._pendingCursorBroadcast = false;
-    this._lastSentAt = Date.now();
-    this._onBroadcast(this.buildPresencePayload(this._localCursor));
+    this._pendingViewportBroadcast = false;
+    const now = Date.now();
+    this._lastSentAt = now;
+    if (this._localViewport) {
+      this._lastViewportSentAt = now;
+    }
+    this._onBroadcast(this.buildPresencePayload());
   }
 
   _scheduleBroadcast(immediate) {
@@ -222,6 +329,7 @@ export class AwarenessStore {
         : null;
 
     const existing = this._remotePeers.get(peerId);
+    const incomingViewport = sanitizeViewport(payload.viewport);
     const nextEntry = {
       peerId,
       name: sanitizeDisplayName(payload.name, existing?.name || 'Collaborator'),
@@ -231,6 +339,8 @@ export class AwarenessStore {
           : existing?.color || pickCollaboratorColor(peerId),
       cursor,
       laser: Boolean(payload.laser && cursor),
+      viewport: incomingViewport || existing?.viewport || null,
+      spotlight: Boolean(payload.spotlight),
       transport: transport === 'webrtc' ? 'webrtc' : existing?.transport || transport,
       lastSeen: now,
     };
@@ -276,9 +386,17 @@ export class AwarenessStore {
     }
   }
 
+  _clearViewportThrottleTimer() {
+    if (this._viewportThrottleTimer !== null) {
+      clearTimeout(this._viewportThrottleTimer);
+      this._viewportThrottleTimer = null;
+    }
+  }
+
   destroy() {
     this._destroyed = true;
     this._clearThrottleTimer();
+    this._clearViewportThrottleTimer();
     if (this._pruneTimer !== null) {
       clearInterval(this._pruneTimer);
       this._pruneTimer = null;

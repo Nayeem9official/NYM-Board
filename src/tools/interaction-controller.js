@@ -106,6 +106,7 @@ export class InteractionController {
     this._gesture = null;
     this._hoveredId = null;
     this._hoveredQuickDir = null;
+    this._enteredGroupId = null;
 
     this._onPointerDown = this._handlePointerDown.bind(this);
     this._onPointerMove = this._handlePointerMove.bind(this);
@@ -457,23 +458,36 @@ export class InteractionController {
     const hitObj = hitTestTopObject(worldPt, this.docStore.getAllObjects(), this.viewport.zoom);
     if (hitObj) {
       const currentIds = this.appState.get('selectedIds') || [];
+      const groupActive = Boolean(hitObj.groupId) && this._enteredGroupId !== hitObj.groupId;
+      if (!hitObj.groupId || this._enteredGroupId !== hitObj.groupId) {
+        this._enteredGroupId = null;
+      }
+
+      const targetIds = groupActive
+        ? this.docStore.expandIdsWithGroups([hitObj.id])
+        : [hitObj.id];
       let nextIds = currentIds;
 
       if (event.shiftKey) {
-        if (currentIds.includes(hitObj.id)) {
-          nextIds = currentIds.filter((id) => id !== hitObj.id);
+        const allIncluded = targetIds.every((id) => currentIds.includes(id));
+        if (allIncluded) {
+          const removeSet = new Set(targetIds);
+          nextIds = currentIds.filter((id) => !removeSet.has(id));
         } else {
-          nextIds = [...currentIds, hitObj.id];
+          nextIds = Array.from(new Set([...currentIds, ...targetIds]));
         }
         this.appState.update({ selectedIds: nextIds });
         this.syncSelectionOverlay();
         return;
       }
 
-      if (!currentIds.includes(hitObj.id)) {
-        nextIds = [hitObj.id];
+      const targetAlreadySelected = targetIds.every((id) => currentIds.includes(id));
+      if (!targetAlreadySelected || (groupActive && currentIds.length < targetIds.length)) {
+        nextIds = targetIds;
         this.appState.update({ selectedIds: nextIds });
         this.syncSelectionOverlay();
+      } else if (!groupActive && currentIds.includes(hitObj.id)) {
+        nextIds = currentIds;
       }
 
       const moveOriginals = nextIds
@@ -497,7 +511,8 @@ export class InteractionController {
       return;
     }
 
-    // Clicked empty canvas -> clear or start marquee multi-selection
+    // Clicked empty canvas -> exit any active group focus and clear or start marquee multi-selection
+    this._enteredGroupId = null;
     if (!event.shiftKey) {
       this.appState.update({ selectedIds: [] });
     }
@@ -538,6 +553,7 @@ export class InteractionController {
       this.viewport.panBy(dx, dy);
       this._gesture.lastScreen = screenPt;
       this.renderer.requestRender();
+      this.callbacks.onViewportChanged();
       return;
     }
 
@@ -753,7 +769,8 @@ export class InteractionController {
         .getAllObjects()
         .filter((obj) => doesObjectIntersectMarquee(obj, marquee))
         .map((obj) => obj.id);
-      const merged = Array.from(new Set([...this._gesture.baseSelectedIds, ...hits]));
+      const expandedHits = this.docStore.expandIdsWithGroups(hits);
+      const merged = Array.from(new Set([...this._gesture.baseSelectedIds, ...expandedHits]));
       this.appState.update({ selectedIds: merged });
       this.renderer.setOverlay({ marquee, selectedIds: merged });
     }
@@ -1111,7 +1128,24 @@ export class InteractionController {
     const screenPt = this._getScreenPoint(event);
     const worldPt = this.viewport.screenToWorld(screenPt.x, screenPt.y);
     const hit = hitTestTopObject(worldPt, this.docStore.getAllObjects(), this.viewport.zoom);
-    if (hit && (hit.type === 'text' || hit.type === 'sticky' || hit.type === 'frame')) {
+    if (!hit) {
+      this._enteredGroupId = null;
+      return;
+    }
+    if (hit.groupId) {
+      const currentIds = this.appState.get('selectedIds') || [];
+      const alreadyFocusedChild =
+        this._enteredGroupId === hit.groupId &&
+        currentIds.length === 1 &&
+        currentIds[0] === hit.id;
+      if (!alreadyFocusedChild) {
+        this._enteredGroupId = hit.groupId;
+        this.appState.update({ selectedIds: [hit.id] });
+        this.syncSelectionOverlay();
+        return;
+      }
+    }
+    if (hit.type === 'text' || hit.type === 'sticky' || hit.type === 'frame') {
       if (hit.locked) {
         this.callbacks.onObjectLockedBlocked?.();
         return;

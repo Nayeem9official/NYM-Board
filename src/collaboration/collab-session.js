@@ -958,6 +958,18 @@ export class CollabSession {
     this.awareness.clearLocalCursor();
   }
 
+  setLocalViewport(viewportState, options) {
+    this.awareness.setLocalViewport(viewportState, options);
+  }
+
+  setLocalSpotlight(enabled) {
+    this.awareness.setLocalSpotlight(enabled);
+  }
+
+  isLocalSpotlight() {
+    return this.awareness.isLocalSpotlight();
+  }
+
   getParticipants() {
     return this.awareness.getParticipants();
   }
@@ -1030,6 +1042,7 @@ export class CollabSession {
       epoch: this.security.getCurrentEpoch(),
       isLockedDown: this.security.isLockedDown(),
       isEncrypted: this.docStore.isEncrypted(),
+      isSpotlighting: this.awareness.isLocalSpotlight(),
       serverKeyStatus: this.security.getServerKeyStatus(),
       serverKeyMismatch: this._serverKeyMismatch,
       serverKeyMismatchCanOverride: this._serverKeyMismatchCanOverride,

@@ -195,6 +195,22 @@ export function validateProtocolMessage(raw) {
     if (p.laser !== undefined && typeof p.laser !== 'boolean') {
       return { valid: false, reason: 'Invalid awareness laser flag.' };
     }
+    if (p.spotlight !== undefined && typeof p.spotlight !== 'boolean') {
+      return { valid: false, reason: 'Invalid awareness spotlight flag.' };
+    }
+    if (p.viewport !== undefined && p.viewport !== null) {
+      if (
+        typeof p.viewport !== 'object' ||
+        Array.isArray(p.viewport) ||
+        !isFiniteNumber(p.viewport.x) ||
+        !isFiniteNumber(p.viewport.y) ||
+        !isFiniteNumber(p.viewport.zoom) ||
+        p.viewport.zoom < 0.05 ||
+        p.viewport.zoom > 10
+      ) {
+        return { valid: false, reason: 'Invalid awareness viewport coordinates.' };
+      }
+    }
     return { valid: true, message: raw };
   }
 

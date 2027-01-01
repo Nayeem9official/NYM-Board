@@ -35,7 +35,12 @@ export const MAX_IMAGE_BASE64_LENGTH = 640 * 1024;
 export const MAX_IMAGE_DIMENSION = 4096;
 export const MAX_ASSET_BYTES = 2 * 1024 * 1024;
 export const ASSET_HASH_PATTERN = /^[a-f0-9]{64}$/;
+export const GROUP_ID_PATTERN = /^[a-zA-Z0-9_-]{3,80}$/;
 const BASE64_PATTERN = /^[A-Za-z0-9+/]*={0,2}$/;
+
+export function isValidGroupId(value) {
+  return typeof value === 'string' && GROUP_ID_PATTERN.test(value);
+}
 
 export function isValidAssetHash(value) {
   return typeof value === 'string' && ASSET_HASH_PATTERN.test(value);
@@ -148,6 +153,10 @@ export function validateBoardObject(candidate) {
 
   if (candidate.locked !== undefined && typeof candidate.locked !== 'boolean') {
     return { valid: false, reason: 'locked must be a boolean.' };
+  }
+
+  if (candidate.groupId !== undefined && candidate.groupId !== null && !isValidGroupId(candidate.groupId)) {
+    return { valid: false, reason: 'Invalid groupId.' };
   }
 
   if (candidate.type === 'pen') {
@@ -268,6 +277,10 @@ export function sanitizeBoardObject(obj) {
 
   if (obj.locked === true) {
     clean.locked = true;
+  }
+
+  if (isValidGroupId(obj.groupId)) {
+    clean.groupId = obj.groupId;
   }
 
   if (obj.type === 'pen') {

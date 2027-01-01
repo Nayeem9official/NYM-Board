@@ -68,6 +68,9 @@ export class AppState extends EventTarget {
       slideIndex: 0,
       slideTotal: 0,
       slideLabel: '',
+      followingPeerId: null,
+      followingPeerName: '',
+      isSpotlighting: false,
       collabError: null,
     };
   }

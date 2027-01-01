@@ -9,6 +9,7 @@ import { Viewport, ZOOM_STEP } from '../canvas/viewport.js';
 import { CanvasRenderer } from '../canvas/canvas-renderer.js';
 import { MinimapRenderer } from '../canvas/minimap-renderer.js';
 import { PresentationController } from '../canvas/presentation-controller.js';
+import { FollowController, viewportToWorldCenter } from '../canvas/follow-controller.js';
 import { imageCache } from '../canvas/image-cache.js';
 import {
   downloadDocumentJson,
@@ -179,6 +180,7 @@ function bootstrap() {
 
   let renderer;
   let minimap;
+  let followController = null;
   let interactions;
   let shell;
   let collab;
@@ -634,6 +636,38 @@ function bootstrap() {
     shell.showToast(nextLocked ? 'Object locked' : 'Object unlocked');
   }
 
+  function groupSelectedObjects() {
+    if (docStore.isReadOnly()) {
+      notifyReadOnlyBlocked();
+      return;
+    }
+    const selectedIds = appState.get('selectedIds') || [];
+    const result = docStore.groupObjects(selectedIds);
+    if (!result) {
+      shell.showToast('Select 2 or more unlocked objects to group');
+      return;
+    }
+    appState.update({ selectedIds: result.memberIds });
+    renderer.setOverlay({ selectedIds: result.memberIds });
+    shell.sync();
+    shell.showToast(`Grouped ${result.memberIds.length} objects`);
+  }
+
+  function ungroupSelectedObjects() {
+    if (docStore.isReadOnly()) {
+      notifyReadOnlyBlocked();
+      return;
+    }
+    const selectedIds = appState.get('selectedIds') || [];
+    const count = docStore.ungroupObjects(selectedIds);
+    if (count === 0) {
+      return;
+    }
+    renderer.requestRender();
+    shell.sync();
+    shell.showToast(`Ungrouped ${count} object${count === 1 ? '' : 's'}`);
+  }
+
   function duplicateSelectedObjects() {
     const selectedIds = appState.get('selectedIds') || [];
     if (selectedIds.length === 0) {
@@ -641,6 +675,7 @@ function bootstrap() {
     }
     const clones = [];
     const offset = 20;
+    const remappedGroupIds = new Map();
     for (const id of selectedIds) {
       const orig = docStore.getObject(id);
       if (!orig) continue;
@@ -652,6 +687,12 @@ function bootstrap() {
         createdAt: Date.now(),
         updatedAt: Date.now(),
       };
+      if (orig.groupId) {
+        if (!remappedGroupIds.has(orig.groupId)) {
+          remappedGroupIds.set(orig.groupId, createId('grp'));
+        }
+        copy.groupId = remappedGroupIds.get(orig.groupId);
+      }
       if (orig.type === 'line' || orig.type === 'arrow') {
         copy.x2 = orig.x2 + offset;
         copy.y2 = orig.y2 + offset;
@@ -667,6 +708,20 @@ function bootstrap() {
       renderer.setOverlay({ selectedIds: nextIds });
       shell.showToast(`Duplicated ${clones.length} object${clones.length === 1 ? '' : 's'}`);
     }
+  }
+
+  function broadcastLocalViewport({ immediate = false } = {}) {
+    if (!collab || !renderer) {
+      return;
+    }
+    const center = viewportToWorldCenter(viewport, renderer.width, renderer.height);
+    collab.setLocalViewport(center, { immediate });
+  }
+
+  function handleUserViewportChanged() {
+    followController?.handleUserInteraction();
+    positionInlineEditor();
+    broadcastLocalViewport();
   }
 
   shell = new WorkspaceShell({
@@ -765,6 +820,47 @@ function bootstrap() {
       },
       onToggleLockSelected() {
         toggleLockSelectedObjects();
+      },
+      onGroupSelected() {
+        groupSelectedObjects();
+      },
+      onUngroupSelected() {
+        ungroupSelectedObjects();
+      },
+      onFollowPeer(peerId) {
+        const peer = (collab?.getRemotePeers() || []).find((p) => p.peerId === peerId);
+        if (!peer) {
+          shell.showToast('Participant is no longer connected');
+          return;
+        }
+        if (collab?.isLocalSpotlight()) {
+          collab.setLocalSpotlight(false);
+          appState.update({ isSpotlighting: false });
+        }
+        followController?.startFollowing(peer.peerId, {
+          name: peer.name,
+          viewport: peer.viewport || null,
+          auto: false,
+        });
+        shell.showToast(`Following ${peer.name}`);
+      },
+      onStopFollowing() {
+        followController?.stopFollowing('manual');
+      },
+      onToggleSpotlight(forceValue) {
+        const current = Boolean(collab?.isLocalSpotlight());
+        const next = typeof forceValue === 'boolean' ? forceValue : !current;
+        if (next) {
+          followController?.stopFollowing('spotlight');
+          broadcastLocalViewport({ immediate: true });
+        }
+        collab?.setLocalSpotlight(next);
+        appState.update({ isSpotlighting: next });
+        shell.showToast(
+          next
+            ? 'Spotlight mode active — participants will follow your view'
+            : 'Spotlight mode ended',
+        );
       },
       onToggleMinimap() {
         const next = !appState.get('minimapOpen');
@@ -1383,14 +1479,14 @@ function bootstrap() {
         const centerY = renderer.height / 2;
         if (viewport.zoomAt(centerX, centerY, viewport.zoom * factor)) {
           appState.update({ zoom: viewport.zoom });
-          positionInlineEditor();
+          handleUserViewportChanged();
           renderer.requestRender();
         }
       },
       onResetView() {
         viewport.reset(renderer.width, renderer.height);
         appState.update({ zoom: viewport.zoom });
-        positionInlineEditor();
+        handleUserViewportChanged();
         renderer.requestRender();
       },
     },
@@ -1409,8 +1505,26 @@ function bootstrap() {
     docStore,
     getStageSize: () => ({ width: renderer.width, height: renderer.height }),
     onNavigate: () => {
+      handleUserViewportChanged();
+      renderer.requestRender();
+    },
+  });
+  followController = new FollowController({
+    viewport,
+    getStageSize: () => ({ width: renderer.width, height: renderer.height }),
+    onApplyViewport() {
+      appState.update({ zoom: viewport.zoom });
       positionInlineEditor();
       renderer.requestRender();
+    },
+    onStateChange({ peerId, peerName, reason }) {
+      appState.update({
+        followingPeerId: peerId,
+        followingPeerName: peerName || '',
+      });
+      if (reason === 'peer-left') {
+        shell.showToast('Stopped following — participant left the room');
+      }
     },
   });
   presentation = new PresentationController({
@@ -1425,6 +1539,9 @@ function bootstrap() {
         slideLabel: pState.label,
         zoom: viewport.zoom,
       });
+      if (pState.active) {
+        broadcastLocalViewport({ immediate: true });
+      }
     },
   });
   appState.update({ zoom: viewport.zoom });
@@ -1446,7 +1563,7 @@ function bootstrap() {
         commitTextEdit();
       },
       onViewportChanged() {
-        positionInlineEditor();
+        handleUserViewportChanged();
       },
       onPointerWorldMove(worldPt) {
         const isLaser = appState.get('activeTool') === TOOLS.LASER;
@@ -1500,6 +1617,7 @@ function bootstrap() {
         epoch: status.epoch || 1,
         isLockedDown: Boolean(status.isLockedDown),
         isReadOnly: nextReadOnly,
+        isSpotlighting: Boolean(status.isSpotlighting),
         serverKeyMismatch: Boolean(status.serverKeyMismatch),
         serverKeyMismatchCanOverride: Boolean(status.serverKeyMismatchCanOverride),
         pendingServerPublicKey: status.pendingServerPublicKey || '',
@@ -1544,6 +1662,7 @@ function bootstrap() {
           renderer.pushLaserPoint(peer.peerId, peer.cursor, '#ef4444');
         }
       }
+      followController?.updateRemotePeers(snapshot.remotePeers || []);
     },
     onRemoteSync() {
       const nextTitle = docStore.getTitle(DEFAULT_BOARD_TITLE);
@@ -1915,6 +2034,16 @@ function bootstrap() {
 
     const lowerKey = event.key.toLowerCase();
 
+    if ((event.ctrlKey || event.metaKey) && lowerKey === 'g') {
+      event.preventDefault();
+      if (event.shiftKey) {
+        ungroupSelectedObjects();
+      } else {
+        groupSelectedObjects();
+      }
+      return;
+    }
+
     if ((event.ctrlKey || event.metaKey) && lowerKey === 'd') {
       event.preventDefault();
       if (docStore.isReadOnly()) {
@@ -1972,7 +2101,7 @@ function bootstrap() {
       if (lowerKey === '0') {
         viewport.reset(renderer.width, renderer.height);
         appState.update({ zoom: viewport.zoom });
-        positionInlineEditor();
+        handleUserViewportChanged();
         renderer.requestRender();
         return;
       }
@@ -2038,6 +2167,7 @@ function bootstrap() {
     }
     collab?.destroy();
     persistence.destroy();
+    followController?.destroy();
     interactions.destroy();
     presentation?.destroy();
     minimap?.destroy();

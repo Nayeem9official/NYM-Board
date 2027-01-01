@@ -1,5 +1,6 @@
 import * as Y from 'yjs';
 import { validateBoardObject } from '../utils/validation.js';
+import { createId } from '../utils/ids.js';
 import {
   decryptAesGcm,
   encryptAesGcm,
@@ -132,6 +133,9 @@ export class DocStore {
       type: existing.type,
       updatedAt: Date.now(),
     };
+    if (updated.groupId === null || updated.groupId === undefined) {
+      delete updated.groupId;
+    }
     const check = validateBoardObject(updated);
     if (!check.valid) {
       throw new Error(`Cannot update object: ${check.reason}`);
@@ -183,6 +187,9 @@ export class DocStore {
         type: existing.type,
         updatedAt: Date.now(),
       };
+      if (updated.groupId === null || updated.groupId === undefined) {
+        delete updated.groupId;
+      }
       const check = validateBoardObject(updated);
       if (!check.valid) {
         throw new Error(`Cannot update object ${id}: ${check.reason}`);
@@ -332,6 +339,80 @@ export class DocStore {
       this.order.push(nextOrder);
     }, origin);
     return true;
+  }
+
+  getGroupMemberIds(groupId) {
+    if (!groupId || typeof groupId !== 'string') {
+      return [];
+    }
+    const members = [];
+    for (const obj of this.getAllObjects()) {
+      if (obj.groupId === groupId) {
+        members.push(obj.id);
+      }
+    }
+    return members;
+  }
+
+  expandIdsWithGroups(ids) {
+    if (!Array.isArray(ids) || ids.length === 0) {
+      return [];
+    }
+    const groupIds = new Set();
+    const out = new Set();
+    for (const id of ids) {
+      const obj = this.objects.get(id);
+      if (!obj) {
+        continue;
+      }
+      out.add(id);
+      if (obj.groupId) {
+        groupIds.add(obj.groupId);
+      }
+    }
+    if (groupIds.size > 0) {
+      for (const obj of this.getAllObjects()) {
+        if (obj.groupId && groupIds.has(obj.groupId)) {
+          out.add(obj.id);
+        }
+      }
+    }
+    return Array.from(out);
+  }
+
+  groupObjects(ids, groupId = null, origin = LOCAL_ORIGIN) {
+    this._assertWritable(origin);
+    const uniqueIds = Array.from(new Set(Array.isArray(ids) ? ids : [])).filter((id) => {
+      const obj = this.objects.get(id);
+      return Boolean(obj) && !obj.locked;
+    });
+    if (uniqueIds.length < 2) {
+      return null;
+    }
+
+    const nextGroupId = groupId && typeof groupId === 'string' ? groupId : createId('grp');
+    const entries = uniqueIds.map((id) => ({ id, patch: { groupId: nextGroupId } }));
+    const count = this.updateObjects(entries, origin);
+    if (count < 2) {
+      return null;
+    }
+    return { groupId: nextGroupId, memberIds: uniqueIds };
+  }
+
+  ungroupObjects(ids, origin = LOCAL_ORIGIN) {
+    this._assertWritable(origin);
+    const expanded = this.expandIdsWithGroups(ids);
+    const entries = [];
+    for (const id of expanded) {
+      const obj = this.objects.get(id);
+      if (obj && obj.groupId && !obj.locked) {
+        entries.push({ id, patch: { groupId: null } });
+      }
+    }
+    if (entries.length === 0) {
+      return 0;
+    }
+    return this.updateObjects(entries, origin);
   }
 
   clearObjects(origin = LOCAL_ORIGIN) {
