@@ -288,6 +288,19 @@ export class WorkspaceShell {
         el('div', { className: 'dropdown-sep', attrs: { role: 'separator' } }),
         this.importImageMenuBtn,
         this.importJsonMenuBtn,
+        (this.importMermaidMenuBtn = el(
+          'button',
+          {
+            className: 'dropdown-item',
+            attrs: { type: 'button', role: 'menuitem' },
+            events: { click: () => this.callbacks.onOpenMermaidModal?.('import') },
+          },
+          [
+            createIcon('mermaid'),
+            el('span', { text: 'Import Mermaid / AI…' }),
+            el('span', { className: 'dropdown-item__meta', text: 'Diagram' }),
+          ],
+        )),
       ],
     );
 
@@ -676,6 +689,7 @@ export class WorkspaceShell {
     this.roomModalBackdrop = this._buildRoomModal();
     this.boardsModalBackdrop = this._buildBoardsModal();
     this.templatesModalBackdrop = this._buildTemplatesModal();
+    this.mermaidModalBackdrop = this._buildMermaidModal();
     this.shortcutsModalBackdrop = this._buildShortcutsModal();
 
     // Presentation Mode Floating Navigation Bar
@@ -781,9 +795,234 @@ export class WorkspaceShell {
       this.roomModalBackdrop,
       this.boardsModalBackdrop,
       this.templatesModalBackdrop,
+      this.mermaidModalBackdrop,
       this.shortcutsModalBackdrop,
       this.toastRegion,
     );
+  }
+
+  setMermaidInput(text) {
+    if (this.mermaidInput) {
+      this.mermaidInput.value = String(text || '');
+    }
+  }
+
+  setMermaidFeedback(message = '', tone = 'error') {
+    if (!this.mermaidFeedback) {
+      return;
+    }
+    this.mermaidFeedback.textContent = message;
+    this.mermaidFeedback.dataset.tone = tone;
+    this.mermaidFeedback.hidden = !message;
+  }
+
+  setAiFeedback(message = '', tone = 'error') {
+    if (!this.aiFeedback) {
+      return;
+    }
+    this.aiFeedback.textContent = message;
+    this.aiFeedback.dataset.tone = tone;
+    this.aiFeedback.hidden = !message;
+  }
+
+  _buildMermaidModal() {
+    this.mermaidTabImportBtn = el('button', {
+      className: 'modal-tab',
+      attrs: {
+        type: 'button',
+        role: 'tab',
+        id: 'mermaid-tab-import',
+        'aria-selected': 'true',
+        'aria-controls': 'mermaid-panel-import',
+      },
+      text: 'Import Mermaid',
+      events: { click: () => this.callbacks.onSelectMermaidTab?.('import') },
+    });
+
+    this.mermaidTabAiBtn = el('button', {
+      className: 'modal-tab',
+      attrs: {
+        type: 'button',
+        role: 'tab',
+        id: 'mermaid-tab-ai',
+        'aria-selected': 'false',
+        'aria-controls': 'mermaid-panel-ai',
+      },
+      text: 'AI Generate',
+      events: { click: () => this.callbacks.onSelectMermaidTab?.('ai') },
+    });
+
+    this.mermaidInput = el('textarea', {
+      className: 'mermaid-textarea',
+      attrs: {
+        id: 'mermaid-source-input',
+        'aria-label': 'Mermaid flowchart syntax',
+        spellcheck: 'false',
+        placeholder: 'flowchart LR\n  A[Client] --> B[API Gateway]\n  B --> C{Authorized?}\n  C -->|Yes| D(Service)\n  C -->|No| E[401 Error]',
+      },
+    });
+    this.mermaidFeedback = el('p', {
+      className: 'mermaid-feedback',
+      attrs: { role: 'alert', hidden: true },
+    });
+    this.mermaidInsertBtn = el(
+      'button',
+      {
+        className: 'btn btn--primary',
+        attrs: { type: 'button' },
+        events: {
+          click: () => this.callbacks.onImportMermaid?.(this.mermaidInput.value),
+        },
+      },
+      [createIcon('mermaid'), el('span', { text: 'Insert Diagram' })],
+    );
+
+    this.mermaidImportPanel = el(
+      'div',
+      {
+        className: 'modal-panel',
+        attrs: {
+          role: 'tabpanel',
+          id: 'mermaid-panel-import',
+          'aria-labelledby': 'mermaid-tab-import',
+        },
+      },
+      [
+        el('label', {
+          className: 'modal__label',
+          attrs: { for: 'mermaid-source-input' },
+          text: 'Paste Mermaid flowchart syntax (graph TD, flowchart LR, [ ], ( ), { }, -->)',
+        }),
+        this.mermaidInput,
+        this.mermaidFeedback,
+        el('div', { className: 'modal-actions-end' }, [
+          el('button', {
+            className: 'btn btn--ghost',
+            attrs: { type: 'button' },
+            text: 'Cancel',
+            events: { click: () => this.callbacks.onCloseMermaidModal?.() },
+          }),
+          this.mermaidInsertBtn,
+        ]),
+      ],
+    );
+
+    this.aiPromptInput = el('textarea', {
+      className: 'mermaid-textarea mermaid-textarea--prompt',
+      attrs: {
+        id: 'ai-diagram-prompt',
+        'aria-label': 'Describe the diagram to generate',
+        maxlength: '600',
+        placeholder: 'e.g., User signup flow with email verification, password hashing, and welcome email fallback',
+      },
+    });
+    this.aiFeedback = el('p', {
+      className: 'mermaid-feedback',
+      attrs: { role: 'alert', hidden: true },
+    });
+    this.aiGenerateBtn = el(
+      'button',
+      {
+        className: 'btn btn--primary',
+        attrs: { type: 'button' },
+        events: {
+          click: () => this.callbacks.onGenerateDiagramWithAi?.(this.aiPromptInput.value),
+        },
+      },
+      [el('span', { text: 'Generate Diagram' })],
+    );
+
+    this.mermaidAiPanel = el(
+      'div',
+      {
+        className: 'modal-panel',
+        attrs: {
+          role: 'tabpanel',
+          id: 'mermaid-panel-ai',
+          'aria-labelledby': 'mermaid-tab-ai',
+          hidden: true,
+        },
+      },
+      [
+        el('div', { className: 'privacy-notice', attrs: { role: 'note' } }, [
+          createIcon('shield'),
+          el('span', {
+            text: 'Privacy notice: Only the text prompt below is sent to Cloudflare Workers AI. Zero board content, room IDs, or E2EE encryption keys ever leave your browser.',
+          }),
+        ]),
+        el('label', {
+          className: 'modal__label',
+          attrs: { for: 'ai-diagram-prompt' },
+          text: 'Describe your diagram (max 600 characters)',
+        }),
+        this.aiPromptInput,
+        this.aiFeedback,
+        el('div', { className: 'modal-actions-end' }, [
+          el('button', {
+            className: 'btn btn--ghost',
+            attrs: { type: 'button' },
+            text: 'Cancel',
+            events: { click: () => this.callbacks.onCloseMermaidModal?.() },
+          }),
+          this.aiGenerateBtn,
+        ]),
+      ],
+    );
+
+    const backdrop = el(
+      'div',
+      {
+        className: 'modal-backdrop',
+        attrs: {
+          hidden: true,
+          role: 'dialog',
+          'aria-modal': 'true',
+          'aria-labelledby': 'mermaid-modal-title',
+        },
+        events: {
+          click: (event) => {
+            if (event.target === backdrop) {
+              this.callbacks.onCloseMermaidModal?.();
+            }
+          },
+        },
+      },
+      [
+        el('div', { className: 'modal modal--wide' }, [
+          el('div', { className: 'modal__header' }, [
+            el('div', {}, [
+              el('h2', {
+                className: 'modal__title',
+                id: 'mermaid-modal-title',
+                text: 'Import Mermaid & AI Generator',
+              }),
+              el('p', {
+                className: 'modal__subtitle',
+                text: 'Convert Mermaid flowchart syntax — or generate one from a prompt — into editable shapes and bound connectors.',
+              }),
+            ]),
+            el(
+              'button',
+              {
+                className: 'btn btn--ghost btn--icon',
+                attrs: { type: 'button', 'aria-label': 'Close Mermaid import dialog' },
+                events: { click: () => this.callbacks.onCloseMermaidModal?.() },
+              },
+              [createIcon('close')],
+            ),
+          ]),
+          el('div', { className: 'modal__body' }, [
+            el('div', { className: 'modal-tabs', attrs: { role: 'tablist', 'aria-label': 'Diagram import mode' } }, [
+              this.mermaidTabImportBtn,
+              this.mermaidTabAiBtn,
+            ]),
+            this.mermaidImportPanel,
+            this.mermaidAiPanel,
+          ]),
+        ]),
+      ],
+    );
+    return backdrop;
   }
 
   _buildTemplatePreviewSvg(primitives) {
@@ -2299,6 +2538,17 @@ export class WorkspaceShell {
     if (this.templatesModalBackdrop) {
       this.templatesModalBackdrop.hidden = !state.templatesModalOpen;
     }
+    if (this.mermaidModalBackdrop) {
+      this.mermaidModalBackdrop.hidden = !state.mermaidModalOpen;
+      const activeTab = state.mermaidModalTab === 'ai' ? 'ai' : 'import';
+      this.mermaidTabImportBtn.setAttribute('aria-selected', String(activeTab === 'import'));
+      this.mermaidTabAiBtn.setAttribute('aria-selected', String(activeTab === 'ai'));
+      this.mermaidImportPanel.hidden = activeTab !== 'import';
+      this.mermaidAiPanel.hidden = activeTab !== 'ai';
+      this.aiGenerateBtn.disabled = Boolean(state.aiBusy);
+      this.aiGenerateBtn.textContent = state.aiBusy ? 'Generating…' : 'Generate Diagram';
+      this.mermaidInsertBtn.disabled = isReadOnly;
+    }
     this.shortcutsModalBackdrop.hidden = !state.shortcutsModalOpen;
 
     if (state.boardsModalOpen) {
@@ -2319,6 +2569,8 @@ export class WorkspaceShell {
       this._focusController.activate(this.boardsModalBackdrop);
     } else if (state.templatesModalOpen) {
       this._focusController.activate(this.templatesModalBackdrop);
+    } else if (state.mermaidModalOpen) {
+      this._focusController.activate(this.mermaidModalBackdrop);
     } else if (state.roomModalOpen) {
       this._focusController.activate(this.roomModalBackdrop);
     } else if (state.shortcutsModalOpen) {

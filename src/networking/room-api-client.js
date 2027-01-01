@@ -297,4 +297,17 @@ export class RoomApiClient {
       this._fetch,
     );
   }
+
+  /**
+   * Sends ONLY the user's text prompt to the optional Cloudflare Workers AI endpoint.
+   * Zero board objects, room IDs, or E2EE encryption keys ever leave the browser.
+   */
+  async generateDiagram({ prompt }) {
+    const base = this._requireBaseUrl();
+    const cleanPrompt = String(prompt || '').trim();
+    if (!cleanPrompt) {
+      throw new Error('Describe the diagram you want to generate.');
+    }
+    return postJson(`${base}/api/generate-diagram`, { prompt: cleanPrompt }, this._fetch);
+  }
 }

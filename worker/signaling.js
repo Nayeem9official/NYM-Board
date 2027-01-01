@@ -46,6 +46,12 @@ import {
   WS_CONNECT_RATE_LIMIT_WINDOW_MS,
   API_RATE_LIMIT_MAX,
   API_RATE_LIMIT_WINDOW_MS,
+  AI_RATE_LIMIT_MAX,
+  AI_RATE_LIMIT_WINDOW_MS,
+  AI_MODEL_NAME,
+  MAX_AI_PROMPT_LENGTH,
+  MAX_AI_REQUEST_BYTES,
+  MAX_AI_RESPONSE_CHARS,
   TOKEN_RESERVATION_TTL_SECONDS,
   HOST_ACTION_FRESHNESS_WINDOW_SECONDS,
   DEFAULT_INVITE_TTL_SECONDS,
@@ -261,6 +267,144 @@ class KeyedRateLimiter {
 const edgeWsConnectLimiter = new KeyedRateLimiter(WS_CONNECT_RATE_LIMIT_MAX, WS_CONNECT_RATE_LIMIT_WINDOW_MS);
 const edgeApiLimiter = new KeyedRateLimiter(API_RATE_LIMIT_MAX, API_RATE_LIMIT_WINDOW_MS);
 const edgeRoomCreateLimiter = new KeyedRateLimiter(ROOM_CREATE_RATE_LIMIT_MAX, ROOM_CREATE_RATE_LIMIT_WINDOW_MS);
+const edgeAiLimiter = new KeyedRateLimiter(AI_RATE_LIMIT_MAX, AI_RATE_LIMIT_WINDOW_MS);
+
+export function validateAiPrompt(rawBody) {
+  if (!rawBody || typeof rawBody !== 'object' || Array.isArray(rawBody)) {
+    return { valid: false, status: 400, error: 'Request body must be a JSON object.' };
+  }
+  if (typeof rawBody.prompt !== 'string') {
+    return { valid: false, status: 400, error: 'Field "prompt" must be a non-empty string.' };
+  }
+  const cleaned = rawBody.prompt
+    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, ' ')
+    .trim();
+  if (!cleaned) {
+    return { valid: false, status: 400, error: 'Please describe the diagram you want to generate.' };
+  }
+  if (cleaned.length > MAX_AI_PROMPT_LENGTH) {
+    return {
+      valid: false,
+      status: 400,
+      error: `Prompt exceeds the ${MAX_AI_PROMPT_LENGTH}-character limit.`,
+    };
+  }
+  return { valid: true, prompt: cleaned };
+}
+
+function cleanAiMermaidOutput(rawOutput) {
+  const text = String(rawOutput || '').trim();
+  if (!text) {
+    return '';
+  }
+  const fenced = text.match(/```(?:mermaid)?\s*([\s\S]*?)```/i);
+  const candidate = (fenced && fenced[1] ? fenced[1] : text).trim();
+  const lines = candidate.split(/\r?\n/);
+  const startIdx = lines.findIndex((line) => /^(?:flowchart|graph)\s+(?:TD|TB|BT|LR|RL)\b/i.test(line.trim()));
+  const body = startIdx >= 0 ? lines.slice(startIdx).join('\n').trim() : candidate;
+  return body.slice(0, MAX_AI_RESPONSE_CHARS);
+}
+
+export async function handleGenerateDiagram(request, env, corsHeaders = {}) {
+  if (request.method !== 'POST') {
+    return withCorsHeaders(jsonResponse({ error: 'Method not allowed. Use POST.' }, 405), corsHeaders);
+  }
+
+  const contentType = (request.headers.get('Content-Type') || '').toLowerCase();
+  if (!contentType.includes('application/json')) {
+    return withCorsHeaders(
+      jsonResponse({ error: 'Content-Type must be application/json.' }, 415),
+      corsHeaders,
+    );
+  }
+
+  const declaredLen = Number(request.headers.get('Content-Length') || '0');
+  if (Number.isFinite(declaredLen) && declaredLen > MAX_AI_REQUEST_BYTES) {
+    return withCorsHeaders(jsonResponse({ error: 'Request payload too large.' }, 413), corsHeaders);
+  }
+
+  let rawText = '';
+  try {
+    rawText = await request.text();
+  } catch {
+    return withCorsHeaders(jsonResponse({ error: 'Unable to read request body.' }, 400), corsHeaders);
+  }
+  if (utf8ToBytes(rawText).byteLength > MAX_AI_REQUEST_BYTES) {
+    return withCorsHeaders(jsonResponse({ error: 'Request payload too large.' }, 413), corsHeaders);
+  }
+
+  let parsedBody = null;
+  try {
+    parsedBody = JSON.parse(rawText);
+  } catch {
+    return withCorsHeaders(jsonResponse({ error: 'Malformed JSON payload.' }, 400), corsHeaders);
+  }
+
+  const validation = validateAiPrompt(parsedBody);
+  if (!validation.valid) {
+    return withCorsHeaders(
+      jsonResponse({ error: validation.error }, validation.status),
+      corsHeaders,
+    );
+  }
+
+  if (!env?.AI || typeof env.AI.run !== 'function') {
+    return withCorsHeaders(
+      jsonResponse(
+        { error: 'Cloudflare Workers AI binding is not configured on this server.' },
+        503,
+      ),
+      corsHeaders,
+    );
+  }
+
+  try {
+    const aiResult = await env.AI.run(AI_MODEL_NAME, {
+      messages: [
+        {
+          role: 'system',
+          content: [
+            'You convert diagram descriptions into concise, valid Mermaid flowchart syntax.',
+            'Output ONLY the Mermaid code starting with `flowchart TD` or `flowchart LR`.',
+            'Use only standard node shapes: A[Label], B(Label), C{Decision?}, and edges --> or -->|label|.',
+            'Keep diagrams clear and compact (4 to 14 nodes). Do not include explanations, markdown prose, HTML tags, or styling directives.',
+          ].join(' '),
+        },
+        {
+          role: 'user',
+          content: validation.prompt,
+        },
+      ],
+      max_tokens: 512,
+      temperature: 0.2,
+    });
+
+    const rawTextOut =
+      typeof aiResult === 'string'
+        ? aiResult
+        : aiResult?.response || aiResult?.text || aiResult?.result?.response || '';
+    const mermaid = cleanAiMermaidOutput(rawTextOut);
+    if (!mermaid || !/^(?:flowchart|graph)\s+(?:TD|TB|BT|LR|RL)\b/i.test(mermaid)) {
+      return withCorsHeaders(
+        jsonResponse(
+          { error: 'AI did not return a valid Mermaid flowchart. Try rephrasing your prompt.' },
+          502,
+        ),
+        corsHeaders,
+      );
+    }
+
+    return withCorsHeaders(
+      jsonResponse({ ok: true, model: AI_MODEL_NAME, mermaid }, 200),
+      corsHeaders,
+    );
+  } catch {
+    return withCorsHeaders(
+      jsonResponse({ error: 'Diagram generation failed. Please try again shortly.' }, 502),
+      corsHeaders,
+    );
+  }
+}
 
 function getClientRateKey(request) {
   return (
@@ -2433,9 +2577,10 @@ export default {
       );
     }
 
+    const isAiRoute = url.pathname === '/api/generate-diagram';
     const isRoomApi = url.pathname === '/api/rooms' || url.pathname.startsWith('/api/rooms/');
     const isWsRoute = url.pathname.startsWith('/ws');
-    if (!isWsRoute && !isRoomApi) {
+    if (!isWsRoute && !isRoomApi && !isAiRoute) {
       return textSecurityResponse('Not found.', 404);
     }
 
@@ -2444,8 +2589,8 @@ export default {
       return textSecurityResponse('Origin not allowed.', 403);
     }
 
-    const corsHeaders = isRoomApi ? buildExactOriginCorsHeaders(origin, allowedOriginsEnv) : {};
-    if (isRoomApi && request.method === 'OPTIONS') {
+    const corsHeaders = isRoomApi || isAiRoute ? buildExactOriginCorsHeaders(origin, allowedOriginsEnv) : {};
+    if ((isRoomApi || isAiRoute) && request.method === 'OPTIONS') {
       return new Response(null, {
         status: 204,
         headers: {
@@ -2456,6 +2601,19 @@ export default {
     }
 
     const clientRateKey = getClientRateKey(request);
+    if (isAiRoute) {
+      if (!edgeAiLimiter.allow(clientRateKey)) {
+        return withCorsHeaders(
+          jsonResponse(
+            { error: 'AI generation rate limit reached. Please wait a minute and try again.' },
+            429,
+            { 'Retry-After': String(Math.ceil(AI_RATE_LIMIT_WINDOW_MS / 1000)) },
+          ),
+          corsHeaders,
+        );
+      }
+      return handleGenerateDiagram(request, env, corsHeaders);
+    }
     if (isWsRoute && !edgeWsConnectLimiter.allow(clientRateKey)) {
       return textSecurityResponse('Too many WebSocket connection attempts.', 429, {
         'Retry-After': String(Math.ceil(WS_CONNECT_RATE_LIMIT_WINDOW_MS / 1000)),

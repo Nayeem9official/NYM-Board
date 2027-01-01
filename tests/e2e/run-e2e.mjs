@@ -417,9 +417,16 @@ async function runTests() {
       await page.setViewportSize({ width: 1280, height: 720 });
     });
 
-    await record('Signature tools (Mermaid export menuitem, Laser Pointer & Present button)', async () => {
+    await record('Signature tools (Mermaid export/import menuitems, AI privacy tab, Laser Pointer & Present button)', async () => {
       await page.locator('button[aria-label="Export or import board"]').click();
-      assert.equal(await page.getByRole('menuitem', { name: /Mermaid/i }).isVisible(), true);
+      assert.equal(await page.getByRole('menuitem', { name: /Copy Mermaid\.js/i }).isVisible(), true);
+      const importItem = page.getByRole('menuitem', { name: /Import Mermaid \/ AI/i });
+      assert.equal(await importItem.isVisible(), true);
+      await importItem.click();
+      await page.waitForSelector('#mermaid-modal-title');
+      assert.equal(await page.getByRole('tab', { name: 'Import Mermaid' }).getAttribute('aria-selected'), 'true');
+      await page.getByRole('tab', { name: 'AI Generate' }).click();
+      assert.equal(await page.locator('.privacy-notice').isVisible(), true);
       await page.keyboard.press('Escape');
 
       await page.locator('button[data-tool="laser"]').click();

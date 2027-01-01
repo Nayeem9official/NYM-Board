@@ -7,6 +7,9 @@ bindings = [
   { name = "SIGNALING_ROOM", class_name = "SignalingRoom" }
 ]
 
+[ai]
+binding = "AI"
+
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["SignalingRoom"]
@@ -25,6 +28,9 @@ name = "nym-board-signaling-dev"
 bindings = [
   { name = "SIGNALING_ROOM", class_name = "SignalingRoom" }
 ]
+
+[env.dev.ai]
+binding = "AI"
 
 [env.dev.vars]
 ALLOWED_ORIGINS = "http://localhost:3000"

@@ -20,6 +20,7 @@ import {
 } from '../canvas/exporter.js';
 import { createBoardObject, OBJECT_TYPES } from '../objects/document-schema.js';
 import { instantiateTemplate } from '../templates/presets.js';
+import { mermaidToBoardObjects } from '../templates/mermaid-importer.js';
 import { prepareImageBlobForBoard } from '../utils/image-import.js';
 import { DocStore } from '../collaboration/doc-store.js';
 import { CollabSession } from '../collaboration/collab-session.js';
@@ -859,6 +860,97 @@ function bootstrap() {
         renderer.setOverlay({ selectedIds: nextIds, hoveredObject: null });
         renderer.requestRender();
         shell.showToast(`Inserted ${result.preset.title} template`);
+      },
+      onOpenMermaidModal(tab = 'import') {
+        if (docStore.isReadOnly()) {
+          notifyReadOnlyBlocked();
+          return;
+        }
+        shell.setMermaidFeedback('', 'info');
+        shell.setAiFeedback('', 'info');
+        appState.update({
+          mermaidModalOpen: true,
+          mermaidModalTab: tab === 'ai' ? 'ai' : 'import',
+          templatesModalOpen: false,
+          boardsModalOpen: false,
+          roomModalOpen: false,
+          shortcutsModalOpen: false,
+          exportMenuOpen: false,
+        });
+      },
+      onSelectMermaidTab(tab) {
+        appState.update({ mermaidModalTab: tab === 'ai' ? 'ai' : 'import' });
+      },
+      onCloseMermaidModal() {
+        appState.update({ mermaidModalOpen: false });
+      },
+      onImportMermaid(rawSyntax) {
+        if (docStore.isReadOnly()) {
+          notifyReadOnlyBlocked();
+          return;
+        }
+        const center = viewport.screenToWorld(renderer.width / 2, renderer.height / 2);
+        const result = mermaidToBoardObjects(rawSyntax, {
+          centerX: center.x,
+          centerY: center.y,
+        });
+        if (!result || result.objects.length === 0) {
+          shell.setMermaidFeedback(
+            result?.warnings?.[0] || 'Could not parse Mermaid flowchart nodes.',
+            'error',
+          );
+          return;
+        }
+        docStore.addObjects(result.objects);
+        const nextIds = result.objects.map((obj) => obj.id);
+        shell.setMermaidFeedback('', 'info');
+        appState.update({
+          mermaidModalOpen: false,
+          activeTool: TOOLS.SELECT,
+          selectedIds: nextIds,
+        });
+        renderer.setOverlay({ selectedIds: nextIds, hoveredObject: null });
+        renderer.requestRender();
+        shell.showToast(
+          `Imported Mermaid diagram (${result.nodes.length} nodes, ${result.edges.length} edges)`,
+        );
+      },
+      async onGenerateDiagramWithAi(rawPrompt) {
+        if (docStore.isReadOnly()) {
+          notifyReadOnlyBlocked();
+          return;
+        }
+        const prompt = String(rawPrompt || '').trim();
+        if (!prompt) {
+          shell.setAiFeedback('Please describe the diagram you want to generate.', 'error');
+          return;
+        }
+        if (!roomApi.getHttpBaseUrl()) {
+          shell.setAiFeedback(
+            'AI generation requires a configured Cloudflare Worker URL (Room → Server URL). You can still paste Mermaid directly in the Import Mermaid tab.',
+            'error',
+          );
+          return;
+        }
+        shell.setAiFeedback('Sending only your prompt to Cloudflare Workers AI…', 'info');
+        appState.update({ aiBusy: true });
+        try {
+          const res = await roomApi.generateDiagram({ prompt });
+          if (!res?.mermaid) {
+            throw new Error('The AI response did not include valid Mermaid syntax.');
+          }
+          shell.setMermaidInput(res.mermaid);
+          shell.setAiFeedback('', 'info');
+          shell.setMermaidFeedback('Generated Mermaid syntax — review or click Insert Diagram.', 'ok');
+          appState.update({ mermaidModalTab: 'import' });
+        } catch (error) {
+          shell.setAiFeedback(
+            error?.message || 'Unable to generate diagram right now. Try again shortly.',
+            'error',
+          );
+        } finally {
+          appState.update({ aiBusy: false });
+        }
       },
       onGroupSelected() {
         groupSelectedObjects();
@@ -2035,6 +2127,10 @@ function bootstrap() {
       }
       if (appState.get('templatesModalOpen')) {
         appState.update({ templatesModalOpen: false });
+        return;
+      }
+      if (appState.get('mermaidModalOpen')) {
+        appState.update({ mermaidModalOpen: false });
         return;
       }
       if (appState.get('shortcutsModalOpen')) {
