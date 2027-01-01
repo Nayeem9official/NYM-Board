@@ -95,8 +95,9 @@ async function runCloudflareRuntimeTests() {
   try {
     cfWorker = await Promise.race([
       unstable_startWorker({
-        config: path.join(ROOT, 'worker/wrangler.toml'),
+        config: path.join(ROOT, 'tests/runtime/wrangler.test.toml'),
         dev: {
+          remote: false,
           server: { hostname: '127.0.0.1', port: 0 },
           persist: false,
           logLevel: 'error',
@@ -126,6 +127,36 @@ async function runCloudflareRuntimeTests() {
     const pubkeyBody = await pubkeyRes.json();
     assert.ok(pubkeyBody.serverPublicKey.length > 20, 'Server Ed25519 SPKI public key must be populated');
     console.log('PASS  [workerd/SQLite] /health and persistent Ed25519 /api/auth/pubkey');
+
+    // 1b. /api/generate-diagram inside real workerd (unbound 503 + mocked env.AI 200, zero external network)
+    const aiUnboundRes = await fetch(`${baseHttpUrl}/api/generate-diagram`, {
+      method: 'POST',
+      headers: originHeaders,
+      body: JSON.stringify({ prompt: 'Client calls Worker and Durable Object' }),
+    });
+    assert.equal(aiUnboundRes.status, 503, 'Unbound env.AI MUST return clean HTTP 503 in workerd');
+    assert.equal(
+      aiUnboundRes.headers.get('Access-Control-Allow-Origin'),
+      'https://nayeem9official.github.io',
+    );
+    const aiUnboundBody = await aiUnboundRes.json();
+    assert.match(aiUnboundBody.error || '', /not configured/i);
+
+    const aiMockRes = await fetch(`${baseHttpUrl}/api/generate-diagram`, {
+      method: 'POST',
+      headers: { ...originHeaders, 'X-Test-Mock-Ai': '1' },
+      body: JSON.stringify({ prompt: 'Client calls Worker and Durable Object' }),
+    });
+    assert.equal(aiMockRes.status, 200, 'Mocked env.AI MUST return HTTP 200 in workerd');
+    assert.equal(
+      aiMockRes.headers.get('Access-Control-Allow-Origin'),
+      'https://nayeem9official.github.io',
+    );
+    const aiMockBody = await aiMockRes.json();
+    assert.equal(aiMockBody.ok, true);
+    assert.match(aiMockBody.mermaid || '', /^flowchart LR\n/);
+    assert.ok(!String(aiMockBody.mermaid || '').includes('```'), 'Markdown fences must be stripped');
+    console.log('PASS  [workerd/SQLite] /api/generate-diagram unbound 503 & mocked env.AI 200 (offline)');
 
     // 2. C-1: Create room & block unauthenticated overwrite in real SQLite Durable Object
     const hostA = await generateHostKeypair(true);

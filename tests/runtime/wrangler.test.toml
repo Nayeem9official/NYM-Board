@@ -1,0 +1,21 @@
+# Local/CI-only Wrangler configuration for offline `workerd` + Durable Object SQLite runtime tests.
+# Intentionally omits the production `[ai] binding = "AI"` block so `wrangler dev` /
+# `unstable_startWorker` never attempts to open a remote Cloudflare AI proxy session
+# (which causes `UND_ERR_HEADERS_TIMEOUT` in unauthenticated CI environments).
+# Production deployments continue to use `worker/wrangler.toml` with `[ai] binding = "AI"`.
+
+name = "nym-board-signaling"
+main = "runtime-worker-entry.mjs"
+compatibility_date = "2026-01-01"
+
+[durable_objects]
+bindings = [
+  { name = "SIGNALING_ROOM", class_name = "SignalingRoom" }
+]
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["SignalingRoom"]
+
+[vars]
+ALLOWED_ORIGINS = "https://nym-board.pages.dev,https://nayeem9official.github.io"
