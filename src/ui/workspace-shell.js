@@ -39,6 +39,7 @@ export class WorkspaceShell {
     this._confirmClearBoard = false;
     this._boardsRenderKey = '';
     this._participantsRenderKey = '';
+    this._renderedThemeIcon = null;
     this._focusController = new DialogFocusController();
 
     this._build();
@@ -147,6 +148,21 @@ export class WorkspaceShell {
       [createIcon('installApp'), el('span', { className: 'install-app-btn__label', text: 'Install' })],
     );
 
+    this.themeToggleBtn = el(
+      'button',
+      {
+        className: 'btn btn--secondary btn--icon',
+        attrs: {
+          type: 'button',
+          title: 'Switch to Dark Mode (Alt+Shift+D)',
+          'aria-label': 'Switch to Dark Mode',
+          'aria-pressed': 'false',
+        },
+        events: { click: () => this.callbacks.onToggleTheme?.() },
+      },
+      [createIcon('moon')],
+    );
+
     this.inspectorToggleBtn = el(
       'button',
       {
@@ -224,6 +240,52 @@ export class WorkspaceShell {
       }),
     );
 
+    this._exportThemeButtons = new Map();
+    const themeOptions = [
+      { id: 'auto', label: 'Auto' },
+      { id: 'light', label: 'Light' },
+      { id: 'dark', label: 'Dark' },
+    ];
+    const exportThemeToggle = el(
+      'div',
+      { className: 'segmented-toggle', attrs: { role: 'group', 'aria-label': 'Export theme' } },
+      themeOptions.map((opt) => {
+        const btn = el('button', {
+          className: 'segmented-toggle__btn',
+          attrs: {
+            type: 'button',
+            'aria-pressed': String(opt.id === (this.appState.get('exportTheme') || 'auto')),
+          },
+          text: opt.label,
+          events: { click: () => this.callbacks.onSetExportTheme?.(opt.id) },
+        });
+        this._exportThemeButtons.set(opt.id, btn);
+        return btn;
+      }),
+    );
+
+    this.copyPngMeta = el('span', { className: 'dropdown-item__meta', text: '2× Hi-Res' });
+    this.copyPngMenuBtn = el(
+      'button',
+      {
+        className: 'dropdown-item',
+        attrs: { type: 'button', role: 'menuitem' },
+        events: { click: () => this.callbacks.onCopyPng?.() },
+      },
+      [createIcon('copy'), el('span', { text: 'Copy as PNG' }), this.copyPngMeta],
+    );
+
+    this.copySvgMeta = el('span', { className: 'dropdown-item__meta', text: 'Vector' });
+    this.copySvgMenuBtn = el(
+      'button',
+      {
+        className: 'dropdown-item',
+        attrs: { type: 'button', role: 'menuitem' },
+        events: { click: () => this.callbacks.onCopySvg?.() },
+      },
+      [createIcon('copy'), el('span', { text: 'Copy as SVG' }), this.copySvgMeta],
+    );
+
     this.exportMenu = el(
       'div',
       {
@@ -236,7 +298,13 @@ export class WorkspaceShell {
           el('span', { className: 'dropdown-section__label', text: 'Background' }),
           bgToggle,
         ]),
+        el('div', { className: 'dropdown-section' }, [
+          el('span', { className: 'dropdown-section__label', text: 'Theme' }),
+          exportThemeToggle,
+        ]),
         el('div', { className: 'dropdown-sep', attrs: { role: 'separator' } }),
+        this.copyPngMenuBtn,
+        this.copySvgMenuBtn,
         el(
           'button',
           {
@@ -410,6 +478,7 @@ export class WorkspaceShell {
         this.installAppBtn,
         this.templatesBtn,
         this.presentBtn,
+        this.themeToggleBtn,
         this.inspectorToggleBtn,
         el('div', { className: 'menu-anchor' }, [
           this.exportMenuBtn,
@@ -2028,6 +2097,7 @@ export class WorkspaceShell {
           ['Temp Pan', ['Space']],
           ['Zoom', ['Ctrl', 'Scroll']],
           ['Reset View', ['0']],
+          ['Dark Mode', ['Alt', 'Shift', 'D']],
         ],
       },
     ];
@@ -2436,6 +2506,20 @@ export class WorkspaceShell {
       this.titleInput.value = state.boardTitle;
     }
 
+    const isDark = state.theme === 'dark';
+    const targetThemeIcon = isDark ? 'sun' : 'moon';
+    if (this.themeToggleBtn) {
+      this.themeToggleBtn.setAttribute('aria-pressed', String(isDark));
+      const label = isDark ? 'Switch to Light Mode (Alt+Shift+D)' : 'Switch to Dark Mode (Alt+Shift+D)';
+      this.themeToggleBtn.title = label;
+      this.themeToggleBtn.setAttribute('aria-label', isDark ? 'Switch to Light Mode' : 'Switch to Dark Mode');
+      if (this._renderedThemeIcon !== targetThemeIcon) {
+        clearChildren(this.themeToggleBtn);
+        this.themeToggleBtn.append(createIcon(targetThemeIcon));
+        this._renderedThemeIcon = targetThemeIcon;
+      }
+    }
+
     this.inspector.hidden = !state.inspectorOpen;
     this.inspectorToggleBtn.setAttribute('aria-pressed', String(state.inspectorOpen));
     this.inspectorToggleBtn.classList.toggle('btn--active', state.inspectorOpen);
@@ -2451,10 +2535,20 @@ export class WorkspaceShell {
     for (const [bgId, btn] of this._exportBgButtons.entries()) {
       btn.setAttribute('aria-pressed', String(bgId === activeExportBg));
     }
+    const activeExportTheme = state.exportTheme || 'auto';
+    for (const [themeId, btn] of this._exportThemeButtons.entries()) {
+      btn.setAttribute('aria-pressed', String(themeId === activeExportTheme));
+    }
 
     const selectedIds = state.selectedIds || [];
     const selectedCount = selectedIds.length;
     const hasSelection = selectedCount > 0;
+    if (this.copyPngMeta) {
+      this.copyPngMeta.textContent = hasSelection ? 'Selection (2×)' : '2× Hi-Res';
+    }
+    if (this.copySvgMeta) {
+      this.copySvgMeta.textContent = hasSelection ? 'Selection' : 'Vector';
+    }
     const onlyStickiesSelected =
       hasSelection &&
       selectedIds.every((id) => this.docStore.getObject(id)?.type === 'sticky');

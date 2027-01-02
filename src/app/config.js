@@ -7,6 +7,7 @@ export const SCHEMA_VERSION = 1;
 
 export const DEFAULT_BOARD_TITLE = 'Untitled Board';
 export const LOCAL_ROOM_STORAGE_KEY = 'nym-board:last-room-id';
+export const LOCAL_THEME_STORAGE_KEY = 'nym-board:theme';
 
 export const STROKE_PALETTE = Object.freeze([
   '#111827',

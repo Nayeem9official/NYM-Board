@@ -23,6 +23,8 @@ export class AppState extends EventTarget {
       inspectorOpen: false,
       exportMenuOpen: false,
       exportBackground: 'solid',
+      exportTheme: 'auto',
+      theme: 'light',
       roomModalOpen: false,
       boardsModalOpen: false,
       templatesModalOpen: false,

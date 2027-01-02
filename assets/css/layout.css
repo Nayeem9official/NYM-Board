@@ -28,6 +28,10 @@
   z-index: var(--z-topbar);
 }
 
+:root[data-theme='dark'] .topbar {
+  background: rgba(15, 23, 42, 0.92);
+}
+
 .topbar__left,
 .topbar__right {
   display: flex;
@@ -322,6 +326,10 @@
   z-index: var(--z-hud);
 }
 
+:root[data-theme='dark'] .minimap {
+  background: rgba(15, 23, 42, 0.92);
+}
+
 .minimap[hidden] {
   display: none;
 }
@@ -347,6 +355,10 @@
   overflow-y: auto;
   overscroll-behavior: contain;
   z-index: var(--z-modal);
+}
+
+:root[data-theme='dark'] .modal-backdrop {
+  background: rgba(2, 6, 23, 0.68);
 }
 
 :root[data-keyboard-open='true'] .modal-backdrop {

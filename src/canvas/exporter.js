@@ -11,6 +11,7 @@ import {
 } from '../objects/object-geometry.js';
 import { renderObject } from './object-renderer.js';
 import { imageCache } from './image-cache.js';
+import { getCanvasThemeColors, mapColorForTheme, normalizeTheme } from './theme-palette.js';
 import {
   ALLOWED_IMAGE_MIME_TYPES,
   isValidColor,
@@ -27,7 +28,6 @@ const MAX_EXPORT_DIMENSION_PX = 8192;
 const EXPORT_PADDING = 48;
 const EXPORT_GRID_STEP = 24;
 const EXPORT_GRID_MAJOR = 120;
-const EXPORT_BG_COLOR = '#f6f7f9';
 const SVG_FONT_STACK = 'Inter, -apple-system, BlinkMacSystemFont, Segoe UI, Roboto, sans-serif';
 const ALLOWED_IMAGE_MIME_SET = new Set(ALLOWED_IMAGE_MIME_TYPES);
 
@@ -65,6 +65,24 @@ function resolveBackgroundMode(options = {}) {
   return 'solid';
 }
 
+export function resolveExportObjects(docStore, options = {}) {
+  const allObjects = Array.isArray(options.objectsOverride)
+    ? options.objectsOverride
+    : docStore.getAllObjects();
+  const selectedIds = Array.isArray(options.selectedIds) ? options.selectedIds : [];
+  const useSelection =
+    options.selectionOnly === true ||
+    (options.selectionOnly !== false && selectedIds.length > 0);
+  if (useSelection && selectedIds.length > 0) {
+    const idSet = new Set(selectedIds);
+    const selected = allObjects.filter((obj) => obj && idSet.has(obj.id));
+    if (selected.length > 0) {
+      return { objects: selected, selectionOnly: true };
+    }
+  }
+  return { objects: allObjects, selectionOnly: false };
+}
+
 function triggerDownload(blob, filename) {
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
@@ -92,13 +110,13 @@ function getExportLayout(objects, padding = EXPORT_PADDING) {
   return { bounds, logicalWidth, logicalHeight };
 }
 
-function drawCanvasDotGrid(ctx, logicalWidth, logicalHeight, originX, originY) {
+function drawCanvasDotGrid(ctx, logicalWidth, logicalHeight, originX, originY, palette) {
   const startX = Math.floor(originX / EXPORT_GRID_STEP) * EXPORT_GRID_STEP;
   const endX = Math.ceil((originX + logicalWidth) / EXPORT_GRID_STEP) * EXPORT_GRID_STEP;
   const startY = Math.floor(originY / EXPORT_GRID_STEP) * EXPORT_GRID_STEP;
   const endY = Math.ceil((originY + logicalHeight) / EXPORT_GRID_STEP) * EXPORT_GRID_STEP;
 
-  ctx.fillStyle = '#d2d8e2';
+  ctx.fillStyle = palette.gridMinor;
   ctx.beginPath();
   for (let x = startX; x <= endX; x += EXPORT_GRID_STEP) {
     if (Math.abs(x % EXPORT_GRID_MAJOR) < 0.001) continue;
@@ -112,7 +130,7 @@ function drawCanvasDotGrid(ctx, logicalWidth, logicalHeight, originX, originY) {
   }
   ctx.fill();
 
-  ctx.fillStyle = '#b4becd';
+  ctx.fillStyle = palette.gridMajor;
   ctx.beginPath();
   for (let x = startX; x <= endX; x += EXPORT_GRID_STEP) {
     for (let y = startY; y <= endY; y += EXPORT_GRID_STEP) {
@@ -170,7 +188,7 @@ function wrapTextForSvg(text, maxWidth, fontSize, { breakWords = false } = {}) {
   return lines;
 }
 
-function renderShapeLabelSvg(obj, b, index) {
+function renderShapeLabelSvg(obj, b, index, palette) {
   const raw = typeof obj.text === 'string' ? obj.text : '';
   if (!raw.trim()) {
     return '';
@@ -194,11 +212,11 @@ function renderShapeLabelSvg(obj, b, index) {
 
   return [
     `<defs><clipPath id="${clipId}"><rect x="${roundNum(box.minX)}" y="${roundNum(box.minY)}" width="${roundNum(box.width)}" height="${roundNum(box.height)}" /></clipPath></defs>`,
-    `<text clip-path="url(#${clipId})" font-family="${SVG_FONT_STACK}" font-size="${roundNum(fontSize)}" font-weight="500" fill="#0f172a" text-anchor="middle" dominant-baseline="central">${tspans}</text>`,
+    `<text clip-path="url(#${clipId})" font-family="${SVG_FONT_STACK}" font-size="${roundNum(fontSize)}" font-weight="500" fill="${palette.shapeLabel}" text-anchor="middle" dominant-baseline="central">${tspans}</text>`,
   ].join('');
 }
 
-function renderObjectToSvg(obj, index) {
+function renderObjectToSvg(obj, index, theme, palette) {
   if (!obj) return '';
   const opacity = Number.isFinite(obj.opacity) ? Math.max(0, Math.min(1, obj.opacity)) : 1;
   const rotationDeg = obj.rotation ? roundNum((obj.rotation * 180) / Math.PI) : 0;
@@ -216,7 +234,7 @@ function renderObjectToSvg(obj, index) {
     case 'pen': {
       const pts = obj.points || [];
       if (pts.length === 0) return '';
-      const stroke = safeExportColor(obj.strokeColor, '#111827');
+      const stroke = mapColorForTheme(safeExportColor(obj.strokeColor, '#111827'), theme, 'stroke');
       const sw = Math.max(1, obj.strokeWidth || 2);
       if (pts.length === 1) {
         body = `<circle cx="${roundNum(obj.x + pts[0].x)}" cy="${roundNum(obj.y + pts[0].y)}" r="${roundNum(sw / 2)}" fill="${stroke}" />`;
@@ -234,33 +252,51 @@ function renderObjectToSvg(obj, index) {
       break;
     }
     case 'rect': {
-      const fill = obj.fillColor && obj.fillColor !== 'transparent' ? safeExportColor(obj.fillColor, 'none') : 'none';
+      const fill =
+        obj.fillColor && obj.fillColor !== 'transparent'
+          ? mapColorForTheme(safeExportColor(obj.fillColor, 'none'), theme, 'fill')
+          : 'none';
       const sw = obj.strokeWidth ?? 2;
-      const stroke = sw > 0 && obj.strokeColor !== 'transparent' ? safeExportColor(obj.strokeColor, '#111827') : 'none';
-      body = `<rect x="${roundNum(b.minX)}" y="${roundNum(b.minY)}" width="${roundNum(b.width)}" height="${roundNum(b.height)}" rx="4" ry="4" fill="${fill}" stroke="${stroke}" stroke-width="${roundNum(sw)}" />${renderShapeLabelSvg(obj, b, index)}`;
+      const stroke =
+        sw > 0 && obj.strokeColor !== 'transparent'
+          ? mapColorForTheme(safeExportColor(obj.strokeColor, '#111827'), theme, 'stroke')
+          : 'none';
+      body = `<rect x="${roundNum(b.minX)}" y="${roundNum(b.minY)}" width="${roundNum(b.width)}" height="${roundNum(b.height)}" rx="4" ry="4" fill="${fill}" stroke="${stroke}" stroke-width="${roundNum(sw)}" />${renderShapeLabelSvg(obj, b, index, palette)}`;
       break;
     }
     case 'ellipse': {
-      const fill = obj.fillColor && obj.fillColor !== 'transparent' ? safeExportColor(obj.fillColor, 'none') : 'none';
+      const fill =
+        obj.fillColor && obj.fillColor !== 'transparent'
+          ? mapColorForTheme(safeExportColor(obj.fillColor, 'none'), theme, 'fill')
+          : 'none';
       const sw = obj.strokeWidth ?? 2;
-      const stroke = sw > 0 && obj.strokeColor !== 'transparent' ? safeExportColor(obj.strokeColor, '#111827') : 'none';
-      body = `<ellipse cx="${roundNum(b.cx)}" cy="${roundNum(b.cy)}" rx="${roundNum(Math.max(0.5, b.width / 2))}" ry="${roundNum(Math.max(0.5, b.height / 2))}" fill="${fill}" stroke="${stroke}" stroke-width="${roundNum(sw)}" />${renderShapeLabelSvg(obj, b, index)}`;
+      const stroke =
+        sw > 0 && obj.strokeColor !== 'transparent'
+          ? mapColorForTheme(safeExportColor(obj.strokeColor, '#111827'), theme, 'stroke')
+          : 'none';
+      body = `<ellipse cx="${roundNum(b.cx)}" cy="${roundNum(b.cy)}" rx="${roundNum(Math.max(0.5, b.width / 2))}" ry="${roundNum(Math.max(0.5, b.height / 2))}" fill="${fill}" stroke="${stroke}" stroke-width="${roundNum(sw)}" />${renderShapeLabelSvg(obj, b, index, palette)}`;
       break;
     }
     case 'diamond': {
-      const fill = obj.fillColor && obj.fillColor !== 'transparent' ? safeExportColor(obj.fillColor, 'none') : 'none';
+      const fill =
+        obj.fillColor && obj.fillColor !== 'transparent'
+          ? mapColorForTheme(safeExportColor(obj.fillColor, 'none'), theme, 'fill')
+          : 'none';
       const sw = obj.strokeWidth ?? 2;
-      const stroke = sw > 0 && obj.strokeColor !== 'transparent' ? safeExportColor(obj.strokeColor, '#111827') : 'none';
+      const stroke =
+        sw > 0 && obj.strokeColor !== 'transparent'
+          ? mapColorForTheme(safeExportColor(obj.strokeColor, '#111827'), theme, 'stroke')
+          : 'none';
       const ptsAttr = getDiamondVertices(b)
         .map((v) => `${roundNum(v.x)},${roundNum(v.y)}`)
         .join(' ');
-      body = `<polygon points="${ptsAttr}" fill="${fill}" stroke="${stroke}" stroke-width="${roundNum(sw)}" stroke-linejoin="round" />${renderShapeLabelSvg(obj, b, index)}`;
+      body = `<polygon points="${ptsAttr}" fill="${fill}" stroke="${stroke}" stroke-width="${roundNum(sw)}" stroke-linejoin="round" />${renderShapeLabelSvg(obj, b, index, palette)}`;
       break;
     }
     case 'line':
     case 'arrow': {
       const sw = Math.max(1, obj.strokeWidth ?? 2);
-      const stroke = safeExportColor(obj.strokeColor, '#111827');
+      const stroke = mapColorForTheme(safeExportColor(obj.strokeColor, '#111827'), theme, 'stroke');
       const path = computeConnectorPath(obj);
       if (path.routing === 'curved') {
         const d = `M ${roundNum(path.start.x)} ${roundNum(path.start.y)} C ${roundNum(path.cp1.x)} ${roundNum(path.cp1.y)}, ${roundNum(path.cp2.x)} ${roundNum(path.cp2.y)}, ${roundNum(path.end.x)} ${roundNum(path.end.y)}`;
@@ -286,7 +322,7 @@ function renderObjectToSvg(obj, index) {
     case 'text': {
       const fontSize = obj.fontSize || 18;
       const lineHeight = fontSize * 1.35;
-      const fill = safeExportColor(obj.strokeColor, '#111827');
+      const fill = mapColorForTheme(safeExportColor(obj.strokeColor, '#111827'), theme, 'text');
       const lines = String(obj.text || '').split('\n');
       const tspans = lines
         .map(
@@ -299,7 +335,10 @@ function renderObjectToSvg(obj, index) {
     }
     case 'sticky': {
       const pad = getStickyTextInset();
-      const fill = obj.fillColor && obj.fillColor !== 'transparent' ? safeExportColor(obj.fillColor, '#fef3c7') : '#fef3c7';
+      const fill =
+        obj.fillColor && obj.fillColor !== 'transparent'
+          ? mapColorForTheme(safeExportColor(obj.fillColor, '#fef3c7'), theme, 'stickyFill')
+          : palette.defaultStickyFill;
       const fold = Math.min(14, b.width * 0.12, b.height * 0.12);
       const fontSize = obj.fontSize || 15;
       const lineHeight = fontSize * 1.38;
@@ -314,9 +353,9 @@ function renderObjectToSvg(obj, index) {
 
       body = [
         `<defs><clipPath id="${clipId}"><rect x="${roundNum(b.minX + pad)}" y="${roundNum(b.minY + pad)}" width="${roundNum(Math.max(0, b.width - pad * 2))}" height="${roundNum(Math.max(0, b.height - pad * 2))}" /></clipPath></defs>`,
-        `<rect x="${roundNum(b.minX)}" y="${roundNum(b.minY)}" width="${roundNum(b.width)}" height="${roundNum(b.height)}" rx="6" ry="6" fill="${fill}" stroke="rgba(17,24,39,0.12)" stroke-width="1" />`,
-        `<polygon points="${roundNum(b.maxX - fold)},${roundNum(b.maxY)} ${roundNum(b.maxX)},${roundNum(b.maxY - fold)} ${roundNum(b.maxX - fold)},${roundNum(b.maxY - fold)}" fill="rgba(17,24,39,0.08)" />`,
-        `<text clip-path="url(#${clipId})" font-family="${SVG_FONT_STACK}" font-size="${roundNum(fontSize)}" font-weight="500" fill="#1f2937" dominant-baseline="text-before-edge">${tspans}</text>`,
+        `<rect x="${roundNum(b.minX)}" y="${roundNum(b.minY)}" width="${roundNum(b.width)}" height="${roundNum(b.height)}" rx="6" ry="6" fill="${fill}" stroke="${palette.stickyBorder}" stroke-width="1" />`,
+        `<polygon points="${roundNum(b.maxX - fold)},${roundNum(b.maxY)} ${roundNum(b.maxX)},${roundNum(b.maxY - fold)} ${roundNum(b.maxX - fold)},${roundNum(b.maxY - fold)}" fill="${palette.stickyFold}" />`,
+        `<text clip-path="url(#${clipId})" font-family="${SVG_FONT_STACK}" font-size="${roundNum(fontSize)}" font-weight="500" fill="${palette.stickyText}" dominant-baseline="text-before-edge">${tspans}</text>`,
       ].join('');
       break;
     }
@@ -334,13 +373,15 @@ function renderObjectToSvg(obj, index) {
       body = [
         `<defs><clipPath id="${clipId}"><rect x="${roundNum(b.minX)}" y="${roundNum(b.minY)}" width="${roundNum(b.width)}" height="${roundNum(b.height)}" rx="4" ry="4" /></clipPath></defs>`,
         `<image x="${roundNum(b.minX)}" y="${roundNum(b.minY)}" width="${roundNum(b.width)}" height="${roundNum(b.height)}" preserveAspectRatio="none" clip-path="url(#${clipId})" href="${href}" />`,
-        `<rect x="${roundNum(b.minX)}" y="${roundNum(b.minY)}" width="${roundNum(b.width)}" height="${roundNum(b.height)}" rx="4" ry="4" fill="none" stroke="rgba(17,24,39,0.14)" stroke-width="1" />`,
+        `<rect x="${roundNum(b.minX)}" y="${roundNum(b.minY)}" width="${roundNum(b.width)}" height="${roundNum(b.height)}" rx="4" ry="4" fill="none" stroke="${palette.imageBorder}" stroke-width="1" />`,
       ].join('');
       break;
     }
     case 'frame': {
-      const stroke = obj.strokeColor && obj.strokeColor !== 'transparent' ? safeExportColor(obj.strokeColor, '#64748b') : '#64748b';
-      const fill = obj.fillColor && obj.fillColor !== 'transparent' ? safeExportColor(obj.fillColor, 'rgba(255,255,255,0.42)') : 'rgba(255,255,255,0.42)';
+      const rawStroke = obj.strokeColor && obj.strokeColor !== 'transparent' ? safeExportColor(obj.strokeColor, '#64748b') : null;
+      const stroke = rawStroke ? mapColorForTheme(rawStroke, theme, 'stroke') : palette.frameDefaultStroke;
+      const rawFill = obj.fillColor && obj.fillColor !== 'transparent' ? safeExportColor(obj.fillColor, 'rgba(255,255,255,0.42)') : null;
+      const fill = rawFill ? mapColorForTheme(rawFill, theme, 'frameFill') : palette.frameDefaultFill;
       const sw = Math.max(1, obj.strokeWidth || 1.5);
       const label = escapeXml(String(obj.label || 'Section').trim() || 'Section');
       body = [
@@ -373,12 +414,15 @@ export function downloadDocumentJson(docStore) {
 }
 
 export function exportDocumentToSvg(docStore, options = {}) {
-  const objects = docStore.getAllObjects();
+  const theme = normalizeTheme(options.theme);
+  const palette = getCanvasThemeColors(theme);
+  const { objects } = resolveExportObjects(docStore, options);
   const padding = options.padding ?? EXPORT_PADDING;
   const backgroundMode = resolveBackgroundMode(options);
-  const backgroundColor = isValidColor(options.backgroundColor) && options.backgroundColor !== 'transparent'
-    ? options.backgroundColor
-    : EXPORT_BG_COLOR;
+  const backgroundColor =
+    isValidColor(options.backgroundColor) && options.backgroundColor !== 'transparent'
+      ? options.backgroundColor
+      : palette.background;
 
   const { bounds, logicalWidth, logicalHeight } = getExportLayout(objects, padding);
   const translateX = roundNum(padding - bounds.minX);
@@ -398,7 +442,7 @@ export function exportDocumentToSvg(docStore, options = {}) {
       for (let y = 0; y < EXPORT_GRID_MAJOR; y += EXPORT_GRID_STEP) {
         const isMajor = x === 0 || y === 0;
         dots.push(
-          `<circle cx="${x}" cy="${y}" r="${isMajor ? 1.5 : 1.1}" fill="${isMajor ? '#b4becd' : '#d2d8e2'}" />`,
+          `<circle cx="${x}" cy="${y}" r="${isMajor ? 1.5 : 1.1}" fill="${isMajor ? palette.gridMajor : palette.gridMinor}" />`,
         );
       }
     }
@@ -412,7 +456,7 @@ export function exportDocumentToSvg(docStore, options = {}) {
     ...objects.filter((obj) => obj && obj.type === 'frame'),
     ...objects.filter((obj) => obj && obj.type !== 'frame'),
   ];
-  const content = ordered.map((obj, idx) => renderObjectToSvg(obj, idx)).filter(Boolean).join('\n  ');
+  const content = ordered.map((obj, idx) => renderObjectToSvg(obj, idx, theme, palette)).filter(Boolean).join('\n  ');
 
   return [
     '<?xml version="1.0" encoding="UTF-8"?>',
@@ -707,14 +751,16 @@ export function importJsonIntoDocStore(rawText, docStore) {
 }
 
 export function renderBoardToCanvas(docStore, options = {}) {
-  const objects = docStore.getAllObjects();
+  const theme = normalizeTheme(options.theme);
+  const palette = getCanvasThemeColors(theme);
+  const { objects } = resolveExportObjects(docStore, options);
   const scale = options.scale ?? 2;
   const padding = options.padding ?? EXPORT_PADDING;
   const backgroundMode = resolveBackgroundMode(options);
   const backgroundColor =
     isValidColor(options.backgroundColor) && options.backgroundColor !== 'transparent'
       ? options.backgroundColor
-      : EXPORT_BG_COLOR;
+      : palette.background;
 
   const { bounds, logicalWidth, logicalHeight } = getExportLayout(objects, padding);
   const maxScale = Math.min(
@@ -736,37 +782,151 @@ export function renderBoardToCanvas(docStore, options = {}) {
     ctx.fillRect(0, 0, logicalWidth, logicalHeight);
   }
   if (backgroundMode === 'grid') {
-    drawCanvasDotGrid(ctx, logicalWidth, logicalHeight, bounds.minX - padding, bounds.minY - padding);
+    drawCanvasDotGrid(ctx, logicalWidth, logicalHeight, bounds.minX - padding, bounds.minY - padding, palette);
   }
 
   ctx.translate(padding - bounds.minX, padding - bounds.minY);
   for (const obj of objects) {
     if (obj && obj.type === 'frame') {
-      renderObject(ctx, obj);
+      renderObject(ctx, obj, { theme });
     }
   }
   for (const obj of objects) {
     if (obj && obj.type !== 'frame') {
-      renderObject(ctx, obj);
+      renderObject(ctx, obj, { theme });
     }
   }
 
   return canvas;
 }
 
-export async function downloadDocumentPng(docStore, options = {}) {
-  const objects = docStore.getAllObjects();
-  await imageCache.ensureAllLoaded(objects);
+export function canvasToPngBlob(canvas) {
   return new Promise((resolve, reject) => {
-    const canvas = renderBoardToCanvas(docStore, options);
-    const filename = `${sanitizeFilename(docStore.getTitle())}.png`;
+    if (!canvas || typeof canvas.toBlob !== 'function') {
+      reject(new Error('PNG export requires a valid Canvas element.'));
+      return;
+    }
     canvas.toBlob((blob) => {
       if (!blob) {
         reject(new Error('Failed to generate PNG blob.'));
         return;
       }
-      triggerDownload(blob, filename);
-      resolve(filename);
+      resolve(blob);
     }, 'image/png');
   });
+}
+
+export async function downloadDocumentPng(docStore, options = {}) {
+  const { objects } = resolveExportObjects(docStore, options);
+  await imageCache.ensureAllLoaded(objects);
+  const canvas = renderBoardToCanvas(docStore, {
+    ...options,
+    objectsOverride: objects,
+    selectionOnly: false,
+  });
+  const blob = await canvasToPngBlob(canvas);
+  const filename = `${sanitizeFilename(docStore.getTitle())}.png`;
+  triggerDownload(blob, filename);
+  return filename;
+}
+
+export async function copyDocumentPngToClipboard(docStore, options = {}) {
+  const clipboard =
+    options.clipboard !== undefined
+      ? options.clipboard
+      : typeof navigator !== 'undefined'
+        ? navigator.clipboard
+        : null;
+  const ClipboardItemRef =
+    options.ClipboardItemRef !== undefined
+      ? options.ClipboardItemRef
+      : typeof ClipboardItem === 'function'
+        ? ClipboardItem
+        : null;
+
+  if (!clipboard || typeof clipboard.write !== 'function' || typeof ClipboardItemRef !== 'function') {
+    throw new Error('PNG clipboard copy is not supported in this browser. Use Export PNG instead.');
+  }
+
+  const { objects, selectionOnly } = resolveExportObjects(docStore, options);
+  const hasImages = objects.some((obj) => obj && obj.type === 'image');
+
+  const buildPngBlob = async () => {
+    if (hasImages) {
+      await imageCache.ensureAllLoaded(objects);
+    }
+    const canvas = renderBoardToCanvas(docStore, {
+      ...options,
+      scale: options.scale ?? 2,
+      objectsOverride: objects,
+      selectionOnly: false,
+    });
+    return canvasToPngBlob(canvas);
+  };
+
+  // Construct ClipboardItem synchronously with Promise<Blob> so Safari preserves transient activation.
+  const blobPromise = buildPngBlob();
+  let item = null;
+  let constructedWithPromise = false;
+  try {
+    item = new ClipboardItemRef({ 'image/png': blobPromise });
+    constructedWithPromise = true;
+  } catch {
+    constructedWithPromise = false;
+  }
+
+  if (constructedWithPromise && item) {
+    await clipboard.write([item]);
+  } else {
+    const blob = await blobPromise;
+    await clipboard.write([new ClipboardItemRef({ 'image/png': blob })]);
+  }
+
+  return { ok: true, count: objects.length, selectionOnly };
+}
+
+export async function copyDocumentSvgToClipboard(docStore, options = {}) {
+  const clipboard =
+    options.clipboard !== undefined
+      ? options.clipboard
+      : typeof navigator !== 'undefined'
+        ? navigator.clipboard
+        : null;
+  const ClipboardItemRef =
+    options.ClipboardItemRef !== undefined
+      ? options.ClipboardItemRef
+      : typeof ClipboardItem === 'function'
+        ? ClipboardItem
+        : null;
+
+  const { objects, selectionOnly } = resolveExportObjects(docStore, options);
+  const svg = exportDocumentToSvg(docStore, {
+    ...options,
+    objectsOverride: objects,
+    selectionOnly: false,
+  });
+
+  if (clipboard && typeof clipboard.writeText === 'function') {
+    try {
+      await clipboard.writeText(svg);
+      return { ok: true, svg, count: objects.length, selectionOnly };
+    } catch (writeTextErr) {
+      if (clipboard && typeof clipboard.write === 'function' && typeof ClipboardItemRef === 'function') {
+        await clipboard.write([
+          new ClipboardItemRef({ 'text/plain': new Blob([svg], { type: 'text/plain' }) }),
+        ]);
+        return { ok: true, svg, count: objects.length, selectionOnly };
+      }
+      throw writeTextErr;
+    }
+  }
+
+  if (clipboard && typeof clipboard.write === 'function' && typeof ClipboardItemRef === 'function') {
+    await clipboard.write([
+      new ClipboardItemRef({ 'text/plain': new Blob([svg], { type: 'text/plain' }) }),
+    ]);
+    return { ok: true, svg, count: objects.length, selectionOnly };
+  }
+
+  throw new Error('Clipboard text copy is not supported in this browser. Use Export SVG instead.');
 }

@@ -15,9 +15,18 @@ import {
   downloadDocumentJson,
   downloadDocumentPng,
   downloadDocumentSvg,
+  copyDocumentPngToClipboard,
+  copyDocumentSvgToClipboard,
   exportDocumentToMermaid,
   importJsonIntoDocStore,
 } from '../canvas/exporter.js';
+import {
+  applyThemeToDocument,
+  getStoredThemePreference,
+  normalizeTheme,
+  persistThemePreference,
+  resolveInitialTheme,
+} from '../canvas/theme-palette.js';
 import { createBoardObject, OBJECT_TYPES } from '../objects/document-schema.js';
 import { computeCascadedInsertCenter, getObjectBounds } from '../objects/object-geometry.js';
 import { instantiateTemplate } from '../templates/presets.js';
@@ -138,9 +147,13 @@ function bootstrap() {
   }
   const hostKeyStore = new HostKeyStore();
   const roomApi = new RoomApiClient({ signalingUrl: signalingConfig.signalingUrl });
+  const initialTheme = resolveInitialTheme();
+  applyThemeToDocument(initialTheme);
+
   const appState = new AppState({
     roomId: initialRoomId,
     signalingConfigured: signalingConfig.isWorkerConfigured,
+    theme: initialTheme,
   });
   const initialReadOnly = hashInfo.role === 'viewer';
   appState.update({
@@ -196,6 +209,28 @@ function bootstrap() {
   let aiRequestSeq = 0;
   let insertCascadeCount = 0;
   let lastInsertAnchor = null;
+
+  function setClientTheme(nextTheme, { persist = true, toast = false } = {}) {
+    const normalized = normalizeTheme(nextTheme);
+    applyThemeToDocument(normalized);
+    if (persist) {
+      persistThemePreference(normalized);
+    }
+    appState.update({ theme: normalized });
+    renderer?.setTheme(normalized);
+    minimap?.setTheme(normalized);
+    if (toast) {
+      shell?.showToast(normalized === 'dark' ? 'Dark mode enabled' : 'Light mode enabled');
+    }
+  }
+
+  function resolveEffectiveExportTheme() {
+    const mode = appState.get('exportTheme');
+    if (mode === 'light' || mode === 'dark') {
+      return mode;
+    }
+    return normalizeTheme(appState.get('theme'));
+  }
 
   function resolveDiagramInsertCenter(rawCenter) {
     const anchorMoved =
@@ -1168,14 +1203,60 @@ function bootstrap() {
         const next = typeof forceValue === 'boolean' ? forceValue : !appState.get('exportMenuOpen');
         appState.update({ exportMenuOpen: next });
       },
+      onToggleTheme() {
+        const nextTheme = appState.get('theme') === 'dark' ? 'light' : 'dark';
+        setClientTheme(nextTheme, { persist: true, toast: true });
+      },
       onSetExportBackground(mode) {
         const allowed = mode === 'grid' || mode === 'transparent' ? mode : 'solid';
         appState.update({ exportBackground: allowed });
       },
+      onSetExportTheme(mode) {
+        const allowed = mode === 'light' || mode === 'dark' ? mode : 'auto';
+        appState.update({ exportTheme: allowed });
+      },
+      async onCopyPng() {
+        appState.update({ exportMenuOpen: false });
+        try {
+          const background = appState.get('exportBackground') || 'solid';
+          const theme = resolveEffectiveExportTheme();
+          const selectedIds = appState.get('selectedIds') || [];
+          const result = await copyDocumentPngToClipboard(docStore, {
+            scale: 2,
+            background,
+            theme,
+            selectedIds,
+          });
+          shell.showToast(
+            result?.selectionOnly ? 'Copied selected objects as PNG' : 'Copied PNG to clipboard',
+          );
+        } catch (err) {
+          shell.showToast(err?.message || 'Could not copy PNG to clipboard');
+        }
+      },
+      async onCopySvg() {
+        appState.update({ exportMenuOpen: false });
+        try {
+          const background = appState.get('exportBackground') || 'solid';
+          const theme = resolveEffectiveExportTheme();
+          const selectedIds = appState.get('selectedIds') || [];
+          const result = await copyDocumentSvgToClipboard(docStore, {
+            background,
+            theme,
+            selectedIds,
+          });
+          shell.showToast(
+            result?.selectionOnly ? 'Copied selected objects as SVG' : 'Copied SVG to clipboard',
+          );
+        } catch (err) {
+          shell.showToast(err?.message || 'Could not copy SVG to clipboard');
+        }
+      },
       onExportPng() {
         appState.update({ exportMenuOpen: false });
         const background = appState.get('exportBackground') || 'solid';
-        downloadDocumentPng(docStore, { scale: 2, background })
+        const theme = resolveEffectiveExportTheme();
+        downloadDocumentPng(docStore, { scale: 2, background, theme, selectionOnly: false })
           .then((filename) => shell.showToast(`Exported ${filename}`))
           .catch(() => shell.showToast('Failed to export PNG'));
       },
@@ -1183,7 +1264,12 @@ function bootstrap() {
         appState.update({ exportMenuOpen: false });
         try {
           const background = appState.get('exportBackground') || 'solid';
-          const filename = downloadDocumentSvg(docStore, { background });
+          const theme = resolveEffectiveExportTheme();
+          const filename = downloadDocumentSvg(docStore, {
+            background,
+            theme,
+            selectionOnly: false,
+          });
           shell.showToast(`Exported ${filename}`);
         } catch {
           shell.showToast('Failed to export SVG');
@@ -1741,12 +1827,14 @@ function bootstrap() {
     overlayCanvas: shell.cursorCanvas,
     viewport,
     docStore,
+    theme: initialTheme,
     onRender: () => minimap?.render(),
   });
   minimap = new MinimapRenderer({
     canvas: shell.minimapCanvas,
     viewport,
     docStore,
+    theme: initialTheme,
     getStageSize: () => ({ width: renderer.width, height: renderer.height }),
     onNavigate: () => {
       handleUserViewportChanged();
@@ -2138,6 +2226,23 @@ function bootstrap() {
     window.visualViewport.addEventListener('scroll', syncVisualViewport);
   }
 
+  // Follow OS prefers-color-scheme updates only when user has not explicitly picked a theme
+  const colorSchemeQuery =
+    typeof window.matchMedia === 'function'
+      ? window.matchMedia('(prefers-color-scheme: dark)')
+      : null;
+  const handleSystemThemeChange = (event) => {
+    if (getStoredThemePreference() !== null) {
+      return;
+    }
+    setClientTheme(event?.matches ? 'dark' : 'light', { persist: false, toast: false });
+  };
+  if (colorSchemeQuery?.addEventListener) {
+    colorSchemeQuery.addEventListener('change', handleSystemThemeChange);
+  } else if (colorSchemeQuery?.addListener) {
+    colorSchemeQuery.addListener(handleSystemThemeChange);
+  }
+
   // PWA Install Prompt (Chromium) + standalone detection
   const isStandalone =
     window.matchMedia?.('(display-mode: standalone)')?.matches ||
@@ -2377,6 +2482,13 @@ function bootstrap() {
       return;
     }
 
+    if (event.altKey && event.shiftKey && !event.ctrlKey && !event.metaKey && lowerKey === 'd') {
+      event.preventDefault();
+      const nextTheme = appState.get('theme') === 'dark' ? 'light' : 'dark';
+      setClientTheme(nextTheme, { persist: true, toast: true });
+      return;
+    }
+
     if (!event.ctrlKey && !event.metaKey && !event.altKey) {
       if (event.key === '?') {
         appState.update({ shortcutsModalOpen: !appState.get('shortcutsModalOpen') });
@@ -2439,6 +2551,11 @@ function bootstrap() {
     if (window.visualViewport) {
       window.visualViewport.removeEventListener('resize', syncVisualViewport);
       window.visualViewport.removeEventListener('scroll', syncVisualViewport);
+    }
+    if (colorSchemeQuery?.removeEventListener) {
+      colorSchemeQuery.removeEventListener('change', handleSystemThemeChange);
+    } else if (colorSchemeQuery?.removeListener) {
+      colorSchemeQuery.removeListener(handleSystemThemeChange);
     }
     if (handleSwControllerChange && typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
       navigator.serviceWorker.removeEventListener('controllerchange', handleSwControllerChange);

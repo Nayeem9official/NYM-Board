@@ -15,11 +15,9 @@ import {
   getStickyTextInset,
 } from '../objects/object-geometry.js';
 import { imageCache } from './image-cache.js';
+import { getCanvasThemeColors, mapColorForTheme, normalizeTheme } from './theme-palette.js';
 
 const FONT_STACK = "'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
-const SELECTION_COLOR = '#2563eb';
-const HOVER_COLOR = 'rgba(37, 99, 235, 0.55)';
-const ERASER_HIGHLIGHT_COLOR = '#dc2626';
 
 function breakOverlongWord(ctx, word, maxWidth) {
   const chunks = [];
@@ -89,14 +87,15 @@ function drawRoundedRectPath(ctx, x, y, width, height, radius) {
   ctx.closePath();
 }
 
-function renderPen(ctx, obj) {
+function renderPen(ctx, obj, theme, palette) {
   const pts = obj.points || [];
   if (pts.length === 0) {
     return;
   }
 
-  ctx.strokeStyle = obj.strokeColor || '#111827';
-  ctx.fillStyle = obj.strokeColor || '#111827';
+  const ink = mapColorForTheme(obj.strokeColor || '#111827', theme, 'stroke') || palette.defaultInk;
+  ctx.strokeStyle = ink;
+  ctx.fillStyle = ink;
   ctx.lineWidth = Math.max(1, obj.strokeWidth || 2);
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
@@ -120,7 +119,7 @@ function renderPen(ctx, obj) {
   ctx.stroke();
 }
 
-function renderShapeLabel(ctx, obj, bounds) {
+function renderShapeLabel(ctx, obj, bounds, palette) {
   const raw = typeof obj.text === 'string' ? obj.text : '';
   if (!raw.trim()) {
     return;
@@ -135,7 +134,7 @@ function renderShapeLabel(ctx, obj, bounds) {
   ctx.clip();
 
   ctx.font = `500 ${fontSize}px ${FONT_STACK}`;
-  ctx.fillStyle = '#0f172a';
+  ctx.fillStyle = palette.shapeLabel;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
 
@@ -151,40 +150,40 @@ function renderShapeLabel(ctx, obj, bounds) {
   ctx.restore();
 }
 
-function renderRect(ctx, obj) {
+function renderRect(ctx, obj, theme, palette) {
   const b = getObjectLocalBounds(obj);
   drawRoundedRectPath(ctx, b.minX, b.minY, b.width, b.height, 4);
 
   if (obj.fillColor && obj.fillColor !== 'transparent') {
-    ctx.fillStyle = obj.fillColor;
+    ctx.fillStyle = mapColorForTheme(obj.fillColor, theme, 'fill');
     ctx.fill();
   }
   if ((obj.strokeWidth ?? 2) > 0 && obj.strokeColor !== 'transparent') {
-    ctx.strokeStyle = obj.strokeColor || '#111827';
+    ctx.strokeStyle = mapColorForTheme(obj.strokeColor || '#111827', theme, 'stroke') || palette.defaultInk;
     ctx.lineWidth = obj.strokeWidth ?? 2;
     ctx.stroke();
   }
-  renderShapeLabel(ctx, obj, b);
+  renderShapeLabel(ctx, obj, b, palette);
 }
 
-function renderEllipse(ctx, obj) {
+function renderEllipse(ctx, obj, theme, palette) {
   const b = getObjectLocalBounds(obj);
   ctx.beginPath();
   ctx.ellipse(b.cx, b.cy, Math.max(0.5, b.width / 2), Math.max(0.5, b.height / 2), 0, 0, Math.PI * 2);
 
   if (obj.fillColor && obj.fillColor !== 'transparent') {
-    ctx.fillStyle = obj.fillColor;
+    ctx.fillStyle = mapColorForTheme(obj.fillColor, theme, 'fill');
     ctx.fill();
   }
   if ((obj.strokeWidth ?? 2) > 0 && obj.strokeColor !== 'transparent') {
-    ctx.strokeStyle = obj.strokeColor || '#111827';
+    ctx.strokeStyle = mapColorForTheme(obj.strokeColor || '#111827', theme, 'stroke') || palette.defaultInk;
     ctx.lineWidth = obj.strokeWidth ?? 2;
     ctx.stroke();
   }
-  renderShapeLabel(ctx, obj, b);
+  renderShapeLabel(ctx, obj, b, palette);
 }
 
-function renderDiamond(ctx, obj) {
+function renderDiamond(ctx, obj, theme, palette) {
   const b = getObjectLocalBounds(obj);
   const verts = getDiamondVertices(b);
   ctx.beginPath();
@@ -195,22 +194,23 @@ function renderDiamond(ctx, obj) {
   ctx.closePath();
 
   if (obj.fillColor && obj.fillColor !== 'transparent') {
-    ctx.fillStyle = obj.fillColor;
+    ctx.fillStyle = mapColorForTheme(obj.fillColor, theme, 'fill');
     ctx.fill();
   }
   if ((obj.strokeWidth ?? 2) > 0 && obj.strokeColor !== 'transparent') {
-    ctx.strokeStyle = obj.strokeColor || '#111827';
+    ctx.strokeStyle = mapColorForTheme(obj.strokeColor || '#111827', theme, 'stroke') || palette.defaultInk;
     ctx.lineWidth = obj.strokeWidth ?? 2;
     ctx.lineJoin = 'round';
     ctx.stroke();
   }
-  renderShapeLabel(ctx, obj, b);
+  renderShapeLabel(ctx, obj, b, palette);
 }
 
-function renderLine(ctx, obj, withArrowHead = false) {
+function renderLine(ctx, obj, withArrowHead, theme, palette) {
   const width = Math.max(1, obj.strokeWidth ?? 2);
-  ctx.strokeStyle = obj.strokeColor || '#111827';
-  ctx.fillStyle = obj.strokeColor || '#111827';
+  const ink = mapColorForTheme(obj.strokeColor || '#111827', theme, 'stroke') || palette.defaultInk;
+  ctx.strokeStyle = ink;
+  ctx.fillStyle = ink;
   ctx.lineWidth = width;
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
@@ -248,11 +248,11 @@ function renderLine(ctx, obj, withArrowHead = false) {
   }
 }
 
-function renderText(ctx, obj) {
+function renderText(ctx, obj, theme, palette) {
   const fontSize = obj.fontSize || 18;
   const lineHeight = fontSize * 1.35;
   ctx.font = `500 ${fontSize}px ${FONT_STACK}`;
-  ctx.fillStyle = obj.strokeColor || '#111827';
+  ctx.fillStyle = mapColorForTheme(obj.strokeColor || '#111827', theme, 'text') || palette.defaultInk;
   ctx.textBaseline = 'top';
   ctx.textAlign = 'left';
 
@@ -262,25 +262,28 @@ function renderText(ctx, obj) {
   });
 }
 
-function renderSticky(ctx, obj) {
+function renderSticky(ctx, obj, theme, palette) {
   const b = getObjectLocalBounds(obj);
   const pad = getStickyTextInset();
 
   // Subtle card elevation shadow
   ctx.save();
-  ctx.shadowColor = 'rgba(17, 24, 39, 0.12)';
+  ctx.shadowColor = palette.stickyShadow;
   ctx.shadowBlur = 12;
   ctx.shadowOffsetX = 0;
   ctx.shadowOffsetY = 4;
 
   drawRoundedRectPath(ctx, b.minX, b.minY, b.width, b.height, 6);
-  ctx.fillStyle = obj.fillColor && obj.fillColor !== 'transparent' ? obj.fillColor : '#fef3c7';
+  ctx.fillStyle =
+    obj.fillColor && obj.fillColor !== 'transparent'
+      ? mapColorForTheme(obj.fillColor, theme, 'stickyFill')
+      : palette.defaultStickyFill;
   ctx.fill();
   ctx.restore();
 
   // Subtle hairline border
   drawRoundedRectPath(ctx, b.minX, b.minY, b.width, b.height, 6);
-  ctx.strokeStyle = 'rgba(17, 24, 39, 0.12)';
+  ctx.strokeStyle = palette.stickyBorder;
   ctx.lineWidth = 1;
   ctx.stroke();
 
@@ -291,7 +294,7 @@ function renderSticky(ctx, obj) {
   ctx.lineTo(b.maxX, b.maxY - fold);
   ctx.lineTo(b.maxX - fold, b.maxY - fold);
   ctx.closePath();
-  ctx.fillStyle = 'rgba(17, 24, 39, 0.08)';
+  ctx.fillStyle = palette.stickyFold;
   ctx.fill();
 
   // Wrapped text
@@ -303,7 +306,7 @@ function renderSticky(ctx, obj) {
   ctx.clip();
 
   ctx.font = `500 ${fontSize}px ${FONT_STACK}`;
-  ctx.fillStyle = '#1f2937';
+  ctx.fillStyle = palette.stickyText;
   ctx.textBaseline = 'top';
   ctx.textAlign = 'left';
 
@@ -314,7 +317,7 @@ function renderSticky(ctx, obj) {
   ctx.restore();
 }
 
-function renderImage(ctx, obj, bitmapOverride = null) {
+function renderImage(ctx, obj, bitmapOverride = null, palette) {
   const b = getObjectLocalBounds(obj);
   const bitmap = bitmapOverride || imageCache.getBitmap(obj);
 
@@ -325,9 +328,9 @@ function renderImage(ctx, obj, bitmapOverride = null) {
   if (bitmap) {
     ctx.drawImage(bitmap, b.minX, b.minY, b.width, b.height);
   } else {
-    ctx.fillStyle = '#eef2f6';
+    ctx.fillStyle = palette.imagePlaceholderBg;
     ctx.fillRect(b.minX, b.minY, b.width, b.height);
-    ctx.strokeStyle = '#94a3b8';
+    ctx.strokeStyle = palette.imagePlaceholderStroke;
     ctx.lineWidth = 1.5;
     ctx.beginPath();
     ctx.moveTo(b.minX + b.width * 0.28, b.minY + b.height * 0.65);
@@ -339,23 +342,26 @@ function renderImage(ctx, obj, bitmapOverride = null) {
   ctx.restore();
 
   drawRoundedRectPath(ctx, b.minX, b.minY, b.width, b.height, 4);
-  ctx.strokeStyle = 'rgba(17, 24, 39, 0.14)';
+  ctx.strokeStyle = palette.imageBorder;
   ctx.lineWidth = 1;
   ctx.stroke();
 }
 
-function renderFrame(ctx, obj) {
+function renderFrame(ctx, obj, theme, palette) {
   const b = getObjectLocalBounds(obj);
-  const strokeColor = obj.strokeColor && obj.strokeColor !== 'transparent' ? obj.strokeColor : '#64748b';
+  const rawStroke = obj.strokeColor && obj.strokeColor !== 'transparent' ? obj.strokeColor : null;
+  const strokeColor = rawStroke
+    ? mapColorForTheme(rawStroke, theme, 'stroke')
+    : palette.frameDefaultStroke;
   const hasFill = obj.fillColor && obj.fillColor !== 'transparent';
 
   ctx.save();
   drawRoundedRectPath(ctx, b.minX, b.minY, b.width, b.height, 10);
   if (hasFill) {
-    ctx.fillStyle = obj.fillColor;
+    ctx.fillStyle = mapColorForTheme(obj.fillColor, theme, 'frameFill');
     ctx.fill();
   } else {
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.42)';
+    ctx.fillStyle = palette.frameDefaultFill;
     ctx.fill();
   }
   ctx.strokeStyle = strokeColor;
@@ -380,6 +386,9 @@ export function renderObject(ctx, obj, options = {}) {
     return;
   }
 
+  const theme = normalizeTheme(options.theme);
+  const palette = getCanvasThemeColors(theme);
+
   ctx.save();
   ctx.globalAlpha = options.opacity ?? obj.opacity ?? 1;
 
@@ -393,34 +402,34 @@ export function renderObject(ctx, obj, options = {}) {
 
   switch (obj.type) {
     case 'pen':
-      renderPen(ctx, obj);
+      renderPen(ctx, obj, theme, palette);
       break;
     case 'rect':
-      renderRect(ctx, obj);
+      renderRect(ctx, obj, theme, palette);
       break;
     case 'ellipse':
-      renderEllipse(ctx, obj);
+      renderEllipse(ctx, obj, theme, palette);
       break;
     case 'diamond':
-      renderDiamond(ctx, obj);
+      renderDiamond(ctx, obj, theme, palette);
       break;
     case 'line':
-      renderLine(ctx, obj, false);
+      renderLine(ctx, obj, false, theme, palette);
       break;
     case 'arrow':
-      renderLine(ctx, obj, true);
+      renderLine(ctx, obj, true, theme, palette);
       break;
     case 'text':
-      renderText(ctx, obj);
+      renderText(ctx, obj, theme, palette);
       break;
     case 'sticky':
-      renderSticky(ctx, obj);
+      renderSticky(ctx, obj, theme, palette);
       break;
     case 'image':
-      renderImage(ctx, obj, options.bitmap || null);
+      renderImage(ctx, obj, options.bitmap || null, palette);
       break;
     case 'frame':
-      renderFrame(ctx, obj);
+      renderFrame(ctx, obj, theme, palette);
       break;
     default:
       break;
@@ -438,11 +447,11 @@ function drawBoundingOutline(ctx, bounds, zoom, color, lineDash = []) {
   ctx.restore();
 }
 
-function drawHandleBox(ctx, x, y, zoom, circular = false) {
+function drawHandleBox(ctx, x, y, zoom, circular = false, palette) {
   const half = 4.2 / zoom;
   ctx.save();
-  ctx.fillStyle = '#ffffff';
-  ctx.strokeStyle = SELECTION_COLOR;
+  ctx.fillStyle = palette.handleFill;
+  ctx.strokeStyle = palette.selection;
   ctx.lineWidth = 1.5 / zoom;
   if (circular) {
     ctx.beginPath();
@@ -456,8 +465,9 @@ function drawHandleBox(ctx, x, y, zoom, circular = false) {
   ctx.restore();
 }
 
-export function renderSelectionOverlay(ctx, overlay, zoom = 1) {
+export function renderSelectionOverlay(ctx, overlay, zoom = 1, theme = 'light') {
   const safeZoom = Math.max(0.1, zoom);
+  const palette = getCanvasThemeColors(theme);
 
   // Hovered outline (subtle cue for select or red cue for eraser)
   if (overlay.hoveredObject) {
@@ -475,7 +485,7 @@ export function renderSelectionOverlay(ctx, overlay, zoom = 1) {
       ctx,
       b,
       safeZoom,
-      isEraser ? ERASER_HIGHLIGHT_COLOR : HOVER_COLOR,
+      isEraser ? palette.eraserHover : palette.hover,
       isEraser ? [4 / safeZoom, 3 / safeZoom] : [],
     );
     ctx.restore();
@@ -489,14 +499,14 @@ export function renderSelectionOverlay(ctx, overlay, zoom = 1) {
     if (obj.type === 'line' || obj.type === 'arrow') {
       if (isLocked) {
         const b = getObjectLocalBounds(obj);
-        drawBoundingOutline(ctx, b, safeZoom, '#64748b', [4 / safeZoom, 3 / safeZoom]);
-        drawLockBadge(ctx, b.maxX, b.minY, safeZoom);
+        drawBoundingOutline(ctx, b, safeZoom, palette.lockedOutline, [4 / safeZoom, 3 / safeZoom]);
+        drawLockBadge(ctx, b.maxX, b.minY, safeZoom, palette);
         return;
       }
       const endpoints = getArrowEndpointHandles(obj);
       if (endpoints) {
-        drawHandleBox(ctx, endpoints.start.x, endpoints.start.y, safeZoom, true);
-        drawHandleBox(ctx, endpoints.end.x, endpoints.end.y, safeZoom, true);
+        drawHandleBox(ctx, endpoints.start.x, endpoints.start.y, safeZoom, true, palette);
+        drawHandleBox(ctx, endpoints.end.x, endpoints.end.y, safeZoom, true, palette);
       }
       return;
     }
@@ -516,26 +526,26 @@ export function renderSelectionOverlay(ctx, overlay, zoom = 1) {
       ctx,
       b,
       safeZoom,
-      isLocked ? '#64748b' : SELECTION_COLOR,
+      isLocked ? palette.lockedOutline : palette.selection,
       isLocked ? [4 / safeZoom, 3 / safeZoom] : [],
     );
 
     if (isLocked) {
-      drawLockBadge(ctx, b.maxX, b.minY, safeZoom);
+      drawLockBadge(ctx, b.maxX, b.minY, safeZoom, palette);
     } else {
       if (includeRotate && handles.rotate) {
-        ctx.strokeStyle = SELECTION_COLOR;
+        ctx.strokeStyle = palette.selection;
         ctx.lineWidth = 1.25 / safeZoom;
         ctx.beginPath();
         ctx.moveTo(b.cx, b.minY);
         ctx.lineTo(handles.rotate.x, handles.rotate.y);
         ctx.stroke();
-        drawHandleBox(ctx, handles.rotate.x, handles.rotate.y, safeZoom, true);
+        drawHandleBox(ctx, handles.rotate.x, handles.rotate.y, safeZoom, true, palette);
       }
 
       for (const [name, pt] of Object.entries(handles)) {
         if (name === 'rotate') continue;
-        drawHandleBox(ctx, pt.x, pt.y, safeZoom, false);
+        drawHandleBox(ctx, pt.x, pt.y, safeZoom, false, palette);
       }
     }
     ctx.restore();
@@ -548,16 +558,16 @@ export function renderSelectionOverlay(ctx, overlay, zoom = 1) {
         ctx.rotate(obj.rotation);
         ctx.translate(-b.cx, -b.cy);
       }
-      drawBoundingOutline(ctx, b, safeZoom, 'rgba(37, 99, 235, 0.4)');
+      drawBoundingOutline(ctx, b, safeZoom, palette.multiSelectOutline);
       ctx.restore();
     }
 
     const groupBounds = getSelectionBounds(selected);
     if (groupBounds) {
-      drawBoundingOutline(ctx, groupBounds, safeZoom, SELECTION_COLOR);
+      drawBoundingOutline(ctx, groupBounds, safeZoom, palette.selection);
       const handles = getTransformHandles(groupBounds, safeZoom, false);
       for (const pt of Object.values(handles)) {
-        drawHandleBox(ctx, pt.x, pt.y, safeZoom, false);
+        drawHandleBox(ctx, pt.x, pt.y, safeZoom, false, palette);
       }
     }
   }
@@ -566,8 +576,8 @@ export function renderSelectionOverlay(ctx, overlay, zoom = 1) {
   if (overlay.marquee) {
     const m = overlay.marquee;
     ctx.save();
-    ctx.fillStyle = 'rgba(37, 99, 235, 0.08)';
-    ctx.strokeStyle = SELECTION_COLOR;
+    ctx.fillStyle = palette.marqueeFill;
+    ctx.strokeStyle = palette.selection;
     ctx.lineWidth = 1.25 / safeZoom;
     ctx.fillRect(m.minX, m.minY, m.width, m.height);
     ctx.strokeRect(m.minX, m.minY, m.width, m.height);
@@ -575,12 +585,13 @@ export function renderSelectionOverlay(ctx, overlay, zoom = 1) {
   }
 }
 
-export function renderRemoteCursors(ctx, remotePeers = [], zoom = 1) {
+export function renderRemoteCursors(ctx, remotePeers = [], zoom = 1, theme = 'light') {
   if (!Array.isArray(remotePeers) || remotePeers.length === 0) {
     return;
   }
   const safeZoom = Math.max(0.1, zoom);
   const invScale = 1 / safeZoom;
+  const palette = getCanvasThemeColors(theme);
 
   for (const peer of remotePeers) {
     if (!peer || !peer.cursor) {
@@ -607,7 +618,7 @@ export function renderRemoteCursors(ctx, remotePeers = [], zoom = 1) {
     ctx.closePath();
     ctx.fillStyle = color;
     ctx.fill();
-    ctx.strokeStyle = '#ffffff';
+    ctx.strokeStyle = palette.cursorStroke;
     ctx.lineWidth = 1.4;
     ctx.stroke();
 
@@ -633,9 +644,10 @@ export function renderRemoteCursors(ctx, remotePeers = [], zoom = 1) {
   }
 }
 
-export function renderSnapGuides(ctx, objects = [], activeAnchor = null, zoom = 1) {
+export function renderSnapGuides(ctx, objects = [], activeAnchor = null, zoom = 1, theme = 'light') {
   const safeZoom = Math.max(0.1, zoom);
   const dotRadius = 4 / safeZoom;
+  const palette = getCanvasThemeColors(theme);
 
   ctx.save();
   for (const obj of objects) {
@@ -650,16 +662,16 @@ export function renderSnapGuides(ctx, objects = [], activeAnchor = null, zoom = 
         activeAnchor.anchor === pt.anchor;
       ctx.beginPath();
       ctx.arc(pt.x, pt.y, isActive ? dotRadius * 1.45 : dotRadius, 0, Math.PI * 2);
-      ctx.fillStyle = isActive ? SELECTION_COLOR : '#ffffff';
+      ctx.fillStyle = isActive ? palette.selection : palette.handleFill;
       ctx.fill();
       ctx.lineWidth = (isActive ? 2 : 1.5) / safeZoom;
-      ctx.strokeStyle = isActive ? '#ffffff' : SELECTION_COLOR;
+      ctx.strokeStyle = isActive ? palette.handleFill : palette.selection;
       ctx.stroke();
 
       if (isActive) {
         ctx.beginPath();
         ctx.arc(pt.x, pt.y, dotRadius * 2.15, 0, Math.PI * 2);
-        ctx.strokeStyle = 'rgba(37, 99, 235, 0.45)';
+        ctx.strokeStyle = palette.snapRing;
         ctx.lineWidth = 2 / safeZoom;
         ctx.stroke();
       }
@@ -668,17 +680,17 @@ export function renderSnapGuides(ctx, objects = [], activeAnchor = null, zoom = 
   ctx.restore();
 }
 
-function drawLockBadge(ctx, x, y, zoom) {
+function drawLockBadge(ctx, x, y, zoom, palette) {
   const safeZoom = Math.max(0.1, zoom);
   ctx.save();
   ctx.translate(x, y);
   ctx.scale(1 / safeZoom, 1 / safeZoom);
 
   drawRoundedRectPath(ctx, -18, -20, 18, 18, 4);
-  ctx.fillStyle = '#334155';
+  ctx.fillStyle = palette.lockBadgeBg;
   ctx.fill();
 
-  ctx.strokeStyle = '#ffffff';
+  ctx.strokeStyle = palette.lockBadgeFg;
   ctx.lineWidth = 1.5;
   ctx.strokeRect(-13, -10.5, 8, 5.5);
   ctx.beginPath();
@@ -687,13 +699,14 @@ function drawLockBadge(ctx, x, y, zoom) {
   ctx.restore();
 }
 
-export function renderAlignmentGuides(ctx, guides = [], zoom = 1) {
+export function renderAlignmentGuides(ctx, guides = [], zoom = 1, theme = 'light') {
   if (!Array.isArray(guides) || guides.length === 0) {
     return;
   }
   const safeZoom = Math.max(0.1, zoom);
+  const palette = getCanvasThemeColors(theme);
   ctx.save();
-  ctx.strokeStyle = '#2563eb';
+  ctx.strokeStyle = palette.alignmentGuide;
   ctx.lineWidth = 1.15 / safeZoom;
   ctx.setLineDash([4 / safeZoom, 3 / safeZoom]);
   for (const guide of guides) {
@@ -713,7 +726,7 @@ export function renderAlignmentGuides(ctx, guides = [], zoom = 1) {
 export function renderQuickCreateHandles(
   ctx,
   selectedObjects = [],
-  { hoveredDirection = null, isDragging = false, zoom = 1 } = {},
+  { hoveredDirection = null, isDragging = false, zoom = 1, theme = 'light' } = {},
 ) {
   if (isDragging || !Array.isArray(selectedObjects) || selectedObjects.length !== 1) {
     return;
@@ -725,6 +738,7 @@ export function renderQuickCreateHandles(
   const safeZoom = Math.max(0.1, zoom);
   const handles = getQuickCreateHandles(target, safeZoom);
   const plusHalf = 4.2 / safeZoom;
+  const palette = getCanvasThemeColors(theme);
 
   ctx.save();
   for (const handle of handles) {
@@ -733,14 +747,14 @@ export function renderQuickCreateHandles(
 
     ctx.beginPath();
     ctx.arc(handle.x, handle.y, r, 0, Math.PI * 2);
-    ctx.fillStyle = isHovered ? SELECTION_COLOR : 'rgba(255, 255, 255, 0.96)';
+    ctx.fillStyle = isHovered ? palette.selection : palette.quickCreateBg;
     ctx.fill();
     ctx.lineWidth = (isHovered ? 1.5 : 1.25) / safeZoom;
-    ctx.strokeStyle = isHovered ? SELECTION_COLOR : 'rgba(37, 99, 235, 0.52)';
+    ctx.strokeStyle = isHovered ? palette.selection : palette.quickCreateBorder;
     ctx.stroke();
 
     ctx.beginPath();
-    ctx.strokeStyle = isHovered ? '#ffffff' : SELECTION_COLOR;
+    ctx.strokeStyle = isHovered ? '#ffffff' : palette.selection;
     ctx.lineWidth = 1.6 / safeZoom;
     ctx.lineCap = 'round';
     ctx.moveTo(handle.x - plusHalf, handle.y);

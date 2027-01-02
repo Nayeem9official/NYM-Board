@@ -1,4 +1,5 @@
 import { getObjectBounds } from '../objects/object-geometry.js';
+import { getCanvasThemeColors, mapColorForTheme, normalizeTheme } from './theme-palette.js';
 
 /**
  * Pure coordinate transform helper for mapping world bounds and viewport
@@ -48,12 +49,13 @@ export function computeMinimapTransform(objects, viewBounds, mapWidth, mapHeight
  * Uses zero inline styles and minimal CPU overhead.
  */
 export class MinimapRenderer {
-  constructor({ canvas, viewport, docStore, getStageSize, onNavigate = () => {} }) {
+  constructor({ canvas, viewport, docStore, getStageSize, theme = 'light', onNavigate = () => {} }) {
     this.canvas = canvas;
     this.ctx = canvas.getContext('2d');
     this.viewport = viewport;
     this.docStore = docStore;
     this._getStageSize = getStageSize;
+    this._theme = normalizeTheme(theme);
     this._onNavigate = onNavigate;
     this._dragging = false;
     this._lastTransform = null;
@@ -95,6 +97,15 @@ export class MinimapRenderer {
     this.render();
   }
 
+  setTheme(nextTheme) {
+    const normalized = normalizeTheme(nextTheme);
+    if (normalized === this._theme) {
+      return;
+    }
+    this._theme = normalized;
+    this.render();
+  }
+
   _jumpToEvent(event) {
     if (!this._lastTransform) {
       return;
@@ -129,12 +140,13 @@ export class MinimapRenderer {
     const tf = computeMinimapTransform(objects, viewBounds, width, height, 8);
     this._lastTransform = tf;
 
+    const palette = getCanvasThemeColors(this._theme);
     const ctx = this.ctx;
     ctx.save();
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, width, height);
 
-    ctx.fillStyle = '#f8fafc';
+    ctx.fillStyle = palette.minimapBg;
     ctx.fillRect(0, 0, width, height);
 
     // Draw scaled object thumbnails
@@ -144,14 +156,20 @@ export class MinimapRenderer {
       const w = Math.max(2, b.width * tf.scale);
       const h = Math.max(2, b.height * tf.scale);
       if (obj.type === 'frame') {
-        ctx.strokeStyle = 'rgba(100, 116, 139, 0.7)';
+        ctx.strokeStyle = palette.minimapFrameStroke;
         ctx.lineWidth = 1;
         ctx.strokeRect(p1.x, p1.y, w, h);
       } else if (obj.type === 'sticky') {
-        ctx.fillStyle = obj.fillColor && obj.fillColor !== 'transparent' ? obj.fillColor : '#fef3c7';
+        ctx.fillStyle =
+          obj.fillColor && obj.fillColor !== 'transparent'
+            ? mapColorForTheme(obj.fillColor, this._theme, 'stickyFill')
+            : palette.defaultStickyFill;
         ctx.fillRect(p1.x, p1.y, w, h);
       } else {
-        ctx.fillStyle = obj.strokeColor && obj.strokeColor !== 'transparent' ? obj.strokeColor : '#475569';
+        ctx.fillStyle =
+          obj.strokeColor && obj.strokeColor !== 'transparent'
+            ? mapColorForTheme(obj.strokeColor, this._theme, 'stroke')
+            : palette.minimapFallbackFill;
         ctx.globalAlpha = 0.65;
         ctx.fillRect(p1.x, p1.y, w, h);
         ctx.globalAlpha = 1;
@@ -162,8 +180,8 @@ export class MinimapRenderer {
     const vp1 = tf.worldToMap(viewBounds.minX, viewBounds.minY);
     const vpW = Math.max(6, (viewBounds.maxX - viewBounds.minX) * tf.scale);
     const vpH = Math.max(6, (viewBounds.maxY - viewBounds.minY) * tf.scale);
-    ctx.fillStyle = 'rgba(37, 99, 235, 0.12)';
-    ctx.strokeStyle = '#2563eb';
+    ctx.fillStyle = palette.minimapViewportFill;
+    ctx.strokeStyle = palette.minimapViewportStroke;
     ctx.lineWidth = 1.25;
     ctx.fillRect(vp1.x, vp1.y, vpW, vpH);
     ctx.strokeRect(vp1.x, vp1.y, vpW, vpH);

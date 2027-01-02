@@ -9,6 +9,7 @@ import {
 } from './object-renderer.js';
 import { getObjectBounds } from '../objects/object-geometry.js';
 import { imageCache } from './image-cache.js';
+import { getCanvasThemeColors, normalizeTheme } from './theme-palette.js';
 
 const GRID_BASE_STEP = 24;
 const GRID_MAJOR_MULTIPLIER = 5;
@@ -83,13 +84,14 @@ export function cullObjectsToBounds(objects, viewBounds, padding = 0) {
  * Moving remote cursors only redraws the lightweight overlay layer—never the full board.
  */
 export class CanvasRenderer {
-  constructor({ canvas, overlayCanvas = null, viewport, docStore, onRender = null }) {
+  constructor({ canvas, overlayCanvas = null, viewport, docStore, theme = 'light', onRender = null }) {
     this.canvas = canvas;
     this.ctx = canvas.getContext('2d');
     this.overlayCanvas = overlayCanvas;
     this.overlayCtx = overlayCanvas ? overlayCanvas.getContext('2d') : null;
     this.viewport = viewport;
     this.docStore = docStore;
+    this._theme = normalizeTheme(theme);
     this._onRender = typeof onRender === 'function' ? onRender : null;
     this.width = 0;
     this.height = 0;
@@ -140,6 +142,18 @@ export class CanvasRenderer {
   setDocStore(nextDocStore) {
     this.docStore = nextDocStore;
     this.requestRender();
+  }
+
+  setTheme(nextTheme) {
+    const normalized = normalizeTheme(nextTheme);
+    if (normalized === this._theme) {
+      return;
+    }
+    this._theme = normalized;
+    this.requestRender();
+    if (this.overlayCtx) {
+      this.requestCursorRender();
+    }
   }
 
   setOverlay(patch) {
@@ -277,16 +291,17 @@ export class CanvasRenderer {
     if (!ctx) {
       return;
     }
+    const palette = getCanvasThemeColors(this._theme);
 
     ctx.save();
     ctx.setTransform(this.scaleX, 0, 0, this.scaleY, 0, 0);
 
-    // Light neutral workspace surface
-    ctx.fillStyle = '#f6f7f9';
+    // Workspace canvas surface
+    ctx.fillStyle = palette.background;
     ctx.fillRect(0, 0, this.width, this.height);
 
-    this._renderDotGrid(ctx);
-    this._renderOriginCrosshair(ctx);
+    this._renderDotGrid(ctx, palette);
+    this._renderOriginCrosshair(ctx, palette);
 
     ctx.save();
     ctx.translate(this.viewport.offsetX, this.viewport.offsetY);
@@ -347,17 +362,18 @@ export class CanvasRenderer {
       octx.translate(this.viewport.offsetX, this.viewport.offsetY);
       octx.scale(this.viewport.zoom, this.viewport.zoom);
       if (hasGuides) {
-        renderAlignmentGuides(octx, guides, this.viewport.zoom);
+        renderAlignmentGuides(octx, guides, this.viewport.zoom, this._theme);
       }
       if (hasQuickCreate) {
         renderQuickCreateHandles(octx, selectedObjects, {
           hoveredDirection: this._overlay.quickCreateHovered,
           isDragging: this._overlay.isDragging,
           zoom: this.viewport.zoom,
+          theme: this._theme,
         });
       }
       if (hasCursors) {
-        renderRemoteCursors(octx, cursors, this.viewport.zoom);
+        renderRemoteCursors(octx, cursors, this.viewport.zoom, this._theme);
       }
       if (hasTrails) {
         trailsStillActive = renderLaserTrails(octx, this._laserTrails, performance.now(), this.viewport.zoom);
@@ -372,7 +388,7 @@ export class CanvasRenderer {
     }
   }
 
-  _renderDotGrid(ctx) {
+  _renderDotGrid(ctx, palette = getCanvasThemeColors(this._theme)) {
     const { zoom } = this.viewport;
     let worldStep = GRID_BASE_STEP;
     while (worldStep * zoom < 14) {
@@ -389,7 +405,7 @@ export class CanvasRenderer {
     const minorRadius = zoom < 0.5 ? 0.9 : 1.1;
     const majorRadius = 1.5;
 
-    ctx.fillStyle = '#d2d8e2';
+    ctx.fillStyle = palette.gridMinor;
     ctx.beginPath();
     for (let x = startX; x <= endX; x += worldStep) {
       if (Math.abs(x % majorStep) < 0.001) {
@@ -406,7 +422,7 @@ export class CanvasRenderer {
     }
     ctx.fill();
 
-    ctx.fillStyle = '#b4becd';
+    ctx.fillStyle = palette.gridMajor;
     ctx.beginPath();
     for (let x = startX; x <= endX; x += worldStep) {
       for (let y = startY; y <= endY; y += worldStep) {
@@ -423,13 +439,13 @@ export class CanvasRenderer {
     ctx.fill();
   }
 
-  _renderOriginCrosshair(ctx) {
+  _renderOriginCrosshair(ctx, palette = getCanvasThemeColors(this._theme)) {
     const origin = this.viewport.worldToScreen(0, 0);
     if (origin.x < -20 || origin.x > this.width + 20 || origin.y < -20 || origin.y > this.height + 20) {
       return;
     }
 
-    ctx.strokeStyle = 'rgba(37, 99, 235, 0.28)';
+    ctx.strokeStyle = palette.originCrosshair;
     ctx.lineWidth = 1;
     ctx.beginPath();
     ctx.moveTo(origin.x - 10, origin.y);
@@ -453,13 +469,13 @@ export class CanvasRenderer {
     // Render Frames/Sections first so contained content sits cleanly on top
     for (const obj of visibleObjects) {
       if (obj.type === 'frame' && obj.id !== hiddenId) {
-        renderObject(ctx, obj);
+        renderObject(ctx, obj, { theme: this._theme });
         renderedCount += 1;
       }
     }
     for (const obj of visibleObjects) {
       if (obj.type !== 'frame' && obj.id !== hiddenId) {
-        renderObject(ctx, obj);
+        renderObject(ctx, obj, { theme: this._theme });
         renderedCount += 1;
       }
     }
@@ -477,15 +493,15 @@ export class CanvasRenderer {
     this.lastRenderStats.culledObjects = Math.max(0, objects.length - visibleObjects.length);
 
     if (this._overlay.showSnapAnchors || this._overlay.activeAnchor) {
-      renderSnapGuides(ctx, visibleObjects, this._overlay.activeAnchor, this.viewport.zoom);
+      renderSnapGuides(ctx, visibleObjects, this._overlay.activeAnchor, this.viewport.zoom, this._theme);
     }
 
     if (!this.overlayCtx && this._overlay.alignmentGuides?.length) {
-      renderAlignmentGuides(ctx, this._overlay.alignmentGuides, this.viewport.zoom);
+      renderAlignmentGuides(ctx, this._overlay.alignmentGuides, this.viewport.zoom, this._theme);
     }
 
     if (this._overlay.draftObject) {
-      renderObject(ctx, this._overlay.draftObject);
+      renderObject(ctx, this._overlay.draftObject, { theme: this._theme });
     }
 
     renderSelectionOverlay(
@@ -497,6 +513,7 @@ export class CanvasRenderer {
         eraserMode: this._overlay.eraserMode,
       },
       this.viewport.zoom,
+      this._theme,
     );
 
     if (!this.overlayCtx) {
@@ -513,9 +530,10 @@ export class CanvasRenderer {
           hoveredDirection: this._overlay.quickCreateHovered,
           isDragging: this._overlay.isDragging,
           zoom: this.viewport.zoom,
+          theme: this._theme,
         });
       }
-      renderRemoteCursors(ctx, this._overlay.remoteCursors, this.viewport.zoom);
+      renderRemoteCursors(ctx, this._overlay.remoteCursors, this.viewport.zoom, this._theme);
       this.lastRenderStats.cursorRenderCount += 1;
     }
   }
