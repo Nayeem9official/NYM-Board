@@ -92,7 +92,7 @@ export class IceCredentialsManager {
   }
 
   getCached(httpBaseUrl, nowMs = Date.now()) {
-    const key = String(httpBaseUrl || '').trim();
+    const key = String(httpBaseUrl || '').trim().replace(/\/+$/, '');
     if (!key) {
       return null;
     }
@@ -116,7 +116,7 @@ export class IceCredentialsManager {
   }
 
   clearCache(httpBaseUrl = '') {
-    const key = String(httpBaseUrl || '').trim();
+    const key = String(httpBaseUrl || '').trim().replace(/\/+$/, '');
     if (!key) {
       this._cache.clear();
       return;
@@ -164,7 +164,10 @@ export class IceCredentialsManager {
     }
 
     if (!forceRefresh && this._inflight.has(baseUrl)) {
-      return this._inflight.get(baseUrl);
+      return this._inflight.get(baseUrl).then((res) => ({
+        ...res,
+        iceServers: cloneIceServers(res.iceServers),
+      }));
     }
 
     const requestPromise = (async () => {

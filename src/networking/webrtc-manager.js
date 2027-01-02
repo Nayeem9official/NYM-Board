@@ -19,6 +19,7 @@ export const DEFAULT_BUFFERED_AMOUNT_HIGH_WATER = 64 * 1024;
 export const DEFAULT_BUFFERED_AMOUNT_LOW_WATER = 16 * 1024;
 export const DEFAULT_ICE_RESTART_MAX = 2;
 export const DEFAULT_ICE_RESTART_DELAY_MS = 1200;
+export const DEFAULT_ICE_RESTART_COOLDOWN_MS = 2500;
 export const ASSET_RAW_CHUNK_BYTES = MAX_ASSET_CHUNK_RAW_BYTES;
 
 const ALLOWED_ASSET_MIME_SET = new Set(ALLOWED_IMAGE_MIME_TYPES);
@@ -111,6 +112,7 @@ export class WebRTCManager {
     maxReconnectAttempts = DEFAULT_PEER_RECONNECT_MAX,
     maxIceRestartAttempts = DEFAULT_ICE_RESTART_MAX,
     iceRestartDelayMs = DEFAULT_ICE_RESTART_DELAY_MS,
+    iceRestartCooldownMs = DEFAULT_ICE_RESTART_COOLDOWN_MS,
     reconnectBaseMs = DEFAULT_PEER_RECONNECT_BASE_MS,
     onMessage = () => {},
     onPeerOpen = () => {},
@@ -126,6 +128,7 @@ export class WebRTCManager {
     this.maxReconnectAttempts = maxReconnectAttempts;
     this.maxIceRestartAttempts = maxIceRestartAttempts;
     this.iceRestartDelayMs = iceRestartDelayMs;
+    this.iceRestartCooldownMs = iceRestartCooldownMs;
     this.reconnectBaseMs = reconnectBaseMs;
     this._onMessage = onMessage;
     this._onPeerOpen = onPeerOpen;
@@ -470,7 +473,7 @@ export class WebRTCManager {
     }
   }
 
-  _scheduleIceRestart(entry) {
+  _scheduleIceRestart(entry, overrideDelayMs = null) {
     if (
       this._destroyed ||
       entry.manualClose ||
@@ -479,6 +482,11 @@ export class WebRTCManager {
     ) {
       return;
     }
+    const elapsed = entry.lastIceRestartAt > 0 ? Date.now() - entry.lastIceRestartAt : Infinity;
+    const cooldownRemaining =
+      elapsed < this.iceRestartCooldownMs ? this.iceRestartCooldownMs - elapsed : 0;
+    const delayMs = Math.max(overrideDelayMs ?? this.iceRestartDelayMs, cooldownRemaining);
+
     entry.iceRestartTimer = setTimeout(() => {
       entry.iceRestartTimer = null;
       if (this._destroyed || entry.manualClose || this._peers.get(entry.remotePeerId) !== entry) {
@@ -488,7 +496,7 @@ export class WebRTCManager {
       if (iceState === 'disconnected' || iceState === 'failed') {
         this._attemptIceRestart(entry);
       }
-    }, this.iceRestartDelayMs);
+    }, delayMs);
   }
 
   async _attemptIceRestart(entry) {
@@ -500,6 +508,12 @@ export class WebRTCManager {
       this._peers.get(remotePeerId) !== entry ||
       entry.iceRestartAttempts >= this.maxIceRestartAttempts
     ) {
+      return false;
+    }
+
+    const elapsed = entry.lastIceRestartAt > 0 ? Date.now() - entry.lastIceRestartAt : Infinity;
+    if (entry.lastIceRestartAt > 0 && elapsed < this.iceRestartCooldownMs) {
+      this._scheduleIceRestart(entry, this.iceRestartCooldownMs - elapsed);
       return false;
     }
 

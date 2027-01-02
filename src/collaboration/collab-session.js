@@ -1154,10 +1154,8 @@ export class CollabSession {
     } else if (webrtcPeerCount > 0) {
       if (iceDiagnostics?.connectionType === 'relay') {
         iceTransportType = 'relay';
-      } else if (iceDiagnostics?.connectionType === 'direct') {
-        iceTransportType = 'direct';
       } else {
-        iceTransportType = this._hasRuntimeTurnServer ? 'direct' : 'direct';
+        iceTransportType = 'direct';
       }
     }
 

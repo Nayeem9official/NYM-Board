@@ -497,4 +497,120 @@ describe('Phase C: Client ICE caching, timeout fallback, ICE restart, and diagno
     session.destroy();
     store.destroy();
   });
+
+  it('falls back to STUN cleanly on HTTP 429, 5xx, malformed JSON, and skips fetch immediately when offline', async () => {
+    const mgr = new IceCredentialsManager();
+
+    const rateLimited = await mgr.getIceServers({
+      httpBaseUrl: 'https://edge-429.example.workers.dev/',
+      fetchImpl: vi.fn().mockResolvedValue({ ok: false, status: 429 }),
+    });
+    expect(rateLimited.fallback).toBe(true);
+    expect(rateLimited.iceServers).toEqual(DEFAULT_FALLBACK_ICE_SERVERS);
+
+    const serverErr = await mgr.getIceServers({
+      httpBaseUrl: 'https://edge-502.example.workers.dev',
+      fetchImpl: vi.fn().mockResolvedValue({ ok: false, status: 502 }),
+    });
+    expect(serverErr.fallback).toBe(true);
+    expect(serverErr.iceServers).toEqual(DEFAULT_FALLBACK_ICE_SERVERS);
+
+    const malformedJson = await mgr.getIceServers({
+      httpBaseUrl: 'https://edge-badjson.example.workers.dev',
+      fetchImpl: vi.fn().mockResolvedValue({
+        ok: true,
+        json: async () => {
+          throw new SyntaxError('Unexpected token < in JSON');
+        },
+      }),
+    });
+    expect(malformedJson.fallback).toBe(true);
+    expect(malformedJson.iceServers).toEqual(DEFAULT_FALLBACK_ICE_SERVERS);
+
+    // Offline short-circuit skips fetchImpl completely and never delays startup
+    const origNav = globalThis.navigator;
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: { ...(origNav || {}), onLine: false },
+    });
+    try {
+      const offlineFetch = vi.fn();
+      const offlineRes = await mgr.getIceServers({
+        httpBaseUrl: 'https://edge-offline.example.workers.dev',
+        fetchImpl: offlineFetch,
+      });
+      expect(offlineFetch).not.toHaveBeenCalled();
+      expect(offlineRes.fallback).toBe(true);
+      expect(offlineRes.source).toBe('offline-stun-fallback');
+      expect(offlineRes.iceServers).toEqual(DEFAULT_FALLBACK_ICE_SERVERS);
+    } finally {
+      Object.defineProperty(globalThis, 'navigator', {
+        configurable: true,
+        value: origNav,
+      });
+    }
+
+    // Trailing slash normalization + cloned coalesced outputs
+    const liveFetch = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        ok: true,
+        fallback: false,
+        ttl: 3600,
+        iceServers: [{ urls: 'turns:turn.cloudflare.com:5349', username: 'u', credential: 'p' }],
+      }),
+    });
+    const [r1, r2] = await Promise.all([
+      mgr.getIceServers({ httpBaseUrl: 'https://edge-ok.example.workers.dev/', fetchImpl: liveFetch }),
+      mgr.getIceServers({ httpBaseUrl: 'https://edge-ok.example.workers.dev', fetchImpl: liveFetch }),
+    ]);
+    expect(liveFetch).toHaveBeenCalledTimes(1);
+    r1.iceServers[0].urls = 'mutated';
+    expect(r2.iceServers[0].urls).toBe('turns:turn.cloudflare.com:5349');
+    expect(mgr.getCached('https://edge-ok.example.workers.dev/')?.iceServers[0].urls).toBe(
+      'turns:turn.cloudflare.com:5349',
+    );
+  });
+
+  it('enforces restartIce() cooldown guard under rapid mobile 4G/5G network flapping', async () => {
+    const signals = [];
+    const mgr = new WebRTCManager({
+      peerId: 'peer_zz99',
+      PeerConnectionImpl: DiagnosticMockRTCPeerConnection,
+      iceRestartDelayMs: 400,
+      iceRestartCooldownMs: 2500,
+      maxIceRestartAttempts: 2,
+      maxReconnectAttempts: 0,
+      sendSignal: (target, sig) => signals.push({ target, sig }),
+    });
+
+    const entry = mgr.ensurePeer('peer_aa11', { initiator: true });
+    entry.pc.signalingState = 'stable';
+
+    // First failure fires restartIce() immediately
+    entry.pc.iceConnectionState = 'failed';
+    entry.pc.emit('iceconnectionstatechange');
+    expect(entry.pc.restartIceCalls).toBe(1);
+
+    // Rapid second failure 200ms later MUST wait for cooldown instead of bursting immediately
+    await vi.advanceTimersByTimeAsync(200);
+    entry.pc.signalingState = 'stable';
+    entry.pc.iceConnectionState = 'failed';
+    entry.pc.emit('iceconnectionstatechange');
+    expect(entry.pc.restartIceCalls).toBe(1);
+
+    // Advance past 2500ms cooldown -> bounded second restart fires cleanly
+    await vi.advanceTimersByTimeAsync(2400);
+    expect(entry.pc.restartIceCalls).toBe(2);
+
+    // Third failure drops peer cleanly instead of looping infinitely
+    const pc = entry.pc;
+    pc.iceConnectionState = 'failed';
+    pc.emit('iceconnectionstatechange');
+    expect(pc.restartIceCalls).toBe(2);
+    expect(entry.pc).toBeNull();
+    expect(mgr._peers.size).toBe(0);
+
+    mgr.destroy();
+  });
 });
