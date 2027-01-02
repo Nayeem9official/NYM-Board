@@ -12,7 +12,11 @@ import { BroadcastTransport } from '../networking/broadcast-transport.js';
 import { sharedIceCredentialsManager } from '../networking/ice-config.js';
 import { SignalingClient } from '../networking/signaling-client.js';
 import { getSignalingConfig, getSignalingHttpUrl } from '../networking/signaling-config.js';
-import { WebRTCManager } from '../networking/webrtc-manager.js';
+import {
+  DEFAULT_MAX_WEBRTC_PEERS,
+  DEFAULT_SOFT_PEER_WARN,
+  WebRTCManager,
+} from '../networking/webrtc-manager.js';
 import { computeAssetHash } from '../storage/persistence-adapter.js';
 import { isValidAssetHash } from '../utils/validation.js';
 
@@ -32,6 +36,8 @@ export class CollabSession {
     role = 'editor',
     securityParams = null,
     hostKeypair = null,
+    maxWebrtcPeers = DEFAULT_MAX_WEBRTC_PEERS,
+    softPeerWarnThreshold = DEFAULT_SOFT_PEER_WARN,
     WebSocketImpl = globalThis.WebSocket,
     PeerConnectionImpl = globalThis.RTCPeerConnection,
     BroadcastChannelImpl = globalThis.BroadcastChannel,
@@ -41,12 +47,15 @@ export class CollabSession {
     onAwarenessChange = () => {},
     onRemoteSync = () => {},
     onSecurityEvent = () => {},
+    onPeerCapEvent = () => {},
     onError = () => {},
   }) {
     this.docStore = docStore;
     this._assetStore = assetStore;
     this._signalingConfig = signalingConfig || getSignalingConfig();
     this._securityParams = securityParams || {};
+    this._maxWebrtcPeers = maxWebrtcPeers;
+    this._softPeerWarnThreshold = softPeerWarnThreshold;
     this._WebSocketImpl = WebSocketImpl;
     this._PeerConnectionImpl = PeerConnectionImpl;
     this._BroadcastChannelImpl = BroadcastChannelImpl;
@@ -57,6 +66,7 @@ export class CollabSession {
     this._onAwarenessChange = onAwarenessChange;
     this._onRemoteSync = onRemoteSync;
     this._onSecurityEvent = onSecurityEvent;
+    this._onPeerCapEvent = onPeerCapEvent;
     this._onError = onError;
 
     this.awareness = new AwarenessStore({
@@ -209,6 +219,8 @@ export class CollabSession {
         peerId: this.peerId,
         iceServers: this._signalingConfig.iceServers,
         PeerConnectionImpl: this._PeerConnectionImpl,
+        maxPeers: this._maxWebrtcPeers,
+        softPeerWarningThreshold: this._softPeerWarnThreshold,
         sendSignal: (targetId, signal) => this._signaling?.sendSignal(targetId, signal),
         onMessage: (message, bytes, senderId) => {
           this._handleIncomingMessage(message, bytes, senderId, 'webrtc');
@@ -232,6 +244,10 @@ export class CollabSession {
         onStateChange: (state) => {
           this._webrtcConnectedCount = state.connectedCount;
           this._webrtcDiagnostics = state.diagnostics || null;
+          this._emitStatus();
+        },
+        onPeerCapEvent: (capEvent) => {
+          this._onPeerCapEvent(capEvent);
           this._emitStatus();
         },
         onError: (err) => {
@@ -1159,6 +1175,19 @@ export class CollabSession {
       }
     }
 
+    const peerGuardrail = {
+      activePeerCount: iceDiagnostics?.activePeerCount ?? webrtcPeerCount,
+      maxPeers: iceDiagnostics?.maxPeers ?? this._maxWebrtcPeers,
+      softWarnThreshold: iceDiagnostics?.softPeerWarningThreshold ?? this._softPeerWarnThreshold,
+      softWarningActive: Boolean(iceDiagnostics?.softWarningActive),
+      peerCapReached: Boolean(iceDiagnostics?.peerCapReached),
+      state: iceDiagnostics?.peerCapReached
+        ? 'capped'
+        : iceDiagnostics?.softWarningActive
+          ? 'warning'
+          : 'ok',
+    };
+
     return {
       roomId: this.docStore.roomId,
       mode,
@@ -1173,6 +1202,7 @@ export class CollabSession {
       iceSource: this._iceSource,
       iceTransportType,
       iceDiagnostics,
+      peerGuardrail,
       webrtcPeerCount,
       broadcastAvailable: broadcastOpen,
       participantCount: participants.length,

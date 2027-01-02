@@ -12,16 +12,6 @@ import { PresentationController } from '../canvas/presentation-controller.js';
 import { FollowController, viewportToWorldCenter } from '../canvas/follow-controller.js';
 import { imageCache } from '../canvas/image-cache.js';
 import {
-  downloadDocumentEditableSvg,
-  downloadDocumentJson,
-  downloadDocumentPng,
-  downloadDocumentSvg,
-  copyDocumentPngToClipboard,
-  copyDocumentSvgToClipboard,
-  exportDocumentToMermaid,
-} from '../canvas/exporter.js';
-import { importBoardFileIntoDocStore } from '../canvas/excalidraw-importer.js';
-import {
   applyThemeToDocument,
   getStoredThemePreference,
   normalizeTheme,
@@ -38,8 +28,6 @@ import {
   computeAlignPatches,
   computeDistributePatches,
 } from '../objects/object-arrangement.js';
-import { instantiateTemplate } from '../templates/presets.js';
-import { mermaidToBoardObjects } from '../templates/mermaid-importer.js';
 import { prepareImageBlobForBoard } from '../utils/image-import.js';
 import { DocStore } from '../collaboration/doc-store.js';
 import { CollabSession } from '../collaboration/collab-session.js';
@@ -213,11 +201,56 @@ function bootstrap() {
   let editingInitialText = '';
   let lastReadOnlyToastAt = 0;
   let lastLockedToastAt = 0;
+  let lastPeerCapToastAt = 0;
   let pendingImageWorldPt = null;
   let deferredInstallPrompt = null;
   let aiRequestSeq = 0;
   let insertCascadeCount = 0;
   let lastInsertAnchor = null;
+
+  let exporterModulePromise = null;
+  function loadExporter() {
+    if (!exporterModulePromise) {
+      exporterModulePromise = import('../canvas/exporter.js').catch((err) => {
+        exporterModulePromise = null;
+        throw err;
+      });
+    }
+    return exporterModulePromise;
+  }
+
+  let excalidrawImporterPromise = null;
+  function loadExcalidrawImporter() {
+    if (!excalidrawImporterPromise) {
+      excalidrawImporterPromise = import('../canvas/excalidraw-importer.js').catch((err) => {
+        excalidrawImporterPromise = null;
+        throw err;
+      });
+    }
+    return excalidrawImporterPromise;
+  }
+
+  let presetsModulePromise = null;
+  function loadPresets() {
+    if (!presetsModulePromise) {
+      presetsModulePromise = import('../templates/presets.js').catch((err) => {
+        presetsModulePromise = null;
+        throw err;
+      });
+    }
+    return presetsModulePromise;
+  }
+
+  let mermaidImporterPromise = null;
+  function loadMermaidImporter() {
+    if (!mermaidImporterPromise) {
+      mermaidImporterPromise = import('../templates/mermaid-importer.js').catch((err) => {
+        mermaidImporterPromise = null;
+        throw err;
+      });
+    }
+    return mermaidImporterPromise;
+  }
 
   function setClientTheme(nextTheme, { persist = true, toast = false } = {}) {
     const normalized = normalizeTheme(nextTheme);
@@ -1223,31 +1256,67 @@ function bootstrap() {
           exportMenuOpen: false,
         });
       },
-      onInsertTemplate(templateId) {
+      async onInsertTemplate(templateId) {
         if (docStore.isReadOnly()) {
           notifyReadOnlyBlocked();
           return;
         }
-        const rawCenter = viewport.screenToWorld(renderer.width / 2, renderer.height / 2);
-        const center = resolveDiagramInsertCenter(rawCenter);
-        const result = instantiateTemplate(templateId, {
-          centerX: center.x,
-          centerY: center.y,
-        });
-        if (!result || result.objects.length === 0) {
-          shell.showToast('Unable to load selected template');
+        try {
+          const { instantiateTemplate } = await loadPresets();
+          const rawCenter = viewport.screenToWorld(renderer.width / 2, renderer.height / 2);
+          const center = resolveDiagramInsertCenter(rawCenter);
+          const result = instantiateTemplate(templateId, {
+            centerX: center.x,
+            centerY: center.y,
+          });
+          if (!result || result.objects.length === 0) {
+            shell.showToast('Unable to load selected template');
+            return;
+          }
+          docStore.addObjects(result.objects);
+          const nextIds = result.objects.map((obj) => obj.id);
+          appState.update({
+            templatesModalOpen: false,
+            activeTool: TOOLS.SELECT,
+            selectedIds: nextIds,
+          });
+          renderer.setOverlay({ selectedIds: nextIds, hoveredObject: null });
+          renderer.requestRender();
+          shell.showToast(`Inserted ${result.preset.title} template`);
+        } catch {
+          shell.showToast('Unable to load template module');
+        }
+      },
+      async onLoadSampleArchitecture() {
+        if (docStore.isReadOnly()) {
+          notifyReadOnlyBlocked();
           return;
         }
-        docStore.addObjects(result.objects);
-        const nextIds = result.objects.map((obj) => obj.id);
-        appState.update({
-          templatesModalOpen: false,
-          activeTool: TOOLS.SELECT,
-          selectedIds: nextIds,
-        });
-        renderer.setOverlay({ selectedIds: nextIds, hoveredObject: null });
-        renderer.requestRender();
-        shell.showToast(`Inserted ${result.preset.title} template`);
+        if (appState.get('editingObjectId')) {
+          commitTextEdit();
+        }
+        try {
+          const { createSampleArchitectureObjects } = await loadPresets();
+          const objects = createSampleArchitectureObjects({ centerX: 0, centerY: 0 });
+          if (!objects || objects.length === 0) {
+            shell.showToast('Unable to load sample architecture');
+            return;
+          }
+          docStore.addObjects(objects);
+          appState.update({
+            selectedIds: [],
+            activeTool: TOOLS.SELECT,
+            templatesModalOpen: false,
+            exportMenuOpen: false,
+          });
+          renderer.setOverlay({ selectedIds: [], hoveredObject: null });
+          zoomToFitObjects();
+          renderer.requestRender();
+          shell.canvas?.focus?.({ preventScroll: true });
+          shell.showToast('Loaded sample architecture — Ctrl+Z to undo');
+        } catch {
+          shell.showToast('Unable to load sample architecture');
+        }
       },
       onOpenMermaidModal(tab = 'import') {
         if (docStore.isReadOnly()) {
@@ -1273,37 +1342,42 @@ function bootstrap() {
         aiRequestSeq += 1;
         appState.update({ mermaidModalOpen: false, aiBusy: false });
       },
-      onImportMermaid(rawSyntax) {
+      async onImportMermaid(rawSyntax) {
         if (docStore.isReadOnly()) {
           notifyReadOnlyBlocked();
           return;
         }
-        const rawCenter = viewport.screenToWorld(renderer.width / 2, renderer.height / 2);
-        const center = resolveDiagramInsertCenter(rawCenter);
-        const result = mermaidToBoardObjects(rawSyntax, {
-          centerX: center.x,
-          centerY: center.y,
-        });
-        if (!result || result.objects.length === 0) {
-          shell.setMermaidFeedback(
-            result?.warnings?.[0] || 'Could not parse Mermaid flowchart nodes.',
-            'error',
+        try {
+          const { mermaidToBoardObjects } = await loadMermaidImporter();
+          const rawCenter = viewport.screenToWorld(renderer.width / 2, renderer.height / 2);
+          const center = resolveDiagramInsertCenter(rawCenter);
+          const result = mermaidToBoardObjects(rawSyntax, {
+            centerX: center.x,
+            centerY: center.y,
+          });
+          if (!result || result.objects.length === 0) {
+            shell.setMermaidFeedback(
+              result?.warnings?.[0] || 'Could not parse Mermaid flowchart nodes.',
+              'error',
+            );
+            return;
+          }
+          docStore.addObjects(result.objects);
+          const nextIds = result.objects.map((obj) => obj.id);
+          shell.setMermaidFeedback('', 'info');
+          appState.update({
+            mermaidModalOpen: false,
+            activeTool: TOOLS.SELECT,
+            selectedIds: nextIds,
+          });
+          renderer.setOverlay({ selectedIds: nextIds, hoveredObject: null });
+          renderer.requestRender();
+          shell.showToast(
+            `Imported Mermaid diagram (${result.nodes.length} nodes, ${result.edges.length} edges)`,
           );
-          return;
+        } catch {
+          shell.setMermaidFeedback('Unable to load Mermaid importer module.', 'error');
         }
-        docStore.addObjects(result.objects);
-        const nextIds = result.objects.map((obj) => obj.id);
-        shell.setMermaidFeedback('', 'info');
-        appState.update({
-          mermaidModalOpen: false,
-          activeTool: TOOLS.SELECT,
-          selectedIds: nextIds,
-        });
-        renderer.setOverlay({ selectedIds: nextIds, hoveredObject: null });
-        renderer.requestRender();
-        shell.showToast(
-          `Imported Mermaid diagram (${result.nodes.length} nodes, ${result.edges.length} edges)`,
-        );
       },
       async onGenerateDiagramWithAi(rawPrompt) {
         if (docStore.isReadOnly()) {
@@ -1476,6 +1550,7 @@ function bootstrap() {
       async onCopyPng() {
         appState.update({ exportMenuOpen: false });
         try {
+          const { copyDocumentPngToClipboard } = await loadExporter();
           const background = appState.get('exportBackground') || 'solid';
           const theme = resolveEffectiveExportTheme();
           const selectedIds = appState.get('selectedIds') || [];
@@ -1503,6 +1578,7 @@ function bootstrap() {
       async onCopySvg() {
         appState.update({ exportMenuOpen: false });
         try {
+          const { copyDocumentSvgToClipboard } = await loadExporter();
           const background = appState.get('exportBackground') || 'solid';
           const theme = resolveEffectiveExportTheme();
           const selectedIds = appState.get('selectedIds') || [];
@@ -1526,17 +1602,27 @@ function bootstrap() {
           shell.showToast(err?.message || 'Could not copy SVG to clipboard');
         }
       },
-      onExportPng() {
-        appState.update({ exportMenuOpen: false });
-        const background = appState.get('exportBackground') || 'solid';
-        const theme = resolveEffectiveExportTheme();
-        downloadDocumentPng(docStore, { scale: 2, background, theme, selectionOnly: false })
-          .then((filename) => shell.showToast(`Exported ${filename}`))
-          .catch(() => shell.showToast('Failed to export PNG'));
-      },
-      onExportSvg() {
+      async onExportPng() {
         appState.update({ exportMenuOpen: false });
         try {
+          const { downloadDocumentPng } = await loadExporter();
+          const background = appState.get('exportBackground') || 'solid';
+          const theme = resolveEffectiveExportTheme();
+          const filename = await downloadDocumentPng(docStore, {
+            scale: 2,
+            background,
+            theme,
+            selectionOnly: false,
+          });
+          shell.showToast(`Exported ${filename}`);
+        } catch {
+          shell.showToast('Failed to export PNG');
+        }
+      },
+      async onExportSvg() {
+        appState.update({ exportMenuOpen: false });
+        try {
+          const { downloadDocumentSvg } = await loadExporter();
           const background = appState.get('exportBackground') || 'solid';
           const theme = resolveEffectiveExportTheme();
           const filename = downloadDocumentSvg(docStore, {
@@ -1549,9 +1635,10 @@ function bootstrap() {
           shell.showToast('Failed to export SVG');
         }
       },
-      onExportEditableSvg() {
+      async onExportEditableSvg() {
         appState.update({ exportMenuOpen: false });
         try {
+          const { downloadDocumentEditableSvg } = await loadExporter();
           const background = appState.get('exportBackground') || 'solid';
           const theme = resolveEffectiveExportTheme();
           const filename = downloadDocumentEditableSvg(docStore, {
@@ -1564,9 +1651,10 @@ function bootstrap() {
           shell.showToast('Failed to export editable .nym.svg');
         }
       },
-      onExportJson() {
+      async onExportJson() {
         appState.update({ exportMenuOpen: false });
         try {
+          const { downloadDocumentJson } = await loadExporter();
           downloadDocumentJson(docStore);
           shell.showToast('Exported board JSON');
         } catch {
@@ -1576,6 +1664,7 @@ function bootstrap() {
       async onExportMermaid() {
         appState.update({ exportMenuOpen: false });
         try {
+          const { exportDocumentToMermaid } = await loadExporter();
           const mermaid = exportDocumentToMermaid(docStore, { direction: 'LR' });
           if (navigator.clipboard?.writeText) {
             await navigator.clipboard.writeText(mermaid);
@@ -1637,9 +1726,8 @@ function bootstrap() {
         if (appState.get('editingObjectId')) {
           commitTextEdit();
         }
-        file
-          .text()
-          .then((raw) => {
+        Promise.all([file.text(), loadExcalidrawImporter()])
+          .then(([raw, { importBoardFileIntoDocStore }]) => {
             const result = importBoardFileIntoDocStore(raw, docStore, {
               filename: file.name || '',
             });
@@ -2270,6 +2358,9 @@ function bootstrap() {
         iceTransportType: status.iceTransportType || 'idle',
         iceDiagnostics: status.iceDiagnostics || null,
         webrtcPeerCount: status.webrtcPeerCount,
+        peerCapState: status.peerGuardrail?.state || 'ok',
+        peerCapCount: status.peerGuardrail?.activePeerCount || 0,
+        peerCapMax: status.peerGuardrail?.maxPeers || 15,
         participantCount: status.participantCount,
         participants: status.participants,
         role: status.role || 'editor',
@@ -2283,6 +2374,23 @@ function bootstrap() {
         collabError: status.lastError,
       });
       refreshSecurityMetadata(docStore.roomId).catch(() => {});
+    },
+    onPeerCapEvent(ev) {
+      const now = Date.now();
+      if (now - lastPeerCapToastAt < 6000) {
+        return;
+      }
+      lastPeerCapToastAt = now;
+      const activeCount = ev.activePeers ?? ev.activePeerCount ?? 0;
+      if (ev.type === 'peer-cap-reached') {
+        shell.showToast(
+          `Room reached ${ev.maxPeers}-peer WebRTC cap to keep connections fast`,
+        );
+      } else if (ev.type === 'peer-soft-warning') {
+        shell.showToast(
+          `Large room (${activeCount}/${ev.maxPeers} peers) — WebRTC caps at ${ev.maxPeers} peers`,
+        );
+      }
     },
     onSecurityEvent(ev) {
       if (ev.type === 'lockdown') {

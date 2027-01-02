@@ -349,13 +349,19 @@ async function runTests() {
       fs.writeFileSync(tmpNymSvgPath, svgContent);
       try {
         await page.setInputFiles('input[aria-label="Import .nym.svg, .excalidraw, or .json file"]', tmpExcalidrawPath);
-        await page.waitForTimeout(250);
+        await page.waitForFunction(
+          () => document.querySelector('.toast-region')?.textContent?.includes('Excalidraw'),
+          { timeout: 5000 },
+        );
         const toastEx = await page.locator('.toast-region').textContent();
         assert.ok(toastEx?.includes('Excalidraw'));
         assert.equal(await page.locator('.canvas-empty').isVisible(), false);
 
         await page.setInputFiles('input[aria-label="Import .nym.svg, .excalidraw, or .json file"]', tmpNymSvgPath);
-        await page.waitForTimeout(250);
+        await page.waitForFunction(
+          () => document.querySelector('.toast-region')?.textContent?.includes('editable object'),
+          { timeout: 5000 },
+        );
         const toastSvg = await page.locator('.toast-region').textContent();
         assert.ok(toastSvg?.includes('editable object'));
         assert.equal(await page.locator('.canvas-empty').isVisible(), false);
@@ -400,6 +406,21 @@ async function runTests() {
       await page.getByRole('button', { name: 'New Board' }).click();
       await page.waitForTimeout(300);
       assert.equal(await page.locator('.canvas-empty').isVisible(), true);
+
+      // Verify 1-click Load Sample Architecture CTA on empty canvas & 1-step undo
+      const loadSampleBtn = page.getByRole('button', { name: 'Load Sample Architecture' });
+      assert.equal(await loadSampleBtn.isVisible(), true);
+      await loadSampleBtn.click();
+      await page.waitForFunction(
+        () => document.querySelector('.canvas-empty')?.hidden === true,
+        { timeout: 5000 },
+      );
+      assert.equal(await page.locator('button[aria-label="Undo"]').isEnabled(), true);
+      await page.locator('button[aria-label="Undo"]').click();
+      await page.waitForFunction(
+        () => document.querySelector('.canvas-empty')?.hidden === false,
+        { timeout: 5000 },
+      );
 
       // Switch back to Release Board A
       await page.locator('button[aria-label="Manage local boards"]').click();

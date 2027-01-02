@@ -889,11 +889,103 @@ const UNSAFE_SVG_PATTERNS = [
   /<iframe\b/i,
   /<object\b/i,
   /<embed\b/i,
-  /<[^>]*\son[a-z]{2,}\s*=/i,
   /javascript\s*:/i,
   /vbscript\s*:/i,
   /data\s*:\s*text\/html/i,
 ];
+
+/**
+ * Quote-aware tag/attribute scanner rejecting any event handler attribute (on*=)
+ * without triggering false positives inside escaped safe text attributes like aria-label.
+ * Fails closed on malformed tags or unclosed quoted attribute values.
+ */
+function hasUnsafeSvgEventAttribute(svgMarkup) {
+  const len = svgMarkup.length;
+  let i = 0;
+  while (i < len) {
+    const openIdx = svgMarkup.indexOf('<', i);
+    if (openIdx === -1) break;
+
+    if (svgMarkup.startsWith('<!--', openIdx)) {
+      const commentEnd = svgMarkup.indexOf('-->', openIdx + 4);
+      if (commentEnd === -1) return true;
+      i = commentEnd + 3;
+      continue;
+    }
+    if (svgMarkup.startsWith('<?', openIdx)) {
+      const piEnd = svgMarkup.indexOf('?>', openIdx + 2);
+      if (piEnd === -1) return true;
+      i = piEnd + 2;
+      continue;
+    }
+    if (svgMarkup.startsWith('<![CDATA[', openIdx)) {
+      const cdataEnd = svgMarkup.indexOf(']]>', openIdx + 9);
+      if (cdataEnd === -1) return true;
+      i = cdataEnd + 3;
+      continue;
+    }
+    if (svgMarkup.startsWith('</', openIdx)) {
+      const closeEnd = svgMarkup.indexOf('>', openIdx + 2);
+      if (closeEnd === -1) return true;
+      i = closeEnd + 1;
+      continue;
+    }
+
+    let pos = openIdx + 1;
+    while (pos < len && /\s/.test(svgMarkup[pos])) pos += 1;
+    const tagStart = pos;
+    while (pos < len && /[a-zA-Z0-9:_-]/.test(svgMarkup[pos])) pos += 1;
+    if (pos === tagStart) {
+      i = openIdx + 1;
+      continue;
+    }
+
+    while (pos < len) {
+      while (pos < len && /\s/.test(svgMarkup[pos])) pos += 1;
+      if (pos >= len) return true;
+      if (svgMarkup[pos] === '>') {
+        pos += 1;
+        break;
+      }
+      if (svgMarkup[pos] === '/' && svgMarkup[pos + 1] === '>') {
+        pos += 2;
+        break;
+      }
+
+      const attrStart = pos;
+      while (pos < len && /[a-zA-Z0-9:_-]/.test(svgMarkup[pos])) pos += 1;
+      if (pos === attrStart) {
+        return true;
+      }
+      const attrName = svgMarkup.slice(attrStart, pos);
+      if (/^on[a-z]{2,}$/i.test(attrName)) {
+        return true;
+      }
+
+      while (pos < len && /\s/.test(svgMarkup[pos])) pos += 1;
+      if (svgMarkup[pos] === '=') {
+        pos += 1;
+        while (pos < len && /\s/.test(svgMarkup[pos])) pos += 1;
+        if (pos >= len) return true;
+        const quote = svgMarkup[pos];
+        if (quote === '"' || quote === "'") {
+          pos += 1;
+          const closeQuote = svgMarkup.indexOf(quote, pos);
+          if (closeQuote === -1) return true;
+          pos = closeQuote + 1;
+        } else {
+          while (pos < len && !/[\s>]/.test(svgMarkup[pos])) {
+            if (svgMarkup[pos] === '/' && svgMarkup[pos + 1] === '>') break;
+            pos += 1;
+          }
+        }
+      }
+    }
+
+    i = pos;
+  }
+  return false;
+}
 
 export function parseAndValidateNymSvg(rawText) {
   if (typeof rawText !== 'string' || rawText.trim().length === 0) {
@@ -919,6 +1011,9 @@ export function parseAndValidateNymSvg(rawText) {
     if (pattern.test(outerSvg)) {
       return { valid: false, error: 'Rejected SVG containing unsafe script or event handler markup.' };
     }
+  }
+  if (hasUnsafeSvgEventAttribute(outerSvg)) {
+    return { valid: false, error: 'Rejected SVG containing unsafe script or event handler markup.' };
   }
 
   const attrs = metaMatch[1] || '';

@@ -157,6 +157,14 @@ describe('CollabSession integration', () => {
     expect(loaded.found).toBe(true);
     expect(loaded.record.objects).toHaveLength(1);
     expect(loaded.record.objects[0].id).toBe('sticky_01');
+    expect(sessionB.getStatus().peerGuardrail).toEqual({
+      state: 'ok',
+      activePeerCount: 0,
+      maxPeers: 15,
+      softWarnThreshold: 12,
+      softWarningActive: false,
+      peerCapReached: false,
+    });
 
     sessionB.destroy();
     sessionA.destroy();

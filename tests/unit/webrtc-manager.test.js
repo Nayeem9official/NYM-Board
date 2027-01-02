@@ -216,4 +216,68 @@ describe('WebRTCManager', () => {
     expect(mgr.getConnectedPeerIds()).toHaveLength(0);
     mgr.destroy();
   });
+
+  it('warns at 12 active peers, caps full-mesh at 15 peers, and resets hysteresis when peers leave', async () => {
+    const { DEFAULT_SOFT_PEER_WARN, DEFAULT_MAX_WEBRTC_PEERS } = await import(
+      '../../src/networking/webrtc-manager.js'
+    );
+    expect(DEFAULT_SOFT_PEER_WARN).toBe(12);
+    expect(DEFAULT_MAX_WEBRTC_PEERS).toBe(15);
+
+    const capEvents = [];
+    const mgr = new WebRTCManager({
+      peerId: 'peer_host01',
+      PeerConnectionImpl: MockRTCPeerConnection,
+      sendSignal: () => {},
+      onPeerCapEvent: (ev) => capEvents.push(ev),
+    });
+
+    for (let i = 1; i <= 11; i += 1) {
+      const entry = mgr.ensurePeer(`peer_n${String(i).padStart(2, '0')}`, { initiator: false });
+      expect(entry).toBeTruthy();
+    }
+    expect(capEvents).toHaveLength(0);
+    expect(mgr.getDiagnostics().softWarningActive).toBe(false);
+    expect(mgr.getDiagnostics().peerCapReached).toBe(false);
+
+    // 12th peer triggers soft warning once
+    expect(mgr.ensurePeer('peer_n12', { initiator: false })).toBeTruthy();
+    expect(capEvents).toHaveLength(1);
+    expect(capEvents[0]).toMatchObject({
+      type: 'peer-soft-warning',
+      activePeers: 12,
+      maxPeers: 15,
+      softWarnThreshold: 12,
+    });
+
+    // Peers 13..15 succeed without duplicate soft warnings
+    for (let i = 13; i <= 15; i += 1) {
+      expect(mgr.ensurePeer(`peer_n${i}`, { initiator: false })).toBeTruthy();
+    }
+    expect(capEvents).toHaveLength(1);
+    expect(mgr.getDiagnostics().peerCapReached).toBe(true);
+
+    // 16th peer is rejected cleanly by hard cap
+    expect(mgr.ensurePeer('peer_n16', { initiator: false })).toBeNull();
+    expect(capEvents).toHaveLength(2);
+    expect(capEvents[1]).toMatchObject({
+      type: 'peer-cap-reached',
+      remotePeerId: 'peer_n16',
+      activePeers: 15,
+      maxPeers: 15,
+    });
+
+    // Removing peers below 12 resets warning hysteresis
+    for (let i = 12; i <= 15; i += 1) {
+      mgr.removePeer(`peer_n${i}`);
+    }
+    expect(mgr.getDiagnostics().softWarningActive).toBe(false);
+    expect(mgr.getDiagnostics().peerCapReached).toBe(false);
+
+    // Reaching 12 again warns again
+    expect(mgr.ensurePeer('peer_n12_rejoin', { initiator: false })).toBeTruthy();
+    expect(capEvents.filter((e) => e.type === 'peer-soft-warning')).toHaveLength(2);
+
+    mgr.destroy();
+  });
 });

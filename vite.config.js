@@ -36,6 +36,22 @@ export default defineConfig({
   build: {
     // Prevent small SVGs (e.g. brand logo) from being inlined as data: URIs so CSP img-src 'self' holds strictly.
     assetsInlineLimit: 0,
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [
+            {
+              name: 'vendor-yjs',
+              test: /node_modules[\\/](yjs|lib0)[\\/]/,
+            },
+            {
+              name: 'collab-webrtc',
+              test: /src[\\/](networking[\\/](webrtc-manager|signaling-client|ice-config|room-api-client|broadcast-transport)|collaboration[\\/](collab-session|peer-security))\.js$/,
+            },
+          ],
+        },
+      },
+    },
   },
   plugins: [
     {

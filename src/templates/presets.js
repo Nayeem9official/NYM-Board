@@ -542,19 +542,9 @@ export const TEMPLATE_PRESETS = Object.freeze([
   },
 ]);
 
-/**
- * Generates fresh, schema-validated board objects for the given template preset,
- * translated so the preset's bounding box center sits at (centerX, centerY).
- */
-export function instantiateTemplate(templateId, { centerX = 0, centerY = 0 } = {}) {
-  const preset = TEMPLATE_PRESETS.find((tpl) => tpl.id === templateId);
-  if (!preset) {
-    return null;
-  }
-
-  const rawObjects = preset.build();
-  if (rawObjects.length === 0) {
-    return { preset, objects: [] };
+function centerObjectsAround(rawObjects, centerX = 0, centerY = 0) {
+  if (!Array.isArray(rawObjects) || rawObjects.length === 0) {
+    return [];
   }
 
   let minX = Infinity;
@@ -574,7 +564,7 @@ export function instantiateTemplate(templateId, { centerX = 0, centerY = 0 } = {
   const dx = Number.isFinite(minX) ? Math.round(centerX - (minX + maxX) / 2) : 0;
   const dy = Number.isFinite(minY) ? Math.round(centerY - (minY + maxY) / 2) : 0;
 
-  const objects = rawObjects.map((obj) => {
+  return rawObjects.map((obj) => {
     const moved = { ...obj, x: obj.x + dx, y: obj.y + dy };
     if (obj.type === OBJECT_TYPES.LINE || obj.type === OBJECT_TYPES.ARROW) {
       moved.x2 = obj.x2 + dx;
@@ -582,6 +572,74 @@ export function instantiateTemplate(templateId, { centerX = 0, centerY = 0 } = {
     }
     return moved;
   });
+}
 
-  return { preset, objects };
+/**
+ * Generates fresh, schema-validated board objects for the given template preset,
+ * translated so the preset's bounding box center sits at (centerX, centerY).
+ */
+export function instantiateTemplate(templateId, { centerX = 0, centerY = 0 } = {}) {
+  const preset = TEMPLATE_PRESETS.find((tpl) => tpl.id === templateId);
+  if (!preset) {
+    return null;
+  }
+
+  const rawObjects = preset.build();
+  return { preset, objects: centerObjectsAround(rawObjects, centerX, centerY) };
+}
+
+/**
+ * Builds a showcase-ready system architecture diagram with Rectangles, Diamond
+ * decision node, anchored 90-degree Elbow connectors, Frame, and Sticky Notes.
+ */
+export function createSampleArchitectureObjects({ centerX = 0, centerY = 0 } = {}) {
+  const b = createBuilder();
+  b.frame(0, 0, 960, 470, 'NYM Board — Real-Time Architecture');
+
+  b.box('browser', 36, 150, 175, 76, 'Browser Client\n(Canvas 2D + Yjs)', {
+    fillColor: '#eff6ff',
+    strokeColor: '#2563eb',
+  });
+  b.box('signaling', 270, 150, 175, 76, 'Edge Signaling\n(Cloudflare DO)', {
+    fillColor: '#f8fafc',
+    strokeColor: '#0f172a',
+  });
+  b.diamond('natCheck', 575, 188, 120, 'Direct\nP2P?', {
+    fillColor: '#fef3c7',
+    strokeColor: '#d97706',
+    fontSize: 13,
+  });
+  b.box('mesh', 715, 72, 200, 76, 'WebRTC Mesh\n(DataChannels E2EE)', {
+    fillColor: '#f0fdf4',
+    strokeColor: '#059669',
+  });
+  b.box('turn', 715, 250, 200, 76, 'Ephemeral TURN\n(Cloudflare Relay)', {
+    fillColor: '#e0f2fe',
+    strokeColor: '#0284c7',
+  });
+
+  b.arrow('browser', 'right', 'signaling', 'left', { routing: 'elbow', strokeColor: '#475569' });
+  b.arrow('signaling', 'right', 'natCheck', 'left', { routing: 'elbow', strokeColor: '#475569' });
+  b.arrow('natCheck', 'top', 'mesh', 'left', { routing: 'elbow', strokeColor: '#059669' });
+  b.arrow('natCheck', 'bottom', 'turn', 'left', { routing: 'elbow', strokeColor: '#0284c7' });
+  b.arrow('turn', 'top', 'mesh', 'bottom', { routing: 'elbow', strokeColor: '#0284c7' });
+
+  b.sticky(
+    36,
+    315,
+    255,
+    118,
+    'Double-click any shape or connector to edit labels & styles.\nPress Ctrl/Cmd+K for Command Palette.',
+    '#fef3c7',
+  );
+  b.sticky(
+    330,
+    315,
+    255,
+    118,
+    'Local-first IndexedDB persistence + optional #k= AES-GCM E2EE.\nUndo (Ctrl+Z) removes this sample in 1 step.',
+    '#dcfce7',
+  );
+
+  return centerObjectsAround(b.objects, centerX, centerY);
 }

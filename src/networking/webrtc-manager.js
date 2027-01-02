@@ -20,6 +20,8 @@ export const DEFAULT_BUFFERED_AMOUNT_LOW_WATER = 16 * 1024;
 export const DEFAULT_ICE_RESTART_MAX = 2;
 export const DEFAULT_ICE_RESTART_DELAY_MS = 1200;
 export const DEFAULT_ICE_RESTART_COOLDOWN_MS = 2500;
+export const DEFAULT_SOFT_PEER_WARN = 12;
+export const DEFAULT_MAX_WEBRTC_PEERS = 15;
 export const ASSET_RAW_CHUNK_BYTES = MAX_ASSET_CHUNK_RAW_BYTES;
 
 const ALLOWED_ASSET_MIME_SET = new Set(ALLOWED_IMAGE_MIME_TYPES);
@@ -114,10 +116,13 @@ export class WebRTCManager {
     iceRestartDelayMs = DEFAULT_ICE_RESTART_DELAY_MS,
     iceRestartCooldownMs = DEFAULT_ICE_RESTART_COOLDOWN_MS,
     reconnectBaseMs = DEFAULT_PEER_RECONNECT_BASE_MS,
+    softPeerWarningThreshold = DEFAULT_SOFT_PEER_WARN,
+    maxPeers = DEFAULT_MAX_WEBRTC_PEERS,
     onMessage = () => {},
     onPeerOpen = () => {},
     onPeerClose = () => {},
     onStateChange = () => {},
+    onPeerCapEvent = () => {},
     onError = () => {},
   }) {
     this.peerId = peerId;
@@ -130,15 +135,20 @@ export class WebRTCManager {
     this.iceRestartDelayMs = iceRestartDelayMs;
     this.iceRestartCooldownMs = iceRestartCooldownMs;
     this.reconnectBaseMs = reconnectBaseMs;
+    this.softPeerWarningThreshold = Math.max(0, Number(softPeerWarningThreshold) || 0);
+    this.maxPeers = Math.max(0, Number(maxPeers) || 0);
     this._onMessage = onMessage;
     this._onPeerOpen = onPeerOpen;
     this._onPeerClose = onPeerClose;
     this._onStateChange = onStateChange;
+    this._onPeerCapEvent = onPeerCapEvent;
     this._onError = onError;
 
     this._peers = new Map();
     this._reassembler = new ChunkReassembler();
     this._dedupe = new MessageDeduplicator(2048);
+    this._warnedSoftCap = false;
+    this._peerCapHit = false;
     this._destroyed = false;
   }
 
@@ -234,6 +244,12 @@ export class WebRTCManager {
       connectionType = 'connecting';
     }
 
+    const activePeerCount = this._peers.size;
+    const softWarningActive =
+      this.softPeerWarningThreshold > 0 && activePeerCount >= this.softPeerWarningThreshold;
+    const peerCapReached =
+      this._peerCapHit || (this.maxPeers > 0 && activePeerCount >= this.maxPeers);
+
     return {
       connectionType,
       iceConnectionState,
@@ -242,6 +258,11 @@ export class WebRTCManager {
       relayCount,
       directCount,
       reconnectingCount,
+      activePeerCount,
+      maxPeers: this.maxPeers,
+      softPeerWarningThreshold: this.softPeerWarningThreshold,
+      softWarningActive,
+      peerCapReached,
       peers,
     };
   }
@@ -276,6 +297,19 @@ export class WebRTCManager {
       this._peers.delete(remotePeerId);
     }
 
+    if (this.maxPeers > 0 && this._peers.size >= this.maxPeers) {
+      this._peerCapHit = true;
+      this._onPeerCapEvent({
+        type: 'peer-cap-reached',
+        activePeers: this._peers.size,
+        maxPeers: this.maxPeers,
+        softWarnThreshold: this.softPeerWarningThreshold,
+        remotePeerId,
+      });
+      this._emitStateChange();
+      return null;
+    }
+
     const pc = new this._RTCPeerConnection({ iceServers: this.iceServers });
     const entry = {
       remotePeerId,
@@ -301,6 +335,25 @@ export class WebRTCManager {
     this._peers.set(remotePeerId, entry);
     this._attachPeerConnectionListeners(entry);
     this._armConnectionTimeout(entry);
+
+    const activePeers = this._peers.size;
+    if (this.maxPeers > 0 && activePeers >= this.maxPeers) {
+      this._peerCapHit = true;
+    }
+    if (
+      this.softPeerWarningThreshold > 0 &&
+      activePeers >= this.softPeerWarningThreshold &&
+      !this._warnedSoftCap
+    ) {
+      this._warnedSoftCap = true;
+      this._onPeerCapEvent({
+        type: 'peer-soft-warning',
+        activePeers,
+        maxPeers: this.maxPeers,
+        softWarnThreshold: this.softPeerWarningThreshold,
+        remotePeerId,
+      });
+    }
 
     if (initiator) {
       const channel = pc.createDataChannel(DATA_CHANNEL_LABEL, {
@@ -876,6 +929,10 @@ export class WebRTCManager {
 
     this._cleanupEntry(entry, false);
     this._peers.delete(remotePeerId);
+    if (this.softPeerWarningThreshold > 0 && this._peers.size < this.softPeerWarningThreshold) {
+      this._warnedSoftCap = false;
+    }
+    this._peerCapHit = this.maxPeers > 0 && this._peers.size >= this.maxPeers;
 
     if (wasConnected) {
       this._onPeerClose(remotePeerId, reason);
@@ -964,6 +1021,10 @@ export class WebRTCManager {
       return;
     }
     this._peers.delete(remotePeerId);
+    if (this.softPeerWarningThreshold > 0 && this._peers.size < this.softPeerWarningThreshold) {
+      this._warnedSoftCap = false;
+    }
+    this._peerCapHit = this.maxPeers > 0 && this._peers.size >= this.maxPeers;
     this._cleanupEntry(entry, true);
     this._emitStateChange();
   }

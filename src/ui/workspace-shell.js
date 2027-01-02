@@ -10,11 +10,8 @@ import { TOOL_DEFINITIONS } from '../tools/tool-constants.js';
 import { sanitizeBoardTitle, normalizeRoomId, isValidColor } from '../utils/validation.js';
 import { COLLABORATOR_COLORS } from '../collaboration/awareness.js';
 import { el, clearChildren } from '../utils/dom.js';
-import { TEMPLATE_PRESETS } from '../templates/presets.js';
 import { createIcon } from './icons.js';
 import { DialogFocusController } from './dialog-focus.js';
-import { CommandPalette, buildCommandRegistry } from './command-palette.js';
-import { ContextMenu } from './context-menu.js';
 import { countArrangementUnits } from '../objects/object-arrangement.js';
 import { formatStorageErrorMessage } from '../storage/indexeddb-service.js';
 import brandMarkUrl from '../../assets/icons/nym-board-mark.svg';
@@ -44,6 +41,10 @@ export class WorkspaceShell {
     this._participantsRenderKey = '';
     this._renderedThemeIcon = null;
     this._lastCommandPaletteOpen = false;
+    this._commandPalettePromise = null;
+    this._contextMenuPromise = null;
+    this._contextMenuSeq = 0;
+    this._destroyed = false;
     this._isMac =
       typeof navigator !== 'undefined' &&
       /mac|iphone|ipad|ipod/i.test(navigator.platform || navigator.userAgent || '');
@@ -614,6 +615,16 @@ export class WorkspaceShell {
       ),
     ];
 
+    this.loadSampleBtn = el(
+      'button',
+      {
+        className: 'btn btn--primary canvas-empty__cta',
+        attrs: { type: 'button', 'aria-label': 'Load Sample Architecture' },
+        events: { click: () => this.callbacks.onLoadSampleArchitecture?.() },
+      },
+      [createIcon('templates'), el('span', { text: 'Load Sample Architecture' })],
+    );
+
     this.canvasEmpty = el(
       'div',
       {
@@ -626,6 +637,7 @@ export class WorkspaceShell {
           className: 'canvas-empty__subtitle',
           text: 'Select a tool on the left dock or start with a quick action below.',
         }),
+        this.loadSampleBtn,
         el('div', { className: 'canvas-empty__hints' }, [
           ...this._emptyEditHints,
           el(
@@ -641,20 +653,13 @@ export class WorkspaceShell {
       ],
     );
 
-    this.contextMenu = new ContextMenu({
-      isMac: this._isMac,
-      onExecute: (action) => this.callbacks.onExecuteCommand?.(action),
-      onClose: () => {
-        this.canvas?.focus?.();
-      },
-    });
+    this.contextMenu = null;
 
     this.canvasStage = el('main', { className: 'canvas-stage' }, [
       this.canvas,
       this.cursorCanvas,
       this.canvasEmpty,
       this.inlineEditor,
-      this.contextMenu.root,
     ]);
 
     // Contextual Dark Selection Bar
@@ -898,12 +903,7 @@ export class WorkspaceShell {
       [createIcon('eye'), this.followBannerLabel, this.followBannerStopBtn],
     );
 
-    this.commandPalette = new CommandPalette({
-      commands: buildCommandRegistry({ isMac: this._isMac }),
-      getContext: () => this.getMenuContext(),
-      onExecute: (cmd) => this.callbacks.onExecuteCommand?.(cmd.action),
-      onClose: () => this.callbacks.onToggleCommandPalette?.(false),
-    });
+    this.commandPalette = null;
 
     // Toast Region
     this.toastRegion = el('div', {
@@ -927,9 +927,67 @@ export class WorkspaceShell {
       this.templatesModalBackdrop,
       this.mermaidModalBackdrop,
       this.shortcutsModalBackdrop,
-      this.commandPalette.backdrop,
       this.toastRegion,
     );
+  }
+
+  _ensureCommandPalette() {
+    if (this.commandPalette) {
+      return Promise.resolve(this.commandPalette);
+    }
+    if (!this._commandPalettePromise) {
+      this._commandPalettePromise = import('./command-palette.js')
+        .then(({ CommandPalette, buildCommandRegistry }) => {
+          if (this._destroyed) {
+            return null;
+          }
+          if (!this.commandPalette) {
+            this.commandPalette = new CommandPalette({
+              commands: buildCommandRegistry({ isMac: this._isMac }),
+              getContext: () => this.getMenuContext(),
+              onExecute: (cmd) => this.callbacks.onExecuteCommand?.(cmd.action),
+              onClose: () => this.callbacks.onToggleCommandPalette?.(false),
+            });
+            this.root.insertBefore(this.commandPalette.backdrop, this.toastRegion);
+          }
+          return this.commandPalette;
+        })
+        .catch((err) => {
+          this._commandPalettePromise = null;
+          throw err;
+        });
+    }
+    return this._commandPalettePromise;
+  }
+
+  _ensureContextMenu() {
+    if (this.contextMenu) {
+      return Promise.resolve(this.contextMenu);
+    }
+    if (!this._contextMenuPromise) {
+      this._contextMenuPromise = import('./context-menu.js')
+        .then(({ ContextMenu }) => {
+          if (this._destroyed) {
+            return null;
+          }
+          if (!this.contextMenu) {
+            this.contextMenu = new ContextMenu({
+              isMac: this._isMac,
+              onExecute: (action) => this.callbacks.onExecuteCommand?.(action),
+              onClose: () => {
+                this.canvas?.focus?.();
+              },
+            });
+            this.canvasStage?.append(this.contextMenu.root);
+          }
+          return this.contextMenu;
+        })
+        .catch((err) => {
+          this._contextMenuPromise = null;
+          throw err;
+        });
+    }
+    return this._contextMenuPromise;
   }
 
   getMenuContext() {
@@ -962,19 +1020,40 @@ export class WorkspaceShell {
   }
 
   openContextMenu({ clientX, clientY }) {
-    if (!this.contextMenu || !this.canvasStage) {
+    if (!this.canvasStage) {
       return;
     }
-    const stageRect = this.canvasStage.getBoundingClientRect();
-    this.contextMenu.openAt({
-      clientX,
-      clientY,
-      stageRect,
-      context: this.getMenuContext(),
-    });
+    const seq = ++this._contextMenuSeq;
+    this._ensureContextMenu()
+      .then((menu) => {
+        if (!menu || this._destroyed || seq !== this._contextMenuSeq || !this.canvasStage) {
+          return;
+        }
+        const st = this.appState.getSnapshot();
+        if (
+          st.commandPaletteOpen ||
+          st.boardsModalOpen ||
+          st.templatesModalOpen ||
+          st.mermaidModalOpen ||
+          st.roomModalOpen ||
+          st.shortcutsModalOpen ||
+          Boolean(st.editingObjectId)
+        ) {
+          return;
+        }
+        const stageRect = this.canvasStage.getBoundingClientRect();
+        menu.openAt({
+          clientX,
+          clientY,
+          stageRect,
+          context: this.getMenuContext(),
+        });
+      })
+      .catch(() => {});
   }
 
   closeContextMenu() {
+    this._contextMenuSeq += 1;
     this.contextMenu?.close();
   }
 
@@ -1218,35 +1297,61 @@ export class WorkspaceShell {
     return svg;
   }
 
-  _buildTemplatesModal() {
-    const grid = el('div', { className: 'templates-grid', attrs: { role: 'list' } });
-    for (const tpl of TEMPLATE_PRESETS) {
-      grid.append(
-        el(
-          'button',
-          {
-            className: 'template-card',
-            attrs: {
-              type: 'button',
-              role: 'listitem',
-              'aria-label': `Insert ${tpl.title} template`,
-            },
-            dataset: { templateId: tpl.id },
-            events: {
-              click: () => this.callbacks.onInsertTemplate?.(tpl.id),
-            },
-          },
-          [
-            this._buildTemplatePreviewSvg(tpl.preview),
-            el('div', { className: 'template-card__meta' }, [
-              el('span', { className: 'template-card__title', text: tpl.title }),
-              el('span', { className: 'template-card__category', text: tpl.category }),
-            ]),
-            el('p', { className: 'template-card__desc', text: tpl.description }),
-          ],
-        ),
-      );
+  _populateTemplatesGrid() {
+    if (this._templatesPopulated || this._templatesLoadingPromise || !this.templatesGrid) {
+      return;
     }
+    clearChildren(this.templatesGrid);
+    this.templatesGrid.append(el('div', { className: 'boards-empty', text: 'Loading templates…' }));
+    this._templatesLoadingPromise = import('../templates/presets.js')
+      .then(({ TEMPLATE_PRESETS }) => {
+        if (!this.templatesGrid) return;
+        clearChildren(this.templatesGrid);
+        for (const tpl of TEMPLATE_PRESETS) {
+          this.templatesGrid.append(
+            el(
+              'button',
+              {
+                className: 'template-card',
+                attrs: {
+                  type: 'button',
+                  role: 'listitem',
+                  'aria-label': `Insert ${tpl.title} template`,
+                },
+                dataset: { templateId: tpl.id },
+                events: {
+                  click: () => this.callbacks.onInsertTemplate?.(tpl.id),
+                },
+              },
+              [
+                this._buildTemplatePreviewSvg(tpl.preview),
+                el('div', { className: 'template-card__meta' }, [
+                  el('span', { className: 'template-card__title', text: tpl.title }),
+                  el('span', { className: 'template-card__category', text: tpl.category }),
+                ]),
+                el('p', { className: 'template-card__desc', text: tpl.description }),
+              ],
+            ),
+          );
+        }
+        this._templatesPopulated = true;
+      })
+      .catch(() => {
+        if (!this.templatesGrid) return;
+        clearChildren(this.templatesGrid);
+        this.templatesGrid.append(
+          el('div', { className: 'boards-empty', text: 'Could not load template previews.' }),
+        );
+      })
+      .finally(() => {
+        this._templatesLoadingPromise = null;
+      });
+  }
+
+  _buildTemplatesModal() {
+    this._templatesPopulated = false;
+    this._templatesLoadingPromise = null;
+    this.templatesGrid = el('div', { className: 'templates-grid', attrs: { role: 'list' } });
 
     const backdrop = el(
       'div',
@@ -1290,7 +1395,7 @@ export class WorkspaceShell {
               [createIcon('close')],
             ),
           ]),
-          el('div', { className: 'modal__body' }, [grid]),
+          el('div', { className: 'modal__body' }, [this.templatesGrid]),
         ]),
       ],
     );
@@ -2604,8 +2709,11 @@ export class WorkspaceShell {
     const connMode = state.connectionMode || 'local-only';
     const transportType = state.iceTransportType || 'idle';
     const participantCount = state.participantCount || 1;
+    const peerCapState = state.peerCapState || 'ok';
+    const peerCapMax = state.peerCapMax || 15;
     this.roomBadge.dataset.state = connMode;
     this.roomBadge.dataset.transport = transportType;
+    this.roomBadge.dataset.peerCap = peerCapState;
 
     let badgeLabel = state.connectionLabel || 'Local only';
     if (transportType === 'reconnecting') {
@@ -2616,21 +2724,30 @@ export class WorkspaceShell {
           ? `TURN Relay (${participantCount})`
           : `P2P Direct (${participantCount})`;
     }
+    if (peerCapState === 'capped') {
+      badgeLabel = `${badgeLabel} · Cap ${peerCapMax}`;
+    } else if (peerCapState === 'warning') {
+      badgeLabel = `${badgeLabel} · Busy`;
+    }
     this.roomBadgeLabel.textContent = badgeLabel;
     this.roomBadge.title =
-      transportType === 'reconnecting'
-        ? 'Reconnecting WebRTC peer path (ICE restart active)…'
-        : connMode === 'connected' && state.webrtcPeerCount > 0
-          ? transportType === 'relay'
-            ? 'Connected via Ephemeral Cloudflare TURN Relay'
-            : state.hasTurnServer
-              ? 'Connected via P2P Direct (Ephemeral TURN Relay ready)'
-              : 'Connected via P2P Direct (STUN)'
-          : connMode === 'broadcast-only'
-            ? 'Syncs tabs in this browser only (BroadcastChannel) — not across devices'
-            : connMode === 'connected'
-              ? 'Connected to collaborative room'
-              : state.collabError || 'Room connection details';
+      peerCapState === 'capped'
+        ? `WebRTC full-mesh cap reached (${peerCapMax} active peers max per room)`
+        : peerCapState === 'warning'
+          ? `Large room active (${state.peerCapCount}/${peerCapMax} WebRTC peers) — full-mesh cap is ${peerCapMax}`
+          : transportType === 'reconnecting'
+            ? 'Reconnecting WebRTC peer path (ICE restart active)…'
+            : connMode === 'connected' && state.webrtcPeerCount > 0
+              ? transportType === 'relay'
+                ? 'Connected via Ephemeral Cloudflare TURN Relay'
+                : state.hasTurnServer
+                  ? 'Connected via P2P Direct (Ephemeral TURN Relay ready)'
+                  : 'Connected via P2P Direct (STUN)'
+              : connMode === 'broadcast-only'
+                ? 'Syncs tabs in this browser only (BroadcastChannel) — not across devices'
+                : connMode === 'connected'
+                  ? 'Connected to collaborative room'
+                  : state.collabError || 'Room connection details';
 
     this.titleInput.readOnly = isReadOnly;
     if (document.activeElement !== this.titleInput) {
@@ -2762,6 +2879,9 @@ export class WorkspaceShell {
     if (this.templatesBtn) {
       this.templatesBtn.disabled = isReadOnly;
     }
+    if (this.loadSampleBtn) {
+      this.loadSampleBtn.disabled = isReadOnly;
+    }
     for (const btn of this._emptyEditHints) {
       btn.disabled = isReadOnly;
     }
@@ -2808,6 +2928,9 @@ export class WorkspaceShell {
     this.boardsModalBackdrop.hidden = !state.boardsModalOpen;
     if (this.templatesModalBackdrop) {
       this.templatesModalBackdrop.hidden = !state.templatesModalOpen;
+      if (state.templatesModalOpen) {
+        this._populateTemplatesGrid();
+      }
     }
     if (this.mermaidModalBackdrop) {
       this.mermaidModalBackdrop.hidden = !state.mermaidModalOpen;
@@ -2839,7 +2962,23 @@ export class WorkspaceShell {
     const paletteJustClosed = !commandPaletteOpen && this._lastCommandPaletteOpen;
     if (commandPaletteOpen !== this._lastCommandPaletteOpen) {
       this._lastCommandPaletteOpen = commandPaletteOpen;
-      this.commandPalette?.setOpen(commandPaletteOpen);
+      if (commandPaletteOpen) {
+        if (this.commandPalette) {
+          this.commandPalette.setOpen(true);
+        } else {
+          this._ensureCommandPalette()
+            .then((palette) => {
+              if (!palette || this._destroyed || !this.appState.get('commandPaletteOpen')) {
+                return;
+              }
+              palette.setOpen(true);
+              this._focusController.activate(palette.backdrop);
+            })
+            .catch(() => {});
+        }
+      } else {
+        this.commandPalette?.setOpen(false);
+      }
     }
 
     if (
@@ -2887,8 +3026,11 @@ export class WorkspaceShell {
   _syncRoomModalDetails(state) {
     const mode = state.connectionMode || 'local-only';
     const transportType = state.iceTransportType || 'idle';
+    const peerCapState = state.peerCapState || 'ok';
+    const peerCapMax = state.peerCapMax || 15;
     this.roomStatusCard.dataset.mode = mode;
     this.roomStatusCard.dataset.transport = transportType;
+    this.roomStatusCard.dataset.peerCap = peerCapState;
     this.roomStatusStateLabel.textContent =
       transportType === 'reconnecting'
         ? 'Reconnecting…'
@@ -2901,7 +3043,13 @@ export class WorkspaceShell {
     const count = state.participantCount || 1;
     this.roomStatusCount.textContent = `${count} participant${count === 1 ? '' : 's'}`;
 
-    if (transportType === 'reconnecting') {
+    if (peerCapState === 'capped') {
+      this.roomStatusDetail.textContent =
+        `Full-mesh WebRTC peer cap reached (${peerCapMax} active peers max) so the browser stays responsive.`;
+    } else if (peerCapState === 'warning') {
+      this.roomStatusDetail.textContent =
+        `Large room active (${state.peerCapCount}/${peerCapMax} WebRTC peers). Full-mesh P2P caps at ${peerCapMax} simultaneous peers.`;
+    } else if (transportType === 'reconnecting') {
       this.roomStatusDetail.textContent =
         'Connection interrupted — attempting automatic WebRTC ICE restart over STUN/TURN.';
     } else if (mode === 'connected' && state.webrtcPeerCount > 0) {
@@ -3102,6 +3250,7 @@ export class WorkspaceShell {
   }
 
   destroy() {
+    this._destroyed = true;
     this._focusController.deactivate();
     this.appState.removeEventListener('change', this._onStateChange);
     this._unsubDoc();

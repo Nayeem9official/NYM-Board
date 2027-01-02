@@ -188,8 +188,24 @@ describe('Phase E: Editable .nym.svg export & re-import', () => {
     const withOnerror = validSvg.replace('</svg>', '<image href="x" onerror="alert(1)"/></svg>');
     expect(parseAndValidateNymSvg(withOnerror).valid).toBe(false);
 
+    const withUnquotedOnload = validSvg.replace('<svg ', '<svg onclick=alert(1) ');
+    expect(parseAndValidateNymSvg(withUnquotedOnload).valid).toBe(false);
+
+    const withUnclosedQuote = validSvg.replace('<svg ', '<svg aria-label="unclosed onclick=1 ');
+    expect(parseAndValidateNymSvg(withUnclosedQuote).valid).toBe(false);
+
     const withJavascriptHref = validSvg.replace('</svg>', '<a href="javascript:alert(1)"><text>x</text></a></svg>');
     expect(parseAndValidateNymSvg(withJavascriptHref).valid).toBe(false);
+
+    // Escaped script-like board titles in <svg aria-label="..."> and <title> must round-trip safely
+    const titleStore = new DocStore('svg-escaped-title-test');
+    titleStore.setTitle('QA <img src=x onerror=window.__xss=1>');
+    titleStore.addObject(createBoardObject(OBJECT_TYPES.RECT, { id: 'rect_title_safe', x: 10, y: 10, width: 90, height: 60 }));
+    const escapedTitleSvg = exportDocumentToEditableSvg(titleStore);
+    const titleCheck = parseAndValidateNymSvg(escapedTitleSvg);
+    expect(titleCheck.valid).toBe(true);
+    expect(titleCheck.data.title).toBe('QA <img src=x onerror=window.__xss=1>');
+    titleStore.destroy();
 
     const withBadBase64 = validSvg.replace(
       /(<metadata\b[^>]*><!\[CDATA\[)[\s\S]*?(\]\]><\/metadata>)/,

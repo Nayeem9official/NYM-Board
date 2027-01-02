@@ -1,5 +1,5 @@
 import { TOOL_DEFINITIONS } from '../tools/tool-constants.js';
-import { TEMPLATE_PRESETS } from '../templates/presets.js';
+import { TEMPLATE_METADATA } from '../templates/preset-metadata.js';
 import { el, clearChildren } from '../utils/dom.js';
 import { createIcon } from './icons.js';
 
@@ -653,7 +653,7 @@ export function buildCommandRegistry({ isMac = false } = {}) {
       isAvailable: (ctx) => (ctx.isReadOnly ? { enabled: false, reason: 'View-only mode' } : { enabled: true }),
       action: { type: 'open-mermaid', tab: 'ai' },
     },
-    ...TEMPLATE_PRESETS.map((preset) => ({
+    ...TEMPLATE_METADATA.map((preset) => ({
       id: `template:insert:${preset.id}`,
       title: `Insert Template: ${preset.title}`,
       category: 'Templates',

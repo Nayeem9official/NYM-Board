@@ -1,5 +1,10 @@
 import { describe, it, expect } from 'vitest';
-import { TEMPLATE_PRESETS, instantiateTemplate } from '../../src/templates/presets.js';
+import {
+  TEMPLATE_PRESETS,
+  instantiateTemplate,
+  createSampleArchitectureObjects,
+} from '../../src/templates/presets.js';
+import { TEMPLATE_METADATA } from '../../src/templates/preset-metadata.js';
 import { validateBoardObject } from '../../src/utils/validation.js';
 import { getObjectBounds } from '../../src/objects/object-geometry.js';
 import { createBoardObject, OBJECT_TYPES } from '../../src/objects/document-schema.js';
@@ -116,6 +121,41 @@ describe('Built-in Offline Template Library', () => {
     // Unknown template returns null safely
     expect(instantiateTemplate('does-not-exist')).toBeNull();
 
+    store.destroy();
+  });
+
+  it('builds 1-click Sample Architecture with Frame, Shapes, Diamond, Elbow Connectors, Sticky Notes, and 1-step Undo', () => {
+    expect(TEMPLATE_METADATA.map((m) => m.id)).toEqual(TEMPLATE_PRESETS.map((p) => p.id));
+
+    const objects = createSampleArchitectureObjects({ centerX: 0, centerY: 0 });
+    expect(objects.length).toBeGreaterThanOrEqual(10);
+
+    const ids = new Set();
+    for (const obj of objects) {
+      expect(validateBoardObject(obj), `${obj.id}`).toEqual({ valid: true });
+      ids.add(obj.id);
+    }
+
+    expect(objects.some((o) => o.type === OBJECT_TYPES.FRAME)).toBe(true);
+    expect(objects.some((o) => o.type === OBJECT_TYPES.RECT && Boolean(o.text))).toBe(true);
+    expect(objects.some((o) => o.type === OBJECT_TYPES.DIAMOND)).toBe(true);
+    expect(objects.some((o) => o.type === OBJECT_TYPES.STICKY)).toBe(true);
+
+    const elbows = objects.filter((o) => o.type === OBJECT_TYPES.ARROW && o.routing === 'elbow');
+    expect(elbows.length).toBeGreaterThanOrEqual(3);
+    for (const arrow of elbows) {
+      expect(ids.has(arrow.startAnchor?.objectId)).toBe(true);
+      expect(ids.has(arrow.endAnchor?.objectId)).toBe(true);
+    }
+
+    const store = new DocStore('sample-arch-room');
+    store.addObjects(objects);
+    expect(store.getObjectCount()).toBe(objects.length);
+    expect(store.canUndo()).toBe(true);
+    store.undo();
+    expect(store.getObjectCount()).toBe(0);
+    store.redo();
+    expect(store.getObjectCount()).toBe(objects.length);
     store.destroy();
   });
 });
