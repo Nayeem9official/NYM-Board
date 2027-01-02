@@ -275,7 +275,7 @@ async function runTests() {
       const tmpImportPath = path.join(ROOT, 'tests/e2e/.tmp-import.json');
       fs.writeFileSync(tmpImportPath, JSON.stringify(crafted));
       try {
-        await page.setInputFiles('input[aria-label="Import board JSON file"]', tmpImportPath);
+        await page.setInputFiles('input[aria-label="Import .nym.svg, .excalidraw, or .json file"]', tmpImportPath);
         await page.waitForTimeout(300);
         const xssTriggered = await page.evaluate(() => Boolean(window.__xss));
         assert.equal(xssTriggered, false);
@@ -284,6 +284,84 @@ async function runTests() {
         assert.ok(titleVal.includes('QA <img'));
       } finally {
         fs.rmSync(tmpImportPath, { force: true });
+      }
+    });
+
+    await record('Editable .nym.svg export/re-import and .excalidraw import E2E', async () => {
+      await page.locator('button[aria-label="Export or import board"]').click();
+      const [download] = await Promise.all([
+        page.waitForEvent('download'),
+        page.getByRole('menuitem', { name: /Export Editable \.nym\.svg/i }).click(),
+      ]);
+      const svgDlPath = await download.path();
+      const svgContent = fs.readFileSync(svgDlPath, 'utf8');
+      assert.ok(download.suggestedFilename().endsWith('.nym.svg'));
+      assert.ok(svgContent.includes('id="nym-board-scene"'));
+
+      const excalidrawSample = {
+        type: 'excalidraw',
+        version: 2,
+        elements: [
+          {
+            id: 'e2e-rect-1',
+            type: 'rectangle',
+            x: 120,
+            y: 120,
+            width: 140,
+            height: 70,
+            strokeColor: '#1e40af',
+            backgroundColor: '#dbeafe',
+            strokeWidth: 2,
+            opacity: 100,
+            isDeleted: false,
+          },
+          {
+            id: 'e2e-txt-1',
+            type: 'text',
+            containerId: 'e2e-rect-1',
+            x: 140,
+            y: 145,
+            text: 'Excalidraw Box',
+            fontSize: 16,
+            strokeColor: '#1e293b',
+            opacity: 100,
+            isDeleted: false,
+          },
+          {
+            id: 'e2e-dia-1',
+            type: 'diamond',
+            x: 340,
+            y: 110,
+            width: 110,
+            height: 90,
+            strokeColor: '#d97706',
+            backgroundColor: '#fef3c7',
+            strokeWidth: 2,
+            opacity: 100,
+            isDeleted: false,
+          },
+        ],
+      };
+
+      const tmpExcalidrawPath = path.join(ROOT, 'tests/e2e/.tmp-import.excalidraw');
+      const tmpNymSvgPath = path.join(ROOT, 'tests/e2e/.tmp-import.nym.svg');
+      fs.writeFileSync(tmpExcalidrawPath, JSON.stringify(excalidrawSample));
+      fs.writeFileSync(tmpNymSvgPath, svgContent);
+      try {
+        await page.setInputFiles('input[aria-label="Import .nym.svg, .excalidraw, or .json file"]', tmpExcalidrawPath);
+        await page.waitForTimeout(250);
+        const toastEx = await page.locator('.toast-region').textContent();
+        assert.ok(toastEx?.includes('Excalidraw'));
+        assert.equal(await page.locator('.canvas-empty').isVisible(), false);
+
+        await page.setInputFiles('input[aria-label="Import .nym.svg, .excalidraw, or .json file"]', tmpNymSvgPath);
+        await page.waitForTimeout(250);
+        const toastSvg = await page.locator('.toast-region').textContent();
+        assert.ok(toastSvg?.includes('editable object'));
+        assert.equal(await page.locator('.canvas-empty').isVisible(), false);
+      } finally {
+        fs.rmSync(tmpExcalidrawPath, { force: true });
+        fs.rmSync(tmpNymSvgPath, { force: true });
       }
     });
 
@@ -601,7 +679,7 @@ async function runTests() {
 
       try {
         const importStart = performance.now();
-        await page.setInputFiles('input[aria-label="Import board JSON file"]', perfFile);
+        await page.setInputFiles('input[aria-label="Import .nym.svg, .excalidraw, or .json file"]', perfFile);
         await page.waitForTimeout(100);
         await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
         perf.import500RenderMs = Math.round((performance.now() - importStart) * 10) / 10;

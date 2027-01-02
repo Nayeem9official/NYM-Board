@@ -17,10 +17,12 @@ import {
   mapColorForTheme,
   normalizeTheme,
 } from './theme-palette.js';
+import { createId } from '../utils/ids.js';
 import {
   ALLOWED_IMAGE_MIME_TYPES,
   isValidColor,
   isValidImageBase64,
+  safeJsonParse,
   sanitizeBoardObject,
   sanitizeBoardTitle,
   validateBoardObject,
@@ -757,7 +759,7 @@ export function parseAndValidateImportJson(rawText) {
 
   let parsed;
   try {
-    parsed = JSON.parse(rawText);
+    parsed = safeJsonParse(rawText);
   } catch {
     return { valid: false, error: 'File is not valid JSON.' };
   }
@@ -810,7 +812,63 @@ export function parseAndValidateImportJson(rawText) {
   };
 }
 
+export function remapImportedObjectsForDocStore(objects, docStore) {
+  const existingObjects = typeof docStore?.getAllObjects === 'function' ? docStore.getAllObjects() : [];
+  const usedIds = new Set(existingObjects.map((o) => o?.id).filter(Boolean));
+  const usedGroupIds = new Set(existingObjects.map((o) => o?.groupId).filter(Boolean));
+
+  const idMap = new Map();
+  const groupMap = new Map();
+
+  for (const obj of objects) {
+    if (!obj) continue;
+    let nextId;
+    do {
+      nextId = createId(obj.type || 'obj');
+    } while (usedIds.has(nextId));
+    usedIds.add(nextId);
+    idMap.set(obj.id, nextId);
+
+    if (obj.groupId && !groupMap.has(obj.groupId)) {
+      let nextGroupId;
+      do {
+        nextGroupId = createId('grp');
+      } while (usedGroupIds.has(nextGroupId));
+      usedGroupIds.add(nextGroupId);
+      groupMap.set(obj.groupId, nextGroupId);
+    }
+  }
+
+  return objects.map((obj) => {
+    const cloned = structuredClone(obj);
+    cloned.id = idMap.get(obj.id) || createId(obj.type || 'obj');
+    if (cloned.groupId) {
+      cloned.groupId = groupMap.get(cloned.groupId) || cloned.groupId;
+    }
+    if (cloned.type === 'line' || cloned.type === 'arrow') {
+      if (cloned.startAnchor?.objectId) {
+        cloned.startAnchor = idMap.has(cloned.startAnchor.objectId)
+          ? { objectId: idMap.get(cloned.startAnchor.objectId), anchor: cloned.startAnchor.anchor }
+          : null;
+      }
+      if (cloned.endAnchor?.objectId) {
+        cloned.endAnchor = idMap.has(cloned.endAnchor.objectId)
+          ? { objectId: idMap.get(cloned.endAnchor.objectId), anchor: cloned.endAnchor.anchor }
+          : null;
+      }
+    }
+    return cloned;
+  });
+}
+
 export function importJsonIntoDocStore(rawText, docStore) {
+  if (docStore?.isReadOnly?.()) {
+    return {
+      valid: false,
+      readOnly: true,
+      error: 'Read-only mode: view-only participants cannot import files onto the board.',
+    };
+  }
   const result = parseAndValidateImportJson(rawText);
   if (!result.valid) {
     return result;
@@ -898,13 +956,32 @@ export function parseAndValidateNymSvg(rawText) {
 }
 
 export function importNymSvgIntoDocStore(rawText, docStore) {
+  if (docStore?.isReadOnly?.()) {
+    return {
+      valid: false,
+      readOnly: true,
+      error: 'Read-only mode: view-only participants cannot import files onto the board.',
+    };
+  }
   const result = parseAndValidateNymSvg(rawText);
   if (!result.valid) {
     return result;
   }
+  const hasExistingObjects = typeof docStore.getObjectCount === 'function' && docStore.getObjectCount() > 0;
+  if (hasExistingObjects) {
+    const remapped = remapImportedObjectsForDocStore(result.data.objects, docStore);
+    const added = docStore.addObjects(remapped);
+    return {
+      valid: true,
+      merged: true,
+      count: added,
+      title: docStore.getTitle(result.data.title),
+    };
+  }
   docStore.replaceAll(result.data);
   return {
     valid: true,
+    merged: false,
     count: result.data.objects.length,
     title: result.data.title,
   };

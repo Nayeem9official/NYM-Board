@@ -9,10 +9,15 @@ import {
   isFiniteNumber,
   isValidColor,
   isValidImageBase64,
+  safeJsonParse,
   sanitizeBoardObject,
   sanitizeBoardTitle,
 } from '../utils/validation.js';
-import { importJsonIntoDocStore, importNymSvgIntoDocStore } from './exporter.js';
+import {
+  importJsonIntoDocStore,
+  importNymSvgIntoDocStore,
+  remapImportedObjectsForDocStore,
+} from './exporter.js';
 
 const MAX_EXCALIDRAW_BYTES = 5 * 1024 * 1024;
 const MAX_EXCALIDRAW_ELEMENTS = 10000;
@@ -85,11 +90,10 @@ export function normalizeExcalidrawColor(rawColor, fallback = '#1e293b') {
 }
 
 function safeCoord(value, fallback = 0) {
-  const num = Number(value);
-  if (!Number.isFinite(num)) {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
     return fallback;
   }
-  return clamp(num, -MAX_COORD_MAGNITUDE, MAX_COORD_MAGNITUDE);
+  return clamp(value, -MAX_COORD_MAGNITUDE, MAX_COORD_MAGNITUDE);
 }
 
 function normalizeBoxGeometry(el) {
@@ -206,9 +210,9 @@ function decimatePoints(rawPoints) {
   const filtered = [];
   for (const pt of rawPoints) {
     if (!Array.isArray(pt) || pt.length < 2) continue;
-    const x = Number(pt[0]);
-    const y = Number(pt[1]);
-    if (Number.isFinite(x) && Number.isFinite(y)) {
+    const x = pt[0];
+    const y = pt[1];
+    if (typeof x === 'number' && typeof y === 'number' && Number.isFinite(x) && Number.isFinite(y)) {
       filtered.push({
         x: clamp(x, -MAX_COORD_MAGNITUDE, MAX_COORD_MAGNITUDE),
         y: clamp(y, -MAX_COORD_MAGNITUDE, MAX_COORD_MAGNITUDE),
@@ -305,7 +309,7 @@ export function parseAndConvertExcalidraw(rawText, options = {}) {
 
   let parsed;
   try {
-    parsed = JSON.parse(rawText);
+    parsed = safeJsonParse(rawText);
   } catch {
     return { valid: false, error: 'Excalidraw file is not valid JSON.' };
   }
@@ -593,14 +597,36 @@ export function parseAndConvertExcalidraw(rawText, options = {}) {
 }
 
 export function importExcalidrawIntoDocStore(rawText, docStore, options = {}) {
+  if (docStore?.isReadOnly?.()) {
+    return {
+      valid: false,
+      readOnly: true,
+      error: 'Read-only mode: view-only participants cannot import files onto the board.',
+    };
+  }
   const result = parseAndConvertExcalidraw(rawText, options);
   if (!result.valid) {
     return result;
   }
 
+  const hasExistingObjects = typeof docStore.getObjectCount === 'function' && docStore.getObjectCount() > 0;
+  if (hasExistingObjects) {
+    const remapped = remapImportedObjectsForDocStore(result.data.objects, docStore);
+    const added = docStore.addObjects(remapped);
+    return {
+      valid: true,
+      merged: true,
+      count: added,
+      skipped: result.skipped || 0,
+      title: docStore.getTitle(result.data.title),
+      source: 'excalidraw',
+    };
+  }
+
   docStore.replaceAll(result.data);
   return {
     valid: true,
+    merged: false,
     count: result.data.objects.length,
     skipped: result.skipped || 0,
     title: result.data.title,
@@ -609,6 +635,13 @@ export function importExcalidrawIntoDocStore(rawText, docStore, options = {}) {
 }
 
 export function importBoardFileIntoDocStore(rawText, docStore, options = {}) {
+  if (docStore?.isReadOnly?.()) {
+    return {
+      valid: false,
+      readOnly: true,
+      error: 'Read-only mode: view-only participants cannot import files onto the board.',
+    };
+  }
   const filename = String(options.filename || '').toLowerCase();
   const trimmed = typeof rawText === 'string' ? rawText.trim() : '';
 
@@ -623,7 +656,7 @@ export function importBoardFileIntoDocStore(rawText, docStore, options = {}) {
 
   let parsed = null;
   try {
-    parsed = JSON.parse(rawText);
+    parsed = safeJsonParse(rawText);
   } catch {
     return { valid: false, error: 'File is neither valid JSON nor a .nym.svg diagram.' };
   }

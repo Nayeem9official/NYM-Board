@@ -2,6 +2,7 @@
   "name": "nym-board",
   "private": true,
   "version": "1.0.0",
+  "description": "Zero-knowledge encrypted, peer-to-peer collaborative whiteboard with Yjs CRDT, WebRTC + TURN, Dark Mode, Command Palette, .nym.svg round-trip export, and .excalidraw import.",
   "type": "module",
   "scripts": {
     "dev": "vite --port=3000 --host=0.0.0.0",

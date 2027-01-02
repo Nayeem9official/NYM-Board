@@ -92,38 +92,80 @@ describe('Phase E: Editable .nym.svg export & re-import', () => {
     const plainSvg = exportDocumentToSvg(source, { theme: 'light', background: 'solid' });
     expect(plainSvg).not.toContain('nym-board-scene');
 
-    const target = new DocStore('svg-roundtrip-dst');
-    target.addObject(
-      createBoardObject(OBJECT_TYPES.ELLIPSE, { id: 'old_01', x: 0, y: 0, width: 40, height: 40 }),
-    );
-
-    const res = importBoardFileIntoDocStore(editableSvg, target, { filename: 'system-arch.nym.svg' });
-    expect(res).toMatchObject({
+    // 1. Empty board import restores exact IDs, labels, connectors, groups, and title
+    const emptyTarget = new DocStore('svg-roundtrip-empty');
+    const emptyRes = importBoardFileIntoDocStore(editableSvg, emptyTarget, {
+      filename: 'system-arch.nym.svg',
+    });
+    expect(emptyRes).toMatchObject({
       valid: true,
+      merged: false,
       count: 6,
       title: 'System Architecture — v2',
       source: 'nym-svg',
     });
+    expect(emptyTarget.getObjectCount()).toBe(6);
+    expect(emptyTarget.getObject('rect_01')?.text).toBe('API <Gateway>');
+    expect(emptyTarget.getObject('rect_01')?.groupId).toBe('grp_alpha');
+    expect(emptyTarget.getObject('dia_01')?.type).toBe('diamond');
+    expect(emptyTarget.getObject('dia_01')?.groupId).toBe('grp_alpha');
+    expect(emptyTarget.getObject('arr_01')?.routing).toBe('elbow');
+    expect(emptyTarget.getObject('arr_01')?.startAnchor).toEqual({ objectId: 'rect_01', anchor: 'right' });
+    expect(emptyTarget.getObject('arr_01')?.endAnchor).toEqual({ objectId: 'dia_01', anchor: 'left' });
+    expect(emptyTarget.getObject('stk_01')?.text).toBe('Note: Check latency → <50ms 🚀');
+    expect(emptyTarget.getObject('frm_01')?.label).toBe('Core Pipeline');
+    expect(emptyTarget.getObject('pen_01')?.points).toHaveLength(3);
 
-    expect(target.getObjectCount()).toBe(6);
-    expect(target.getObject('rect_01')?.text).toBe('API <Gateway>');
-    expect(target.getObject('rect_01')?.groupId).toBe('grp_alpha');
-    expect(target.getObject('dia_01')?.type).toBe('diamond');
-    expect(target.getObject('dia_01')?.groupId).toBe('grp_alpha');
-    expect(target.getObject('arr_01')?.routing).toBe('elbow');
-    expect(target.getObject('arr_01')?.startAnchor).toEqual({ objectId: 'rect_01', anchor: 'right' });
-    expect(target.getObject('arr_01')?.endAnchor).toEqual({ objectId: 'dia_01', anchor: 'left' });
-    expect(target.getObject('stk_01')?.text).toBe('Note: Check latency → <50ms 🚀');
-    expect(target.getObject('frm_01')?.label).toBe('Core Pipeline');
-    expect(target.getObject('pen_01')?.points).toHaveLength(3);
+    // 2. Populated board (even with colliding IDs/groupId) remaps IDs, groups & bindings cleanly without overwriting
+    const populatedTarget = new DocStore('svg-roundtrip-populated');
+    populatedTarget.setTitle('Existing Project');
+    populatedTarget.addObject(
+      createBoardObject(OBJECT_TYPES.RECT, {
+        id: 'rect_01',
+        x: -200,
+        y: -200,
+        width: 90,
+        height: 50,
+        text: 'Original Rect',
+        groupId: 'grp_alpha',
+      }),
+    );
 
-    // Single Yjs transaction undo restores prior board
-    target.undo();
-    expect(target.getObjectCount()).toBe(1);
-    expect(target.getObject('old_01')).not.toBeNull();
+    const mergeRes = importBoardFileIntoDocStore(editableSvg, populatedTarget, {
+      filename: 'system-arch.nym.svg',
+    });
+    expect(mergeRes).toMatchObject({
+      valid: true,
+      merged: true,
+      count: 6,
+      title: 'Existing Project',
+      source: 'nym-svg',
+    });
+    expect(populatedTarget.getObjectCount()).toBe(7);
+    expect(populatedTarget.getObject('rect_01')?.text).toBe('Original Rect');
+    expect(populatedTarget.getObject('rect_01')?.groupId).toBe('grp_alpha');
+
+    const importedObjs = populatedTarget.getAllObjects().filter((o) => o.id !== 'rect_01');
+    expect(importedObjs).toHaveLength(6);
+    const impRect = importedObjs.find((o) => o.type === 'rect');
+    const impDia = importedObjs.find((o) => o.type === 'diamond');
+    const impArrow = importedObjs.find((o) => o.type === 'arrow');
+    expect(impRect.id).not.toBe('rect_01');
+    expect(impDia.id).not.toBe('dia_01');
+    expect(impRect.groupId).toBeTruthy();
+    expect(impRect.groupId).not.toBe('grp_alpha');
+    expect(impDia.groupId).toBe(impRect.groupId);
+    expect(impArrow.startAnchor).toEqual({ objectId: impRect.id, anchor: 'right' });
+    expect(impArrow.endAnchor).toEqual({ objectId: impDia.id, anchor: 'left' });
+
+    // Single Yjs transaction undo removes merged objects while preserving original board
+    populatedTarget.undo();
+    expect(populatedTarget.getObjectCount()).toBe(1);
+    expect(populatedTarget.getObject('rect_01')?.text).toBe('Original Rect');
 
     source.destroy();
-    target.destroy();
+    emptyTarget.destroy();
+    populatedTarget.destroy();
   });
 
   it('rejects plain SVGs and SVGs containing unsafe script, foreignObject, event handlers, or javascript URLs', () => {
@@ -364,18 +406,22 @@ describe('Phase E: .excalidraw file importer', () => {
     expect(freeText).toHaveLength(1);
     expect(freeText[0].text).toBe('Standalone Note');
 
-    // Unified DocStore import + atomic undo
+    // Unified DocStore merge onto populated board preserves existing objects + atomic undo
     const docStore = new DocStore('excalidraw-room');
+    docStore.setTitle('Active Sprint Board');
     docStore.addObject(createBoardObject(OBJECT_TYPES.STICKY, { id: 'stk_prev', x: 10, y: 10, text: 'Prev' }));
     const res = importBoardFileIntoDocStore(JSON.stringify(sampleExcalidraw), docStore, {
       filename: 'auth-flow.json',
     });
     expect(res).toMatchObject({
       valid: true,
+      merged: true,
       count: 7,
+      title: 'Active Sprint Board',
       source: 'excalidraw',
     });
-    expect(docStore.getObjectCount()).toBe(7);
+    expect(docStore.getObjectCount()).toBe(8);
+    expect(docStore.getObject('stk_prev')?.text).toBe('Prev');
 
     docStore.undo();
     expect(docStore.getObjectCount()).toBe(1);
@@ -440,5 +486,97 @@ describe('Phase E: .excalidraw file importer', () => {
     expect(importCmd).toBeDefined();
     expect(importCmd.isAvailable({ isReadOnly: false })).toEqual({ enabled: true });
     expect(importCmd.isAvailable({ isReadOnly: true }).enabled).toBe(false);
+  });
+
+  it('blocks all file imports cleanly when DocStore is in read-only viewer mode', () => {
+    const viewerStore = new DocStore('viewer-readonly');
+    viewerStore.addObject(createBoardObject(OBJECT_TYPES.RECT, { id: 'existing_1', x: 0, y: 0, width: 40, height: 40 }));
+    viewerStore.setReadOnly(true);
+
+    const excalidrawRaw = JSON.stringify({
+      type: 'excalidraw',
+      elements: [{ id: 'r1', type: 'rectangle', x: 0, y: 0, width: 100, height: 50 }],
+    });
+    const exRes = importExcalidrawIntoDocStore(excalidrawRaw, viewerStore);
+    expect(exRes).toMatchObject({ valid: false, readOnly: true });
+
+    const svgRes = importBoardFileIntoDocStore(
+      '<svg xmlns="http://www.w3.org/2000/svg"><metadata id="nym-board-scene" data-version="1">{}</metadata></svg>',
+      viewerStore,
+      { filename: 'test.nym.svg' },
+    );
+    expect(svgRes).toMatchObject({ valid: false, readOnly: true });
+    expect(viewerStore.getObjectCount()).toBe(1);
+    viewerStore.destroy();
+  });
+
+  it('defends against prototype pollution and handles Excalidraw rotated/negative/missing optional fields without NaN', () => {
+    const pollutedExcalidraw = `{
+      "type": "excalidraw",
+      "__proto__": { "pollutedRoot": true },
+      "constructor": { "prototype": { "pollutedCtor": true } },
+      "elements": [
+        {
+          "id": "rot-neg-rect",
+          "type": "rectangle",
+          "__proto__": { "pollutedEl": true },
+          "x": 200,
+          "y": 150,
+          "width": -120,
+          "height": -60,
+          "angle": 0.7853981633974483,
+          "strokeColor": null,
+          "backgroundColor": null,
+          "strokeWidth": null,
+          "opacity": null
+        },
+        {
+          "id": "freedraw-partial",
+          "type": "freedraw",
+          "x": null,
+          "y": null,
+          "points": [[0, 0], [null, 10], [20, 30]]
+        }
+      ]
+    }`;
+
+    const parsed = parseAndConvertExcalidraw(pollutedExcalidraw);
+    expect(parsed.valid).toBe(true);
+    expect(({}).pollutedRoot).toBeUndefined();
+    expect(({}).pollutedCtor).toBeUndefined();
+    expect(({}).pollutedEl).toBeUndefined();
+
+    const rect = parsed.data.objects.find((o) => o.type === 'rect');
+    expect(rect).toBeDefined();
+    expect(rect.x).toBe(80);
+    expect(rect.y).toBe(90);
+    expect(rect.width).toBe(120);
+    expect(rect.height).toBe(60);
+    expect(rect.rotation).toBeCloseTo(Math.PI / 4, 5);
+    expect(rect.strokeColor).toBe('#1e293b');
+    expect(rect.fillColor).toBe('transparent');
+    expect(rect.strokeWidth).toBe(2);
+    expect(rect.opacity).toBe(1);
+
+    const pen = parsed.data.objects.find((o) => o.type === 'pen');
+    expect(pen).toBeDefined();
+    expect(pen.x).toBe(0);
+    expect(pen.y).toBe(0);
+    expect(pen.points).toEqual([
+      { x: 0, y: 0 },
+      { x: 20, y: 30 },
+    ]);
+
+    // Reject reserved prototype-polluting object/group IDs in .nym.svg / .nym.json
+    const badIdEnvelope = `{
+      "format": "nym-board",
+      "schemaVersion": 1,
+      "objects": [
+        { "id": "__proto__", "type": "rect", "x": 0, "y": 0, "width": 50, "height": 50 }
+      ]
+    }`;
+    const b64 = btoa(badIdEnvelope);
+    const badSvg = `<svg xmlns="http://www.w3.org/2000/svg"><metadata id="nym-board-scene" data-version="1" data-encoding="base64"><![CDATA[${b64}]]></metadata></svg>`;
+    expect(parseAndValidateNymSvg(badSvg).valid).toBe(false);
   });
 });

@@ -1634,6 +1634,9 @@ function bootstrap() {
           notifyReadOnlyBlocked();
           return;
         }
+        if (appState.get('editingObjectId')) {
+          commitTextEdit();
+        }
         file
           .text()
           .then((raw) => {
@@ -1645,7 +1648,7 @@ function bootstrap() {
               return;
             }
             appState.update({
-              boardTitle: result.title,
+              boardTitle: docStore.getTitle(result.title || DEFAULT_BOARD_TITLE),
               selectedIds: [],
               activeTool: TOOLS.SELECT,
             });
@@ -2419,7 +2422,9 @@ function bootstrap() {
       return;
     }
     event.preventDefault();
-    shell.canvasStage.dataset.dropActive = 'true';
+    if (!docStore.isReadOnly()) {
+      shell.canvasStage.dataset.dropActive = 'true';
+    }
   };
   const handleDragLeave = (event) => {
     if (event.target === shell.canvasStage || !shell.canvasStage.contains(event.relatedTarget)) {
@@ -2442,6 +2447,14 @@ function bootstrap() {
   const handleDrop = (event) => {
     delete shell.canvasStage.dataset.dropActive;
     const files = Array.from(event.dataTransfer?.files || []);
+    if (files.length === 0) {
+      return;
+    }
+    if (docStore.isReadOnly()) {
+      event.preventDefault();
+      notifyReadOnlyBlocked();
+      return;
+    }
     const boardFile = files.find((f) => isBoardDiagramFile(f));
     if (boardFile) {
       event.preventDefault();

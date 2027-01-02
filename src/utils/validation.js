@@ -44,9 +44,19 @@ export const MAX_ASSET_BYTES = 2 * 1024 * 1024;
 export const ASSET_HASH_PATTERN = /^[a-f0-9]{64}$/;
 export const GROUP_ID_PATTERN = /^[a-zA-Z0-9_-]{3,80}$/;
 const BASE64_PATTERN = /^[A-Za-z0-9+/]*={0,2}$/;
+const DISALLOWED_ID_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+export function safeJsonParse(rawText) {
+  return JSON.parse(rawText, (key, value) => {
+    if (key === '__proto__' || key === 'constructor' || key === 'prototype') {
+      return undefined;
+    }
+    return value;
+  });
+}
 
 export function isValidGroupId(value) {
-  return typeof value === 'string' && GROUP_ID_PATTERN.test(value);
+  return typeof value === 'string' && !DISALLOWED_ID_KEYS.has(value) && GROUP_ID_PATTERN.test(value);
 }
 
 export function isValidAssetHash(value) {
@@ -119,7 +129,12 @@ export function validateBoardObject(candidate) {
     return { valid: false, reason: 'Object must be a non-null plain object.' };
   }
 
-  if (typeof candidate.id !== 'string' || candidate.id.length < 3 || candidate.id.length > 100) {
+  if (
+    typeof candidate.id !== 'string' ||
+    candidate.id.length < 3 ||
+    candidate.id.length > 100 ||
+    DISALLOWED_ID_KEYS.has(candidate.id)
+  ) {
     return { valid: false, reason: 'Invalid object id.' };
   }
 
