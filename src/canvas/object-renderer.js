@@ -15,7 +15,12 @@ import {
   getStickyTextInset,
 } from '../objects/object-geometry.js';
 import { imageCache } from './image-cache.js';
-import { getCanvasThemeColors, mapColorForTheme, normalizeTheme } from './theme-palette.js';
+import {
+  getCanvasThemeColors,
+  getContrastTextColor,
+  mapColorForTheme,
+  normalizeTheme,
+} from './theme-palette.js';
 
 const FONT_STACK = "'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
 
@@ -119,7 +124,7 @@ function renderPen(ctx, obj, theme, palette) {
   ctx.stroke();
 }
 
-function renderShapeLabel(ctx, obj, bounds, palette) {
+function renderShapeLabel(ctx, obj, bounds, theme, palette, effectiveFill = null) {
   const raw = typeof obj.text === 'string' ? obj.text : '';
   if (!raw.trim()) {
     return;
@@ -134,7 +139,9 @@ function renderShapeLabel(ctx, obj, bounds, palette) {
   ctx.clip();
 
   ctx.font = `500 ${fontSize}px ${FONT_STACK}`;
-  ctx.fillStyle = palette.shapeLabel;
+  ctx.fillStyle = effectiveFill
+    ? getContrastTextColor(effectiveFill, theme, palette.shapeLabel)
+    : palette.shapeLabel;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
 
@@ -154,8 +161,10 @@ function renderRect(ctx, obj, theme, palette) {
   const b = getObjectLocalBounds(obj);
   drawRoundedRectPath(ctx, b.minX, b.minY, b.width, b.height, 4);
 
+  let effectiveFill = null;
   if (obj.fillColor && obj.fillColor !== 'transparent') {
-    ctx.fillStyle = mapColorForTheme(obj.fillColor, theme, 'fill');
+    effectiveFill = mapColorForTheme(obj.fillColor, theme, 'fill');
+    ctx.fillStyle = effectiveFill;
     ctx.fill();
   }
   if ((obj.strokeWidth ?? 2) > 0 && obj.strokeColor !== 'transparent') {
@@ -163,7 +172,7 @@ function renderRect(ctx, obj, theme, palette) {
     ctx.lineWidth = obj.strokeWidth ?? 2;
     ctx.stroke();
   }
-  renderShapeLabel(ctx, obj, b, palette);
+  renderShapeLabel(ctx, obj, b, theme, palette, effectiveFill);
 }
 
 function renderEllipse(ctx, obj, theme, palette) {
@@ -171,8 +180,10 @@ function renderEllipse(ctx, obj, theme, palette) {
   ctx.beginPath();
   ctx.ellipse(b.cx, b.cy, Math.max(0.5, b.width / 2), Math.max(0.5, b.height / 2), 0, 0, Math.PI * 2);
 
+  let effectiveFill = null;
   if (obj.fillColor && obj.fillColor !== 'transparent') {
-    ctx.fillStyle = mapColorForTheme(obj.fillColor, theme, 'fill');
+    effectiveFill = mapColorForTheme(obj.fillColor, theme, 'fill');
+    ctx.fillStyle = effectiveFill;
     ctx.fill();
   }
   if ((obj.strokeWidth ?? 2) > 0 && obj.strokeColor !== 'transparent') {
@@ -180,7 +191,7 @@ function renderEllipse(ctx, obj, theme, palette) {
     ctx.lineWidth = obj.strokeWidth ?? 2;
     ctx.stroke();
   }
-  renderShapeLabel(ctx, obj, b, palette);
+  renderShapeLabel(ctx, obj, b, theme, palette, effectiveFill);
 }
 
 function renderDiamond(ctx, obj, theme, palette) {
@@ -193,8 +204,10 @@ function renderDiamond(ctx, obj, theme, palette) {
   }
   ctx.closePath();
 
+  let effectiveFill = null;
   if (obj.fillColor && obj.fillColor !== 'transparent') {
-    ctx.fillStyle = mapColorForTheme(obj.fillColor, theme, 'fill');
+    effectiveFill = mapColorForTheme(obj.fillColor, theme, 'fill');
+    ctx.fillStyle = effectiveFill;
     ctx.fill();
   }
   if ((obj.strokeWidth ?? 2) > 0 && obj.strokeColor !== 'transparent') {
@@ -203,7 +216,7 @@ function renderDiamond(ctx, obj, theme, palette) {
     ctx.lineJoin = 'round';
     ctx.stroke();
   }
-  renderShapeLabel(ctx, obj, b, palette);
+  renderShapeLabel(ctx, obj, b, theme, palette, effectiveFill);
 }
 
 function renderLine(ctx, obj, withArrowHead, theme, palette) {
@@ -274,10 +287,11 @@ function renderSticky(ctx, obj, theme, palette) {
   ctx.shadowOffsetY = 4;
 
   drawRoundedRectPath(ctx, b.minX, b.minY, b.width, b.height, 6);
-  ctx.fillStyle =
+  const stickyFill =
     obj.fillColor && obj.fillColor !== 'transparent'
       ? mapColorForTheme(obj.fillColor, theme, 'stickyFill')
       : palette.defaultStickyFill;
+  ctx.fillStyle = stickyFill;
   ctx.fill();
   ctx.restore();
 
@@ -306,7 +320,7 @@ function renderSticky(ctx, obj, theme, palette) {
   ctx.clip();
 
   ctx.font = `500 ${fontSize}px ${FONT_STACK}`;
-  ctx.fillStyle = palette.stickyText;
+  ctx.fillStyle = getContrastTextColor(stickyFill, theme, palette.stickyText);
   ctx.textBaseline = 'top';
   ctx.textAlign = 'left';
 
@@ -754,7 +768,7 @@ export function renderQuickCreateHandles(
     ctx.stroke();
 
     ctx.beginPath();
-    ctx.strokeStyle = isHovered ? '#ffffff' : palette.selection;
+    ctx.strokeStyle = isHovered ? palette.handleFill : palette.selection;
     ctx.lineWidth = 1.6 / safeZoom;
     ctx.lineCap = 'round';
     ctx.moveTo(handle.x - plusHalf, handle.y);

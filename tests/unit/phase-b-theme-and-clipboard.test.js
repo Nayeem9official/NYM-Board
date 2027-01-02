@@ -10,12 +10,14 @@ import {
   persistThemePreference,
   applyThemeToDocument,
   getCanvasThemeColors,
+  getContrastTextColor,
   mapColorForTheme,
 } from '../../src/canvas/theme-palette.js';
 import {
   exportDocumentToSvg,
   renderBoardToCanvas,
   resolveExportObjects,
+  canvasToPngBlob,
   copyDocumentPngToClipboard,
   copyDocumentSvgToClipboard,
 } from '../../src/canvas/exporter.js';
@@ -356,4 +358,143 @@ describe('Phase B — Theme Preference, Non-Destructive Dark Palette & Clipboard
 
     docStore.destroy();
   });
+
+  it('handles empty boards gracefully in clipboard copy without calling Clipboard API', async () => {
+    const emptyDoc = new DocStore('empty-clipboard-room');
+    const write = vi.fn(async () => {});
+    const writeText = vi.fn(async () => {});
+
+    const pngRes = await copyDocumentPngToClipboard(emptyDoc, {
+      clipboard: { write },
+      ClipboardItemRef: class {},
+    });
+    const svgRes = await copyDocumentSvgToClipboard(emptyDoc, {
+      clipboard: { writeText, write },
+      ClipboardItemRef: class {},
+    });
+
+    expect(pngRes).toEqual({ ok: false, empty: true, count: 0, selectionOnly: false });
+    expect(svgRes).toEqual({ ok: false, empty: true, count: 0, selectionOnly: false });
+    expect(write).not.toHaveBeenCalled();
+    expect(writeText).not.toHaveBeenCalled();
+
+    emptyDoc.destroy();
+  });
+
+  it('maps 4-digit/8-digit hex and computes contrast-safe labels without triggering Yjs updates or undo entries', () => {
+    // 8-digit & 4-digit hex preservation of alpha during dark mapping
+    const translucentDarkInk = mapColorForTheme('#11182780', 'dark', 'stroke');
+    expect(translucentDarkInk).toMatch(/^rgba\(/);
+    expect(translucentDarkInk).toContain('0.5');
+
+    const translucentLightFill = mapColorForTheme('#fffc', 'dark', 'fill');
+    expect(translucentLightFill).toMatch(/^rgba\(/);
+
+    // Contrast text picks dark ink on bright/mid-tone fills (e.g. amber #f59e0b) and light ink on dark fills
+    expect(getContrastTextColor('#f59e0b', 'dark')).toBe('#0f172a');
+    expect(getContrastTextColor('#1e293b', 'dark')).toBe('#f8fafc');
+    expect(getContrastTextColor('#111827', 'light')).toBe('#f8fafc');
+    expect(getContrastTextColor('rgba(255, 255, 255, 0.9)', 'dark')).toBe('#0f172a');
+
+    const docStore = new DocStore('crdt-integrity-room');
+    docStore.addObject(
+      createBoardObject(OBJECT_TYPES.RECT, {
+        id: 'amber_rect',
+        x: 20,
+        y: 20,
+        width: 160,
+        height: 80,
+        fillColor: '#f59e0b',
+        strokeColor: '#111827',
+        text: 'Readable Label',
+      }),
+    );
+
+    const onUpdate = vi.fn();
+    docStore.doc.on('update', onUpdate);
+    const unsubUpdate = docStore.subscribeUpdate(onUpdate);
+    docStore.undoManager.clear();
+    expect(docStore.canUndo()).toBe(false);
+
+    const svg = exportDocumentToSvg(docStore, { theme: 'dark' });
+    expect(svg).toContain('fill="#0f172a"');
+    expect(svg).toContain('Readable Label');
+
+    const { canvas } = createCanvasStubRecorder();
+    vi.stubGlobal('document', {
+      createElement: vi.fn((tag) => (tag === 'canvas' ? canvas : {})),
+    });
+    renderBoardToCanvas(docStore, { theme: 'dark' });
+
+    expect(onUpdate).not.toHaveBeenCalled();
+    expect(docStore.canUndo()).toBe(false);
+    expect(docStore.getObject('amber_rect')?.fillColor).toBe('#f59e0b');
+    expect(docStore.getObject('amber_rect')?.strokeColor).toBe('#111827');
+
+    unsubUpdate();
+    docStore.destroy();
+  });
+
+  it('guards SecurityError on tainted canvas and propagates NotAllowedError without duplicate clipboard write', async () => {
+    const taintedCanvas = {
+      toBlob: vi.fn(() => {
+        const err = new Error('Tainted canvas');
+        err.name = 'SecurityError';
+        throw err;
+      }),
+    };
+    await expect(canvasToPngBlob(taintedCanvas)).rejects.toMatchObject({
+      name: 'SecurityError',
+    });
+
+    const docStore = new DocStore('clipboard-write-fallback-room');
+    docStore.addObject(createBoardObject(OBJECT_TYPES.RECT, { id: 'rect_02', x: 0, y: 0, width: 80, height: 60 }));
+
+    const { canvas } = createCanvasStubRecorder();
+    vi.stubGlobal('document', {
+      createElement: vi.fn((tag) => (tag === 'canvas' ? canvas : {})),
+    });
+
+    class PermissiveItem {
+      constructor(items) {
+        this.items = items;
+      }
+    }
+
+    // If write() rejects with TypeError (promise item rejected at write time), fallback retries with resolved Blob
+    let callIdx = 0;
+    const retryClipboard = {
+      write: vi.fn(async () => {
+        callIdx += 1;
+        if (callIdx === 1) {
+          throw new TypeError('Promise item rejected at write');
+        }
+      }),
+    };
+    const retryRes = await copyDocumentPngToClipboard(docStore, {
+      clipboard: retryClipboard,
+      ClipboardItemRef: PermissiveItem,
+    });
+    expect(retryRes).toEqual({ ok: true, count: 1, selectionOnly: false });
+    expect(retryClipboard.write).toHaveBeenCalledTimes(2);
+
+    // If write() rejects with NotAllowedError (permission denied), do NOT retry
+    const deniedClipboard = {
+      write: vi.fn(async () => {
+        const err = new Error('Permission denied');
+        err.name = 'NotAllowedError';
+        throw err;
+      }),
+    };
+    await expect(
+      copyDocumentPngToClipboard(docStore, {
+        clipboard: deniedClipboard,
+        ClipboardItemRef: PermissiveItem,
+      }),
+    ).rejects.toMatchObject({ name: 'NotAllowedError' });
+    expect(deniedClipboard.write).toHaveBeenCalledTimes(1);
+
+    docStore.destroy();
+  });
 });
+

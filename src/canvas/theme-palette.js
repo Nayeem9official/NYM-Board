@@ -210,27 +210,29 @@ function parseColorComponents(color) {
     return null;
   }
   const trimmed = color.trim().toLowerCase();
-  const hexMatch = trimmed.match(/^#([0-9a-f]{3}|[0-9a-f]{6})$/);
+  const hexMatch = trimmed.match(/^#([0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/);
   if (hexMatch) {
     const hex = hexMatch[1];
-    if (hex.length === 3) {
+    if (hex.length === 3 || hex.length === 4) {
+      const a = hex.length === 4 ? parseInt(hex[3] + hex[3], 16) / 255 : 1;
       return {
         r: parseInt(hex[0] + hex[0], 16),
         g: parseInt(hex[1] + hex[1], 16),
         b: parseInt(hex[2] + hex[2], 16),
-        a: 1,
+        a,
       };
     }
+    const a = hex.length === 8 ? parseInt(hex.slice(6, 8), 16) / 255 : 1;
     return {
       r: parseInt(hex.slice(0, 2), 16),
       g: parseInt(hex.slice(2, 4), 16),
       b: parseInt(hex.slice(4, 6), 16),
-      a: 1,
+      a,
     };
   }
 
   const rgbMatch = trimmed.match(
-    /^rgba?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})(?:\s*,\s*(0|1|0?\.\d+))?\s*\)$/,
+    /^rgba?\(\s*(\d{1,3})\s*[\s,]\s*(\d{1,3})\s*[\s,]\s*(\d{1,3})(?:\s*[,/]\s*(0|1(?:\.0+)?|0?\.\d+|\.\d+))?\s*\)$/,
   );
   if (rgbMatch) {
     return {
@@ -370,4 +372,32 @@ export function mapColorForTheme(color, theme = THEMES.LIGHT, role = 'stroke') {
     return formatRgbOrHex(rgb, comps.a);
   }
   return color;
+}
+
+/**
+ * Selects a high-contrast foreground text color for labels rendered over a shape or sticky fill.
+ * Composites semi-transparent fills over the active theme canvas background first.
+ */
+export function getContrastTextColor(fillColor, theme = THEMES.LIGHT, fallbackColor = null) {
+  const palette = getCanvasThemeColors(theme);
+  const fallback = fallbackColor || palette.shapeLabel;
+  if (typeof fillColor !== 'string') {
+    return fallback;
+  }
+  const lower = fillColor.trim().toLowerCase();
+  if (!lower || lower === 'transparent' || lower === 'none') {
+    return fallback;
+  }
+  const fg = parseColorComponents(lower);
+  const bg = parseColorComponents(palette.background);
+  if (!fg || !bg) {
+    return fallback;
+  }
+  const alpha = Math.max(0, Math.min(1, fg.a));
+  const composited = {
+    r: fg.r * alpha + bg.r * (1 - alpha),
+    g: fg.g * alpha + bg.g * (1 - alpha),
+    b: fg.b * alpha + bg.b * (1 - alpha),
+  };
+  return relativeLuminance(composited) > 0.36 ? '#0f172a' : '#f8fafc';
 }

@@ -1227,10 +1227,18 @@ function bootstrap() {
             theme,
             selectedIds,
           });
+          if (result?.empty) {
+            shell.showToast('Board is empty — add something before copying');
+            return;
+          }
           shell.showToast(
             result?.selectionOnly ? 'Copied selected objects as PNG' : 'Copied PNG to clipboard',
           );
         } catch (err) {
+          if (err?.name === 'NotAllowedError') {
+            shell.showToast('Clipboard access blocked — allow permission or use Export PNG');
+            return;
+          }
           shell.showToast(err?.message || 'Could not copy PNG to clipboard');
         }
       },
@@ -1245,10 +1253,18 @@ function bootstrap() {
             theme,
             selectedIds,
           });
+          if (result?.empty) {
+            shell.showToast('Board is empty — add something before copying');
+            return;
+          }
           shell.showToast(
             result?.selectionOnly ? 'Copied selected objects as SVG' : 'Copied SVG to clipboard',
           );
         } catch (err) {
+          if (err?.name === 'NotAllowedError') {
+            shell.showToast('Clipboard access blocked — allow permission or use Export SVG');
+            return;
+          }
           shell.showToast(err?.message || 'Could not copy SVG to clipboard');
         }
       },
