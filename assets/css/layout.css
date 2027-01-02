@@ -72,6 +72,10 @@
   -webkit-user-select: none;
 }
 
+.canvas-stage__surface:focus {
+  outline: none;
+}
+
 .canvas-stage__overlay {
   position: absolute;
   inset: 0;

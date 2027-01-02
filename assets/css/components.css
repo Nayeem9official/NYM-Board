@@ -2679,12 +2679,10 @@
 /* Canvas Context Menu (CSP-strict quantized CSS positioning — zero inline styles) */
 .context-menu {
   position: absolute;
-  left: clamp(8px, calc(var(--ctx-x, 12) * 4%), calc(100% - 244px));
-  top: clamp(8px, calc(var(--ctx-y, 12) * 4%), calc(100% - 140px));
+  left: clamp(8px, calc(var(--ctx-x, 12) * 4%), max(8px, calc(100% - 240px)));
+  top: clamp(8px, calc(var(--ctx-y, 12) * 4%), max(8px, calc(100% - 48px)));
   width: 232px;
-  max-height: calc(100% - 16px);
-  overflow-y: auto;
-  overflow-x: visible;
+  overflow: visible;
   padding: 5px;
   background: var(--color-surface);
   border: 1px solid var(--color-border);
@@ -2702,12 +2700,12 @@
 
 .context-menu[data-flip-x='true'] {
   left: auto;
-  right: clamp(8px, calc((25 - var(--ctx-x, 12)) * 4%), calc(100% - 244px));
+  right: clamp(8px, calc((25 - var(--ctx-x, 12)) * 4%), max(8px, calc(100% - 240px)));
 }
 
 .context-menu[data-flip-y='true'] {
   top: auto;
-  bottom: clamp(8px, calc((25 - var(--ctx-y, 12)) * 4%), calc(100% - 140px));
+  bottom: clamp(8px, calc((25 - var(--ctx-y, 12)) * 4%), max(8px, calc(100% - 48px)));
 }
 
 /* Quantized 4% X & Y coordinate tokens (0..25) */
@@ -2842,6 +2840,8 @@
   top: -4px;
   left: calc(100% + 4px);
   width: 208px;
+  max-height: min(360px, 65dvh);
+  overflow-y: auto;
   padding: 5px;
   background: var(--color-surface);
   border: 1px solid var(--color-border);
@@ -2875,6 +2875,8 @@
   bottom: calc(66px + env(safe-area-inset-bottom));
   width: auto;
   max-height: 58dvh;
+  overflow-y: auto;
+  overflow-x: hidden;
 }
 
 .context-menu[data-mobile='true'] .context-menu__item {
@@ -2885,6 +2887,8 @@
 .context-menu[data-mobile='true'] .context-menu__submenu {
   position: static;
   width: 100%;
+  max-height: none;
+  overflow: visible;
   margin-top: 4px;
   box-shadow: none;
   background: var(--color-surface-muted);
@@ -2898,6 +2902,8 @@
     bottom: calc(66px + env(safe-area-inset-bottom));
     width: auto;
     max-height: 58dvh;
+    overflow-y: auto;
+    overflow-x: hidden;
   }
 
   .context-menu__item {
@@ -2908,6 +2914,8 @@
   .context-menu__submenu {
     position: static;
     width: 100%;
+    max-height: none;
+    overflow: visible;
     margin-top: 4px;
     box-shadow: none;
     background: var(--color-surface-muted);

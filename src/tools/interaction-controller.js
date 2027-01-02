@@ -277,6 +277,17 @@ export class InteractionController {
       event.preventDefault();
     }
 
+    // Dismiss an open context menu cleanly before starting any canvas gesture.
+    if (this.callbacks.isContextMenuOpen?.()) {
+      this.callbacks.onDismissContextMenu?.();
+      this._cancelTouchLongPress();
+      return;
+    }
+
+    if (typeof document !== 'undefined' && document.activeElement !== this.canvas) {
+      this.canvas.focus?.({ preventScroll: true });
+    }
+
     // Commit any active inline text editor before starting a new canvas gesture.
     if (this.appState.get('editingObjectId')) {
       this.callbacks.onCommitTextEdit();
@@ -1333,6 +1344,9 @@ export class InteractionController {
     if (activeTool !== TOOLS.SELECT && activeTool !== TOOLS.HAND) {
       return;
     }
+    if (this._activePointers.size !== 1 || this._pinchState) {
+      return;
+    }
     const clientX = event.clientX;
     const clientY = event.clientY;
     const pointerId = event.pointerId;
@@ -1342,6 +1356,19 @@ export class InteractionController {
         return;
       }
       if (this._mode === 'move' && this._gesture?.touchDragConfirmed) {
+        return;
+      }
+      if (this._mode === 'marquee' && this._gesture?.marquee) {
+        return;
+      }
+      if (
+        this._mode === 'resize' ||
+        this._mode === 'rotate' ||
+        this._mode === 'reconnect' ||
+        this._mode === 'draw' ||
+        this._mode === 'erase' ||
+        this._mode === 'laser'
+      ) {
         return;
       }
       this._touchTapStart = null;

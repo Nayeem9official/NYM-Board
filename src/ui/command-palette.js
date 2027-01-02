@@ -168,7 +168,8 @@ export function buildCommandRegistry({ isMac = false } = {}) {
       keywords: ['align', 'left', 'edges', 'x'],
       isAvailable: (ctx) => {
         if (ctx.isReadOnly) return { enabled: false, reason: 'View-only mode' };
-        if ((ctx.unlockedCount || 0) < 2) return { enabled: false, reason: 'Select 2+ unlocked objects' };
+        const count = ctx.arrangementCount ?? ctx.unlockedCount ?? 0;
+        if (count < 2) return { enabled: false, reason: 'Select 2+ unlocked objects' };
         return { enabled: true };
       },
       action: { type: 'align', alignment: 'left' },
@@ -181,7 +182,8 @@ export function buildCommandRegistry({ isMac = false } = {}) {
       keywords: ['align', 'center', 'horizontal', 'middle'],
       isAvailable: (ctx) => {
         if (ctx.isReadOnly) return { enabled: false, reason: 'View-only mode' };
-        if ((ctx.unlockedCount || 0) < 2) return { enabled: false, reason: 'Select 2+ unlocked objects' };
+        const count = ctx.arrangementCount ?? ctx.unlockedCount ?? 0;
+        if (count < 2) return { enabled: false, reason: 'Select 2+ unlocked objects' };
         return { enabled: true };
       },
       action: { type: 'align', alignment: 'center' },
@@ -194,7 +196,8 @@ export function buildCommandRegistry({ isMac = false } = {}) {
       keywords: ['align', 'right', 'edges'],
       isAvailable: (ctx) => {
         if (ctx.isReadOnly) return { enabled: false, reason: 'View-only mode' };
-        if ((ctx.unlockedCount || 0) < 2) return { enabled: false, reason: 'Select 2+ unlocked objects' };
+        const count = ctx.arrangementCount ?? ctx.unlockedCount ?? 0;
+        if (count < 2) return { enabled: false, reason: 'Select 2+ unlocked objects' };
         return { enabled: true };
       },
       action: { type: 'align', alignment: 'right' },
@@ -207,7 +210,8 @@ export function buildCommandRegistry({ isMac = false } = {}) {
       keywords: ['align', 'top', 'edges', 'y'],
       isAvailable: (ctx) => {
         if (ctx.isReadOnly) return { enabled: false, reason: 'View-only mode' };
-        if ((ctx.unlockedCount || 0) < 2) return { enabled: false, reason: 'Select 2+ unlocked objects' };
+        const count = ctx.arrangementCount ?? ctx.unlockedCount ?? 0;
+        if (count < 2) return { enabled: false, reason: 'Select 2+ unlocked objects' };
         return { enabled: true };
       },
       action: { type: 'align', alignment: 'top' },
@@ -220,7 +224,8 @@ export function buildCommandRegistry({ isMac = false } = {}) {
       keywords: ['align', 'middle', 'vertical', 'center'],
       isAvailable: (ctx) => {
         if (ctx.isReadOnly) return { enabled: false, reason: 'View-only mode' };
-        if ((ctx.unlockedCount || 0) < 2) return { enabled: false, reason: 'Select 2+ unlocked objects' };
+        const count = ctx.arrangementCount ?? ctx.unlockedCount ?? 0;
+        if (count < 2) return { enabled: false, reason: 'Select 2+ unlocked objects' };
         return { enabled: true };
       },
       action: { type: 'align', alignment: 'middle' },
@@ -233,7 +238,8 @@ export function buildCommandRegistry({ isMac = false } = {}) {
       keywords: ['align', 'bottom', 'edges'],
       isAvailable: (ctx) => {
         if (ctx.isReadOnly) return { enabled: false, reason: 'View-only mode' };
-        if ((ctx.unlockedCount || 0) < 2) return { enabled: false, reason: 'Select 2+ unlocked objects' };
+        const count = ctx.arrangementCount ?? ctx.unlockedCount ?? 0;
+        if (count < 2) return { enabled: false, reason: 'Select 2+ unlocked objects' };
         return { enabled: true };
       },
       action: { type: 'align', alignment: 'bottom' },
@@ -246,7 +252,8 @@ export function buildCommandRegistry({ isMac = false } = {}) {
       keywords: ['distribute', 'spacing', 'even', 'horizontal', 'gap'],
       isAvailable: (ctx) => {
         if (ctx.isReadOnly) return { enabled: false, reason: 'View-only mode' };
-        if ((ctx.unlockedCount || 0) < 3) return { enabled: false, reason: 'Select 3+ unlocked objects' };
+        const count = ctx.arrangementCount ?? ctx.unlockedCount ?? 0;
+        if (count < 3) return { enabled: false, reason: 'Select 3+ unlocked objects' };
         return { enabled: true };
       },
       action: { type: 'distribute', axis: 'horizontal' },
@@ -259,7 +266,8 @@ export function buildCommandRegistry({ isMac = false } = {}) {
       keywords: ['distribute', 'spacing', 'even', 'vertical', 'gap'],
       isAvailable: (ctx) => {
         if (ctx.isReadOnly) return { enabled: false, reason: 'View-only mode' };
-        if ((ctx.unlockedCount || 0) < 3) return { enabled: false, reason: 'Select 3+ unlocked objects' };
+        const count = ctx.arrangementCount ?? ctx.unlockedCount ?? 0;
+        if (count < 3) return { enabled: false, reason: 'Select 3+ unlocked objects' };
         return { enabled: true };
       },
       action: { type: 'distribute', axis: 'vertical' },
@@ -273,6 +281,7 @@ export function buildCommandRegistry({ isMac = false } = {}) {
       isAvailable: (ctx) => {
         if (ctx.isReadOnly) return { enabled: false, reason: 'View-only mode' };
         if ((ctx.selectedCount || 0) < 1) return { enabled: false, reason: 'Select an object' };
+        if ((ctx.unlockedCount ?? ctx.selectedCount ?? 0) < 1) return { enabled: false, reason: 'Object is locked' };
         return { enabled: true };
       },
       action: { type: 'layer', direction: 'front' },
@@ -286,6 +295,7 @@ export function buildCommandRegistry({ isMac = false } = {}) {
       isAvailable: (ctx) => {
         if (ctx.isReadOnly) return { enabled: false, reason: 'View-only mode' };
         if ((ctx.selectedCount || 0) < 1) return { enabled: false, reason: 'Select an object' };
+        if ((ctx.unlockedCount ?? ctx.selectedCount ?? 0) < 1) return { enabled: false, reason: 'Object is locked' };
         return { enabled: true };
       },
       action: { type: 'layer', direction: 'forward' },
@@ -299,6 +309,7 @@ export function buildCommandRegistry({ isMac = false } = {}) {
       isAvailable: (ctx) => {
         if (ctx.isReadOnly) return { enabled: false, reason: 'View-only mode' };
         if ((ctx.selectedCount || 0) < 1) return { enabled: false, reason: 'Select an object' };
+        if ((ctx.unlockedCount ?? ctx.selectedCount ?? 0) < 1) return { enabled: false, reason: 'Object is locked' };
         return { enabled: true };
       },
       action: { type: 'layer', direction: 'backward' },
@@ -312,6 +323,7 @@ export function buildCommandRegistry({ isMac = false } = {}) {
       isAvailable: (ctx) => {
         if (ctx.isReadOnly) return { enabled: false, reason: 'View-only mode' };
         if ((ctx.selectedCount || 0) < 1) return { enabled: false, reason: 'Select an object' };
+        if ((ctx.unlockedCount ?? ctx.selectedCount ?? 0) < 1) return { enabled: false, reason: 'Object is locked' };
         return { enabled: true };
       },
       action: { type: 'layer', direction: 'back' },
@@ -324,6 +336,7 @@ export function buildCommandRegistry({ isMac = false } = {}) {
       shortcut: [mod, 'G'],
       keywords: ['group', 'combine'],
       isAvailable: (ctx) => {
+        if (ctx.isReadOnly) return { enabled: false, reason: 'View-only mode' };
         if (!ctx.canGroup) return { enabled: false, reason: 'Select 2+ ungrouped objects' };
         return { enabled: true };
       },
@@ -337,6 +350,7 @@ export function buildCommandRegistry({ isMac = false } = {}) {
       shortcut: [mod, 'Shift', 'G'],
       keywords: ['ungroup', 'split'],
       isAvailable: (ctx) => {
+        if (ctx.isReadOnly) return { enabled: false, reason: 'View-only mode' };
         if (!ctx.canUngroup) return { enabled: false, reason: 'Select a grouped object' };
         return { enabled: true };
       },
@@ -738,6 +752,13 @@ export class CommandPalette {
               this.onClose?.();
             }
           },
+          keydown: (event) => {
+            if (event.key === 'Escape') {
+              event.preventDefault();
+              event.stopPropagation();
+              this.onClose?.();
+            }
+          },
         },
       },
       [this.dialog],
@@ -787,6 +808,7 @@ export class CommandPalette {
     }
     if (event.key === 'Escape') {
       event.preventDefault();
+      event.stopPropagation();
       this.onClose?.();
     }
   }
@@ -903,9 +925,15 @@ export class CommandPalette {
       this._selectedIndex = 0;
       this.input.value = '';
       this._renderList();
-      window.requestAnimationFrame(() => {
-        this.input.focus();
-        this.input.select();
+      const scheduleFrame =
+        typeof globalThis.requestAnimationFrame === 'function'
+          ? globalThis.requestAnimationFrame.bind(globalThis)
+          : (fn) => globalThis.setTimeout(fn, 0);
+      scheduleFrame(() => {
+        if (!this.backdrop.hidden) {
+          this.input.focus?.();
+          this.input.select?.();
+        }
       });
     }
   }

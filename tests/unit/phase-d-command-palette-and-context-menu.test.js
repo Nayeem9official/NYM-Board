@@ -227,9 +227,325 @@ describe('Phase D — Alignment, Distribution, Z-Order, Command Palette & Contex
     expect(Number(cornerPos.qx)).toBeLessThanOrEqual(25);
     expect(Number(cornerPos.qy)).toBeLessThanOrEqual(25);
 
-    // Narrow mobile screen activates responsive bottom-sheet flag
-    const mobilePos = computeContextMenuPosition(180, 300, { left: 0, top: 0, width: 390, height: 740 });
+    // Narrow mobile screen (360px) activates responsive bottom-sheet flag
+    const mobilePos = computeContextMenuPosition(180, 300, { left: 0, top: 0, width: 360, height: 640 });
     expect(mobilePos.mobile).toBe('true');
+
+    // Short desktop viewport mid-y clamps qy upward so tall context menus do not overflow bottom
+    const shortViewportPos = computeContextMenuPosition(100, 240, { left: 0, top: 0, width: 1024, height: 500 });
+    expect(shortViewportPos.flipY).toBe('false');
+    expect((Number(shortViewportPos.qy) / 25) * 500).toBeLessThanOrEqual(500 - 320);
+
+    // Desktop CSS keeps overflow: visible on .context-menu so absolute submenus are never clipped horizontally
+    const componentsCss = fs.readFileSync(path.join(ROOT, 'assets/css/components.css'), 'utf8');
+    expect(componentsCss).toMatch(/\.context-menu\s*\{[^}]*overflow:\s*visible;/);
+  });
+
+  it('treats grouped objects as single bounding units during Align & Distribute and skips locked z-order moves', async () => {
+    const { countArrangementUnits } = await import('../../src/objects/object-arrangement.js');
+    const store = new DocStore('group-arrange-test');
+    const g1Rect = createBoardObject(OBJECT_TYPES.RECT, {
+      id: 'grp_rect',
+      x: 20,
+      y: 20,
+      width: 100,
+      height: 60,
+      groupId: 'grp_1',
+    });
+    const g1Text = createBoardObject(OBJECT_TYPES.TEXT, {
+      id: 'grp_text',
+      x: 40,
+      y: 35,
+      width: 60,
+      height: 24,
+      text: 'Node',
+      groupId: 'grp_1',
+    });
+    const single = createBoardObject(OBJECT_TYPES.RECT, {
+      id: 'rect_solo',
+      x: 260,
+      y: 120,
+      width: 80,
+      height: 60,
+    });
+    const far = createBoardObject(OBJECT_TYPES.RECT, {
+      id: 'rect_far',
+      x: 460,
+      y: 20,
+      width: 80,
+      height: 60,
+    });
+    const locked = createBoardObject(OBJECT_TYPES.RECT, {
+      id: 'rect_lock',
+      x: 600,
+      y: 20,
+      width: 40,
+      height: 40,
+      locked: true,
+    });
+
+    store.addObjects([g1Rect, g1Text, single, far, locked], 'seed');
+    store.stopCapturing();
+
+    // Selecting only 1 group (2 children) counts as 1 unit -> Align does not scatter children
+    expect(countArrangementUnits(['grp_rect', 'grp_text'], store.getAllObjects())).toBe(1);
+    const singleGroupAlign = computeAlignPatches(['grp_rect', 'grp_text'], store.getAllObjects(), ALIGNMENTS.LEFT);
+    expect(singleGroupAlign.patches).toHaveLength(0);
+
+    // Align Right on Group 1 + rect_solo shifts both children of Group 1 equally by dx = (340 - 120) = 220
+    const groupPlusSolo = computeAlignPatches(
+      ['grp_rect', 'grp_text', 'rect_solo'],
+      store.getAllObjects(),
+      ALIGNMENTS.RIGHT,
+    );
+    expect(groupPlusSolo.movedCount).toBe(2);
+    store.updateObjects(groupPlusSolo.patches);
+    expect(store.getObject('grp_rect').x).toBe(240);
+    expect(store.getObject('grp_text').x).toBe(260); // preserved +20 internal offset!
+
+    store.undo();
+    expect(store.getObject('grp_rect').x).toBe(20);
+    expect(store.getObject('grp_text').x).toBe(40);
+
+    // Distribute horizontally across 3 units (Group 1 [width 100] + rect_solo [width 80] + rect_far [width 80])
+    const distRes = computeDistributePatches(
+      ['grp_rect', 'grp_text', 'rect_solo', 'rect_far'],
+      store.getAllObjects(),
+      DISTRIBUTIONS.HORIZONTAL,
+    );
+    expect(distRes.patches).toHaveLength(1); // Only middle unit (rect_solo) moves; Group 1 stays anchor cleanly
+    store.updateObjects(distRes.patches);
+    expect(store.getObject('grp_rect').x).toBe(20);
+    expect(store.getObject('grp_text').x).toBe(40);
+
+    // Z-order moveLayer skips locked objects cleanly
+    const initialOrder = store.getAllObjects().map((o) => o.id);
+    expect(store.moveLayer(['rect_lock'], 'back')).toBe(false);
+    expect(store.getAllObjects().map((o) => o.id)).toEqual(initialOrder);
+    expect(store.moveLayer(['grp_rect', 'rect_lock'], 'front')).toBe(true);
+    const nextOrder = store.getAllObjects().map((o) => o.id);
+    expect(nextOrder[nextOrder.length - 1]).toBe('grp_rect');
+    expect(nextOrder[nextOrder.length - 2]).toBe('rect_lock'); // rect_lock did NOT move past anything
+
+    store.destroy();
+  });
+
+  it('disables all mutating Command Palette and Context Menu actions for Viewers and locked objects', () => {
+    const commands = buildCommandRegistry({ isMac: false });
+    const viewerCtx = {
+      isReadOnly: true,
+      selectedCount: 3,
+      unlockedCount: 3,
+      arrangementCount: 3,
+      objectCount: 5,
+      canGroup: true,
+      canUngroup: true,
+      canUndo: true,
+      canRedo: true,
+    };
+
+    const viewerFiltered = filterCommands(commands, '', viewerCtx);
+    const byId = new Map(viewerFiltered.map((c) => [c.id, c]));
+    for (const mutatingId of [
+      'tool:rect',
+      'tool:pen',
+      'arrange:align-left',
+      'arrange:distribute-horizontal',
+      'arrange:bring-front',
+      'arrange:bring-forward',
+      'arrange:send-backward',
+      'arrange:send-back',
+      'arrange:group',
+      'arrange:ungroup',
+      'arrange:duplicate',
+      'arrange:toggle-lock',
+      'arrange:delete',
+      'action:undo',
+      'action:redo',
+      'template:open-library',
+    ]) {
+      expect(byId.get(mutatingId)?.enabled).toBe(false);
+    }
+    expect(byId.get('export:copy-png')?.enabled).toBe(true);
+    expect(byId.get('view:toggle-theme')?.enabled).toBe(true);
+
+    const viewerMenu = buildContextMenuItems(viewerCtx);
+    const flatMenu = viewerMenu.flatMap((entry) => (entry.items ? [entry, ...entry.items] : [entry]));
+    const menuById = new Map(flatMenu.filter((i) => i.id).map((i) => [i.id, i]));
+    for (const id of [
+      'ctx:duplicate',
+      'ctx:bring-front',
+      'ctx:bring-forward',
+      'ctx:send-backward',
+      'ctx:send-back',
+      'ctx:align-distribute',
+      'ctx:align-left',
+      'ctx:distribute-horizontal',
+      'ctx:group',
+      'ctx:ungroup',
+      'ctx:toggle-lock',
+      'ctx:delete',
+    ]) {
+      expect(menuById.get(id)?.disabled).toBe(true);
+    }
+    expect(menuById.get('ctx:copy-png')?.disabled).toBe(false);
+    expect(menuById.get('ctx:copy-svg')?.disabled).toBe(false);
+
+    // Editor selecting only locked objects also sees Z-order & Delete disabled
+    const lockedMenu = buildContextMenuItems({
+      isReadOnly: false,
+      selectedCount: 1,
+      unlockedCount: 0,
+      allLocked: true,
+    });
+    const lockedById = new Map(lockedMenu.filter((i) => i.id).map((i) => [i.id, i]));
+    expect(lockedById.get('ctx:bring-front')?.disabled).toBe(true);
+    expect(lockedById.get('ctx:delete')?.disabled).toBe(true);
+    expect(lockedById.get('ctx:toggle-lock')?.disabled).toBe(false);
+  });
+
+  it('guards mobile touch long-press against pinch/stroke/drag and handles right-click selection safely', async () => {
+    const { AppState } = await import('../../src/app/app-state.js');
+    const { Viewport } = await import('../../src/canvas/viewport.js');
+    const { InteractionController } = await import('../../src/tools/interaction-controller.js');
+
+    const listeners = new Map();
+    const canvas = {
+      dataset: {},
+      addEventListener: (type, fn) => listeners.set(type, fn),
+      removeEventListener: (type) => listeners.delete(type),
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 800, height: 600 }),
+      setPointerCapture: () => {},
+      hasPointerCapture: () => false,
+      releasePointerCapture: () => {},
+      focus: () => {},
+    };
+    const store = new DocStore('ctx-interaction-test');
+    const r1 = createBoardObject(OBJECT_TYPES.RECT, {
+      id: 'ctx_rect1',
+      x: 50,
+      y: 50,
+      width: 100,
+      height: 80,
+      fillColor: '#dbeafe',
+      groupId: 'grp_ctx',
+    });
+    const r2 = createBoardObject(OBJECT_TYPES.RECT, {
+      id: 'ctx_rect2',
+      x: 180,
+      y: 50,
+      width: 100,
+      height: 80,
+      fillColor: '#dbeafe',
+      groupId: 'grp_ctx',
+    });
+    store.addObjects([r1, r2], 'seed');
+
+    const appState = new AppState({ activeTool: 'select', selectedIds: [] });
+    const renderer = { setOverlay: () => {}, requestRender: () => {}, getVisibleObjects: (o) => o };
+    const openedMenus = [];
+    let dismissedCount = 0;
+    let contextMenuOpen = false;
+
+    const controller = new InteractionController({
+      canvas,
+      viewport: new Viewport(),
+      renderer,
+      docStore: store,
+      appState,
+      callbacks: {
+        onSetPanning: () => {},
+        onBeginTextEdit: () => {},
+        onCommitTextEdit: () => {},
+        onViewportChanged: () => {},
+        isContextMenuOpen: () => contextMenuOpen,
+        onDismissContextMenu: () => {
+          dismissedCount += 1;
+          contextMenuOpen = false;
+        },
+        onContextMenu: (pos) => {
+          contextMenuOpen = true;
+          openedMenus.push(pos);
+        },
+      },
+    });
+
+    // Right-clicking unselected grouped rect selects entire group before opening Context Menu
+    listeners.get('contextmenu')({
+      preventDefault: () => {},
+      clientX: 80,
+      clientY: 80,
+    });
+    expect(appState.get('selectedIds')).toEqual(['ctx_rect1', 'ctx_rect2']);
+    expect(openedMenus).toHaveLength(1);
+
+    // Right-clicking inside gap between selected group items (165, 80) preserves multi-selection
+    listeners.get('contextmenu')({
+      preventDefault: () => {},
+      clientX: 165,
+      clientY: 80,
+    });
+    expect(appState.get('selectedIds')).toEqual(['ctx_rect1', 'ctx_rect2']);
+    expect(openedMenus).toHaveLength(2);
+
+    // Next pointerdown dismisses open context menu cleanly without clearing selection or starting marquee
+    listeners.get('pointerdown')({
+      button: 0,
+      pointerId: 1,
+      pointerType: 'touch',
+      clientX: 500,
+      clientY: 500,
+      cancelable: true,
+      preventDefault: () => {},
+    });
+    expect(dismissedCount).toBe(1);
+    expect(contextMenuOpen).toBe(false);
+    expect(appState.get('selectedIds')).toEqual(['ctx_rect1', 'ctx_rect2']);
+
+    // Switching to Pen tool never starts a long-press context menu
+    appState.update({ activeTool: 'pen' });
+    listeners.get('pointerdown')({
+      button: 0,
+      pointerId: 2,
+      pointerType: 'touch',
+      clientX: 400,
+      clientY: 400,
+      cancelable: true,
+      preventDefault: () => {},
+    });
+    expect(controller._longPressTimer).toBeNull();
+    listeners.get('pointerup')({
+      pointerId: 2,
+      pointerType: 'touch',
+      clientX: 400,
+      clientY: 400,
+    });
+
+    // Two-finger pinch cancels active long-press timer immediately
+    appState.update({ activeTool: 'select' });
+    listeners.get('pointerdown')({
+      button: 0,
+      pointerId: 3,
+      pointerType: 'touch',
+      clientX: 400,
+      clientY: 400,
+      cancelable: true,
+      preventDefault: () => {},
+    });
+    expect(controller._longPressTimer).not.toBeNull();
+    listeners.get('pointerdown')({
+      button: 0,
+      pointerId: 4,
+      pointerType: 'touch',
+      clientX: 460,
+      clientY: 420,
+      cancelable: true,
+      preventDefault: () => {},
+    });
+    expect(controller._longPressTimer).toBeNull();
+
+    controller.destroy();
+    store.destroy();
   });
 
   it('maintains Strict CSP compliance (zero .style.*, zero style=, zero innerHTML) in Phase D files', () => {

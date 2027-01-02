@@ -22,9 +22,9 @@ export const DISTRIBUTIONS = Object.freeze({
 const ALIGNMENT_SET = new Set(Object.values(ALIGNMENTS));
 const DISTRIBUTION_SET = new Set(Object.values(DISTRIBUTIONS));
 
-function resolveUnlockedSelection(selectedIds, allObjects) {
+function resolveArrangementUnits(selectedIds, allObjects) {
   if (!Array.isArray(selectedIds) || !Array.isArray(allObjects)) {
-    return { movable: [], lockedCount: 0 };
+    return { units: [], movable: [], lockedCount: 0 };
   }
   const byId = new Map();
   for (const obj of allObjects) {
@@ -32,8 +32,10 @@ function resolveUnlockedSelection(selectedIds, allObjects) {
       byId.set(obj.id, obj);
     }
   }
+
   const seen = new Set();
-  const movable = [];
+  const groupBuckets = new Map();
+  const ungrouped = [];
   let lockedCount = 0;
 
   for (const id of selectedIds) {
@@ -45,13 +47,60 @@ function resolveUnlockedSelection(selectedIds, allObjects) {
     if (!obj) {
       continue;
     }
-    if (obj.locked) {
+    if (obj.groupId) {
+      let bucket = groupBuckets.get(obj.groupId);
+      if (!bucket) {
+        bucket = { groupId: obj.groupId, objects: [], hasLocked: false, orderIndex: seen.size };
+        groupBuckets.set(obj.groupId, bucket);
+      }
+      if (obj.locked) {
+        bucket.hasLocked = true;
+        lockedCount += 1;
+      } else {
+        bucket.objects.push(obj);
+      }
+    } else if (obj.locked) {
       lockedCount += 1;
+    } else {
+      ungrouped.push({ key: obj.id, objects: [obj], bounds: getObjectBounds(obj), orderIndex: seen.size });
+    }
+  }
+
+  // Also guard if a group has any locked member in allObjects that wasn't passed explicitly
+  for (const obj of allObjects) {
+    if (obj?.groupId && obj.locked && groupBuckets.has(obj.groupId)) {
+      groupBuckets.get(obj.groupId).hasLocked = true;
+    }
+  }
+
+  const units = [...ungrouped];
+  for (const bucket of groupBuckets.values()) {
+    if (bucket.hasLocked || bucket.objects.length === 0) {
       continue;
     }
-    movable.push(obj);
+    const bounds = getSelectionBounds(bucket.objects);
+    if (!bounds) {
+      continue;
+    }
+    units.push({
+      key: bucket.groupId,
+      objects: bucket.objects,
+      bounds,
+      orderIndex: bucket.orderIndex,
+    });
   }
-  return { movable, lockedCount };
+
+  units.sort((a, b) => a.orderIndex - b.orderIndex);
+  const movable = units.flatMap((u) => u.objects);
+  return { units, movable, lockedCount };
+}
+
+/**
+ * Counts how many independent unlocked arrangement units (ungrouped objects + whole unlocked groups)
+ * exist within the current selection.
+ */
+export function countArrangementUnits(selectedIds, allObjects) {
+  return resolveArrangementUnits(selectedIds, allObjects).units.length;
 }
 
 function finalizeBatchPatches(movable, deltasById, allObjects) {
@@ -99,15 +148,15 @@ function finalizeBatchPatches(movable, deltasById, allObjects) {
 }
 
 /**
- * Computes CRDT update patches to align 2+ unlocked selected objects relative to
- * their collective bounding box, plus updates for any attached unlocked connectors.
+ * Computes CRDT update patches to align 2+ unlocked arrangement units (objects or groups)
+ * relative to their collective bounding box, plus updates for any attached unlocked connectors.
  */
 export function computeAlignPatches(selectedIds, allObjects, alignment) {
   if (!ALIGNMENT_SET.has(alignment)) {
     return { patches: [], movedCount: 0, lockedCount: 0 };
   }
-  const { movable, lockedCount } = resolveUnlockedSelection(selectedIds, allObjects);
-  if (movable.length < 2) {
+  const { units, movable, lockedCount } = resolveArrangementUnits(selectedIds, allObjects);
+  if (units.length < 2) {
     return { patches: [], movedCount: 0, lockedCount };
   }
 
@@ -117,8 +166,8 @@ export function computeAlignPatches(selectedIds, allObjects, alignment) {
   }
 
   const deltasById = new Map();
-  for (const obj of movable) {
-    const b = getObjectBounds(obj);
+  for (const unit of units) {
+    const b = unit.bounds;
     let dx = 0;
     let dy = 0;
 
@@ -145,7 +194,9 @@ export function computeAlignPatches(selectedIds, allObjects, alignment) {
         break;
     }
 
-    deltasById.set(obj.id, { dx, dy });
+    for (const obj of unit.objects) {
+      deltasById.set(obj.id, { dx, dy });
+    }
   }
 
   const result = finalizeBatchPatches(movable, deltasById, allObjects);
@@ -153,22 +204,22 @@ export function computeAlignPatches(selectedIds, allObjects, alignment) {
 }
 
 /**
- * Computes CRDT update patches to distribute 3+ unlocked selected objects evenly
- * horizontally or vertically while preserving outer anchor objects.
+ * Computes CRDT update patches to distribute 3+ unlocked arrangement units (objects or groups)
+ * evenly horizontally or vertically while preserving outer anchor units.
  */
 export function computeDistributePatches(selectedIds, allObjects, axis) {
   if (!DISTRIBUTION_SET.has(axis)) {
     return { patches: [], movedCount: 0, lockedCount: 0 };
   }
-  const { movable, lockedCount } = resolveUnlockedSelection(selectedIds, allObjects);
-  if (movable.length < 3) {
+  const { units, movable, lockedCount } = resolveArrangementUnits(selectedIds, allObjects);
+  if (units.length < 3) {
     return { patches: [], movedCount: 0, lockedCount };
   }
 
-  const items = movable.map((obj, index) => ({
-    obj,
+  const items = units.map((unit, index) => ({
+    unit,
     index,
-    bounds: getObjectBounds(obj),
+    bounds: unit.bounds,
   }));
 
   if (axis === DISTRIBUTIONS.HORIZONTAL) {
@@ -201,7 +252,10 @@ export function computeDistributePatches(selectedIds, allObjects, axis) {
       let cursorX = first.bounds.maxX + gap;
       for (let i = 1; i < items.length - 1; i += 1) {
         const item = items[i];
-        deltasById.set(item.obj.id, { dx: cursorX - item.bounds.minX, dy: 0 });
+        const dx = cursorX - item.bounds.minX;
+        for (const obj of item.unit.objects) {
+          deltasById.set(obj.id, { dx, dy: 0 });
+        }
         cursorX += item.bounds.width + gap;
       }
     } else {
@@ -209,7 +263,10 @@ export function computeDistributePatches(selectedIds, allObjects, axis) {
       for (let i = 1; i < items.length - 1; i += 1) {
         const item = items[i];
         const targetCx = first.bounds.cx + step * i;
-        deltasById.set(item.obj.id, { dx: targetCx - item.bounds.cx, dy: 0 });
+        const dx = targetCx - item.bounds.cx;
+        for (const obj of item.unit.objects) {
+          deltasById.set(obj.id, { dx, dy: 0 });
+        }
       }
     }
   } else {
@@ -220,7 +277,10 @@ export function computeDistributePatches(selectedIds, allObjects, axis) {
       let cursorY = first.bounds.maxY + gap;
       for (let i = 1; i < items.length - 1; i += 1) {
         const item = items[i];
-        deltasById.set(item.obj.id, { dx: 0, dy: cursorY - item.bounds.minY });
+        const dy = cursorY - item.bounds.minY;
+        for (const obj of item.unit.objects) {
+          deltasById.set(obj.id, { dx: 0, dy });
+        }
         cursorY += item.bounds.height + gap;
       }
     } else {
@@ -228,7 +288,10 @@ export function computeDistributePatches(selectedIds, allObjects, axis) {
       for (let i = 1; i < items.length - 1; i += 1) {
         const item = items[i];
         const targetCy = first.bounds.cy + step * i;
-        deltasById.set(item.obj.id, { dx: 0, dy: targetCy - item.bounds.cy });
+        const dy = targetCy - item.bounds.cy;
+        for (const obj of item.unit.objects) {
+          deltasById.set(obj.id, { dx: 0, dy });
+        }
       }
     }
   }

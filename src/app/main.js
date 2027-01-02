@@ -855,6 +855,17 @@ function bootstrap() {
       return;
     }
     const selectedIds = appState.get('selectedIds') || [];
+    if (selectedIds.length === 0) {
+      return;
+    }
+    const unlocked = selectedIds.filter((id) => {
+      const obj = docStore.getObject(id);
+      return obj && !obj.locked;
+    });
+    if (unlocked.length === 0) {
+      notifyObjectLockedBlocked();
+      return;
+    }
     if (docStore.moveLayer(selectedIds, direction)) {
       renderer.requestRender();
       const labels = {
@@ -2183,6 +2194,12 @@ function bootstrap() {
         pendingImageWorldPt = worldPt;
         shell.imageImportInput.click();
       },
+      isContextMenuOpen() {
+        return Boolean(shell.contextMenu?.isOpen());
+      },
+      onDismissContextMenu() {
+        shell.closeContextMenu();
+      },
       onContextMenu({ clientX, clientY }) {
         appState.update({ exportMenuOpen: false });
         shell.openContextMenu({ clientX, clientY });
@@ -2393,7 +2410,13 @@ function bootstrap() {
       shell.closeContextMenu();
     }
   };
+  const handleGlobalPointerDown = (event) => {
+    if (shell.contextMenu?.isOpen() && !shell.contextMenu.root.contains(event.target) && event.button !== 2) {
+      shell.closeContextMenu();
+    }
+  };
   window.addEventListener('click', handleGlobalClick);
+  window.addEventListener('pointerdown', handleGlobalPointerDown);
 
   const handleVisibilityChange = () => {
     if (document.visibilityState === 'hidden') {
@@ -2578,6 +2601,18 @@ function bootstrap() {
     return target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable;
   }
 
+  function hasOpenOverlay() {
+    return Boolean(
+      shell.contextMenu?.isOpen() ||
+        appState.get('commandPaletteOpen') ||
+        appState.get('boardsModalOpen') ||
+        appState.get('templatesModalOpen') ||
+        appState.get('mermaidModalOpen') ||
+        appState.get('shortcutsModalOpen') ||
+        appState.get('roomModalOpen'),
+    );
+  }
+
   // Keyboard Navigation & Shortcuts
   const handleWindowKeyDown = (event) => {
     if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'k') {
@@ -2586,6 +2621,64 @@ function bootstrap() {
         commitTextEdit();
       }
       shell.callbacks.onToggleCommandPalette(!appState.get('commandPaletteOpen'));
+      return;
+    }
+
+    if (event.key === 'Escape') {
+      if (shell.contextMenu?.isOpen()) {
+        event.preventDefault();
+        shell.closeContextMenu();
+        shell.canvas?.focus?.({ preventScroll: true });
+        return;
+      }
+      if (appState.get('commandPaletteOpen')) {
+        event.preventDefault();
+        appState.update({ commandPaletteOpen: false });
+        return;
+      }
+      if (appState.get('exportMenuOpen')) {
+        event.preventDefault();
+        appState.update({ exportMenuOpen: false });
+        return;
+      }
+      if (appState.get('boardsModalOpen')) {
+        event.preventDefault();
+        appState.update({ boardsModalOpen: false });
+        return;
+      }
+      if (appState.get('templatesModalOpen')) {
+        event.preventDefault();
+        appState.update({ templatesModalOpen: false });
+        return;
+      }
+      if (appState.get('mermaidModalOpen')) {
+        event.preventDefault();
+        appState.update({ mermaidModalOpen: false });
+        return;
+      }
+      if (appState.get('shortcutsModalOpen')) {
+        event.preventDefault();
+        appState.update({ shortcutsModalOpen: false });
+        return;
+      }
+      if (appState.get('roomModalOpen')) {
+        event.preventDefault();
+        appState.update({ roomModalOpen: false });
+        return;
+      }
+      if (presentation?.isActive() && !isEditableTarget(event.target)) {
+        event.preventDefault();
+        presentation.stop({ restoreCamera: true });
+        return;
+      }
+      if (!isEditableTarget(event.target) && (appState.get('selectedIds') || []).length > 0) {
+        appState.update({ selectedIds: [] });
+        renderer.setOverlay({ selectedIds: [] });
+        return;
+      }
+    }
+
+    if (hasOpenOverlay() || isEditableTarget(event.target)) {
       return;
     }
 
@@ -2602,7 +2695,7 @@ function bootstrap() {
       return;
     }
 
-    if (presentation?.isActive() && !isEditableTarget(event.target)) {
+    if (presentation?.isActive()) {
       if (event.key === 'ArrowRight' || event.key === 'PageDown' || event.code === 'Space') {
         event.preventDefault();
         presentation.next();
@@ -2613,55 +2706,6 @@ function bootstrap() {
         presentation.prev();
         return;
       }
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        presentation.stop({ restoreCamera: true });
-        return;
-      }
-    }
-
-    if (event.key === 'Escape') {
-      if (shell.contextMenu?.isOpen()) {
-        shell.closeContextMenu();
-        return;
-      }
-      if (appState.get('commandPaletteOpen')) {
-        appState.update({ commandPaletteOpen: false });
-        return;
-      }
-      if (appState.get('exportMenuOpen')) {
-        appState.update({ exportMenuOpen: false });
-        return;
-      }
-      if (appState.get('boardsModalOpen')) {
-        appState.update({ boardsModalOpen: false });
-        return;
-      }
-      if (appState.get('templatesModalOpen')) {
-        appState.update({ templatesModalOpen: false });
-        return;
-      }
-      if (appState.get('mermaidModalOpen')) {
-        appState.update({ mermaidModalOpen: false });
-        return;
-      }
-      if (appState.get('shortcutsModalOpen')) {
-        appState.update({ shortcutsModalOpen: false });
-        return;
-      }
-      if (appState.get('roomModalOpen')) {
-        appState.update({ roomModalOpen: false });
-        return;
-      }
-      if (!isEditableTarget(event.target) && (appState.get('selectedIds') || []).length > 0) {
-        appState.update({ selectedIds: [] });
-        renderer.setOverlay({ selectedIds: [] });
-        return;
-      }
-    }
-
-    if (isEditableTarget(event.target)) {
-      return;
     }
 
     if (event.code === 'Space' && !event.repeat) {
@@ -2818,6 +2862,7 @@ function bootstrap() {
     window.removeEventListener('keydown', handleWindowKeyDown);
     window.removeEventListener('keyup', handleWindowKeyUp);
     window.removeEventListener('click', handleGlobalClick);
+    window.removeEventListener('pointerdown', handleGlobalPointerDown);
     window.removeEventListener('paste', handlePaste);
     shell.canvasStage.removeEventListener('dragover', handleDragOver);
     shell.canvasStage.removeEventListener('dragleave', handleDragLeave);

@@ -304,7 +304,14 @@ export class DocStore {
 
   moveLayer(ids, direction = 'front', origin = LOCAL_ORIGIN) {
     this._assertWritable(origin);
-    const targetSet = new Set(Array.isArray(ids) ? ids.filter((id) => this.objects.has(id)) : []);
+    const targetSet = new Set(
+      Array.isArray(ids)
+        ? ids.filter((id) => {
+            const obj = this.objects.get(id);
+            return Boolean(obj) && !obj.locked;
+          })
+        : [],
+    );
     if (targetSet.size === 0) {
       return false;
     }

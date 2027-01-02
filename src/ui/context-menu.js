@@ -31,12 +31,31 @@ export function computeContextMenuPosition(
 
   const flipX = spaceRight < menuWidth + 8 && relX > spaceRight;
   const flipY = spaceBottom < menuHeight + 8 && relY > spaceBottom;
-  const subFlipX = flipX || relX + menuWidth + DEFAULT_SUBMENU_WIDTH > width - 8;
+  const subFlipX =
+    flipX || (relX + menuWidth + DEFAULT_SUBMENU_WIDTH > width - 8 && relX >= DEFAULT_SUBMENU_WIDTH + 12);
   const mobile = width <= mobileBreakpointPx;
 
+  let clampedRelX = relX;
+  let clampedRelY = relY;
+  if (!mobile) {
+    if (!flipX && spaceRight < menuWidth + 8) {
+      clampedRelX = Math.max(8, width - menuWidth - 8);
+    } else if (flipX && relX < menuWidth + 8) {
+      clampedRelX = Math.min(width - 8, menuWidth + 8);
+    }
+    if (!flipY && spaceBottom < menuHeight + 8) {
+      clampedRelY = Math.max(8, height - menuHeight - 8);
+    } else if (flipY && relY < menuHeight + 8) {
+      clampedRelY = Math.min(height - 8, menuHeight + 8);
+    }
+  }
+
+  const finalQx = Math.max(0, Math.min(STEPS_COUNT, Math.round((clampedRelX / width) * STEPS_COUNT)));
+  const finalQy = Math.max(0, Math.min(STEPS_COUNT, Math.round((clampedRelY / height) * STEPS_COUNT)));
+
   return {
-    qx: String(qx),
-    qy: String(qy),
+    qx: String(finalQx),
+    qy: String(finalQy),
     flipX: String(flipX),
     flipY: String(flipY),
     subFlipX: String(subFlipX),
@@ -51,6 +70,8 @@ export function buildContextMenuItems(context = {}, { isMac = false } = {}) {
   const mod = isMac ? 'Cmd' : 'Ctrl';
   const selectedCount = Number(context.selectedCount) || 0;
   const unlockedCount = Number(context.unlockedCount) || 0;
+  const arrangementCount =
+    context.arrangementCount !== undefined ? Number(context.arrangementCount) || 0 : unlockedCount;
   const isReadOnly = Boolean(context.isReadOnly);
   const allLocked = Boolean(context.allLocked);
   const canGroup = Boolean(context.canGroup);
@@ -59,6 +80,7 @@ export function buildContextMenuItems(context = {}, { isMac = false } = {}) {
   const isDark = context.theme === 'dark';
 
   if (selectedCount > 0) {
+    const canReorder = !isReadOnly && unlockedCount >= 1;
     const items = [
       {
         id: 'ctx:duplicate',
@@ -91,7 +113,7 @@ export function buildContextMenuItems(context = {}, { isMac = false } = {}) {
         type: 'item',
         label: 'Bring to Front',
         icon: 'layersUp',
-        disabled: isReadOnly,
+        disabled: !canReorder,
         action: { type: 'layer', direction: 'front' },
       },
       {
@@ -99,7 +121,7 @@ export function buildContextMenuItems(context = {}, { isMac = false } = {}) {
         type: 'item',
         label: 'Bring Forward',
         icon: 'layerStepUp',
-        disabled: isReadOnly,
+        disabled: !canReorder,
         action: { type: 'layer', direction: 'forward' },
       },
       {
@@ -107,7 +129,7 @@ export function buildContextMenuItems(context = {}, { isMac = false } = {}) {
         type: 'item',
         label: 'Send Backward',
         icon: 'layerStepDown',
-        disabled: isReadOnly,
+        disabled: !canReorder,
         action: { type: 'layer', direction: 'backward' },
       },
       {
@@ -115,14 +137,14 @@ export function buildContextMenuItems(context = {}, { isMac = false } = {}) {
         type: 'item',
         label: 'Send to Back',
         icon: 'layersDown',
-        disabled: isReadOnly,
+        disabled: !canReorder,
         action: { type: 'layer', direction: 'back' },
       },
     ];
 
     if (selectedCount >= 2) {
-      const canAlign = !isReadOnly && unlockedCount >= 2;
-      const canDistribute = !isReadOnly && unlockedCount >= 3;
+      const canAlign = !isReadOnly && arrangementCount >= 2;
+      const canDistribute = !isReadOnly && arrangementCount >= 3;
       const subItems = [
         {
           id: 'ctx:align-left',
@@ -370,10 +392,14 @@ export class ContextMenu {
     this._open = true;
     this.root.hidden = false;
 
-    window.requestAnimationFrame(() => {
+    const scheduleFrame =
+      typeof globalThis.requestAnimationFrame === 'function'
+        ? globalThis.requestAnimationFrame.bind(globalThis)
+        : (fn) => globalThis.setTimeout(fn, 0);
+    scheduleFrame(() => {
       if (!this._open) return;
       const firstEnabled = this._menuButtons.find((b) => !b.disabled);
-      (firstEnabled || this.root).focus();
+      (firstEnabled || this.root).focus?.();
     });
   }
 
@@ -517,11 +543,15 @@ export class ContextMenu {
     this._submenuElement.hidden = !open;
     this._submenuTrigger.setAttribute('aria-expanded', String(Boolean(open)));
     this._submenuTrigger.dataset.submenuOpen = String(Boolean(open));
+    if (open && this.root.dataset.mobile === 'true' && typeof this._submenuElement.scrollIntoView === 'function') {
+      this._submenuElement.scrollIntoView({ block: 'nearest' });
+    }
   }
 
   _handleKeyDown(event) {
     if (event.key === 'Escape') {
       event.preventDefault();
+      event.stopPropagation();
       this.close();
       this.onClose?.();
       return;

@@ -15,6 +15,7 @@ import { createIcon } from './icons.js';
 import { DialogFocusController } from './dialog-focus.js';
 import { CommandPalette, buildCommandRegistry } from './command-palette.js';
 import { ContextMenu } from './context-menu.js';
+import { countArrangementUnits } from '../objects/object-arrangement.js';
 import { formatStorageErrorMessage } from '../storage/indexeddb-service.js';
 import brandMarkUrl from '../../assets/icons/nym-board-mark.svg';
 
@@ -521,6 +522,7 @@ export class WorkspaceShell {
       className: 'canvas-stage__surface',
       attrs: {
         id: 'board-canvas',
+        tabindex: '-1',
         'aria-label': 'Interactive whiteboard canvas',
       },
     });
@@ -930,6 +932,7 @@ export class WorkspaceShell {
     return {
       selectedCount: selectedObjects.length,
       unlockedCount,
+      arrangementCount: countArrangementUnits(selectedIds, this.docStore.getAllObjects()),
       isReadOnly,
       allLocked,
       canGroup: !isReadOnly && unlockedCount >= 2 && !allShareSingleGroup,
@@ -2816,6 +2819,7 @@ export class WorkspaceShell {
     }
 
     const commandPaletteOpen = Boolean(state.commandPaletteOpen);
+    const paletteJustClosed = !commandPaletteOpen && this._lastCommandPaletteOpen;
     if (commandPaletteOpen !== this._lastCommandPaletteOpen) {
       this._lastCommandPaletteOpen = commandPaletteOpen;
       this.commandPalette?.setOpen(commandPaletteOpen);
@@ -2834,6 +2838,13 @@ export class WorkspaceShell {
     }
 
     // Accessible focus trapping for the currently active modal
+    const anyOtherModalOpen = Boolean(
+      state.boardsModalOpen ||
+        state.templatesModalOpen ||
+        state.mermaidModalOpen ||
+        state.roomModalOpen ||
+        state.shortcutsModalOpen,
+    );
     if (commandPaletteOpen && this.commandPalette?.backdrop) {
       this._focusController.activate(this.commandPalette.backdrop);
     } else if (state.boardsModalOpen) {
@@ -2848,6 +2859,9 @@ export class WorkspaceShell {
       this._focusController.activate(this.shortcutsModalBackdrop);
     } else {
       this._focusController.deactivate();
+      if (paletteJustClosed && !anyOtherModalOpen && !state.editingObjectId) {
+        this.canvas?.focus?.({ preventScroll: true });
+      }
     }
 
     this.syncHistory();
