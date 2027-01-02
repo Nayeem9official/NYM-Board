@@ -30,6 +30,7 @@ export class AppState extends EventTarget {
       templatesModalOpen: false,
       mermaidModalOpen: false,
       mermaidModalTab: 'import',
+      commandPaletteOpen: false,
       aiBusy: false,
       shortcutsModalOpen: false,
       boards: [],

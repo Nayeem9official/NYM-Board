@@ -5,7 +5,7 @@ import {
   FILL_PALETTE,
 } from './config.js';
 import { AppState } from './app-state.js';
-import { Viewport, ZOOM_STEP } from '../canvas/viewport.js';
+import { Viewport, ZOOM_STEP, MIN_ZOOM } from '../canvas/viewport.js';
 import { CanvasRenderer } from '../canvas/canvas-renderer.js';
 import { MinimapRenderer } from '../canvas/minimap-renderer.js';
 import { PresentationController } from '../canvas/presentation-controller.js';
@@ -28,7 +28,15 @@ import {
   resolveInitialTheme,
 } from '../canvas/theme-palette.js';
 import { createBoardObject, OBJECT_TYPES } from '../objects/document-schema.js';
-import { computeCascadedInsertCenter, getObjectBounds } from '../objects/object-geometry.js';
+import {
+  computeCascadedInsertCenter,
+  getObjectBounds,
+  getSelectionBounds,
+} from '../objects/object-geometry.js';
+import {
+  computeAlignPatches,
+  computeDistributePatches,
+} from '../objects/object-arrangement.js';
 import { instantiateTemplate } from '../templates/presets.js';
 import { mermaidToBoardObjects } from '../templates/mermaid-importer.js';
 import { prepareImageBlobForBoard } from '../utils/image-import.js';
@@ -62,7 +70,7 @@ import { InteractionController } from '../tools/interaction-controller.js';
 import { SHORTCUT_TO_TOOL, TOOLS } from '../tools/tool-constants.js';
 import { WorkspaceShell } from '../ui/workspace-shell.js';
 import { createRoomId, createId } from '../utils/ids.js';
-import { normalizeRoomId, sanitizeBoardTitle } from '../utils/validation.js';
+import { clamp, normalizeRoomId, sanitizeBoardTitle } from '../utils/validation.js';
 
 const INLINE_EDITOR_STROKE_COLORS = new Set(STROKE_PALETTE);
 const INLINE_EDITOR_FILL_COLORS = new Set(FILL_PALETTE.filter((c) => c !== 'transparent'));
@@ -484,6 +492,7 @@ function bootstrap() {
       editingObjectId: null,
       templatesModalOpen: false,
       mermaidModalOpen: false,
+      commandPaletteOpen: false,
       aiBusy: false,
       objectCount: docStore.getObjectCount(),
       zoom: viewport.zoom,
@@ -840,6 +849,109 @@ function bootstrap() {
     }
   }
 
+  function moveSelectedLayer(direction) {
+    if (docStore.isReadOnly()) {
+      notifyReadOnlyBlocked();
+      return;
+    }
+    const selectedIds = appState.get('selectedIds') || [];
+    if (docStore.moveLayer(selectedIds, direction)) {
+      renderer.requestRender();
+      const labels = {
+        front: 'Brought to front',
+        forward: 'Brought forward',
+        backward: 'Sent backward',
+        back: 'Sent to back',
+      };
+      shell.showToast(labels[direction] || 'Updated layer order');
+    }
+  }
+
+  function alignSelectedObjects(alignment) {
+    if (docStore.isReadOnly()) {
+      notifyReadOnlyBlocked();
+      return;
+    }
+    const selectedIds = appState.get('selectedIds') || [];
+    const res = computeAlignPatches(selectedIds, docStore.getAllObjects(), alignment);
+    if (res.patches.length > 0) {
+      docStore.updateObjects(res.patches);
+      renderer.requestRender();
+      shell.showToast(`Aligned ${alignment}`);
+    } else if (res.lockedCount > 0 && res.movedCount === 0) {
+      notifyObjectLockedBlocked();
+    }
+  }
+
+  function distributeSelectedObjects(axis) {
+    if (docStore.isReadOnly()) {
+      notifyReadOnlyBlocked();
+      return;
+    }
+    const selectedIds = appState.get('selectedIds') || [];
+    const res = computeDistributePatches(selectedIds, docStore.getAllObjects(), axis);
+    if (res.patches.length > 0) {
+      docStore.updateObjects(res.patches);
+      renderer.requestRender();
+      shell.showToast(
+        axis === 'horizontal' ? 'Distributed horizontally' : 'Distributed vertically',
+      );
+    } else if (res.lockedCount > 0 && res.movedCount === 0) {
+      notifyObjectLockedBlocked();
+    }
+  }
+
+  function zoomToFitObjects() {
+    const objects = docStore.getAllObjects();
+    if (objects.length === 0) {
+      viewport.reset(renderer.width, renderer.height);
+      appState.update({ zoom: viewport.zoom });
+      handleUserViewportChanged();
+      renderer.requestRender();
+      return;
+    }
+    const bounds = getSelectionBounds(objects);
+    if (!bounds) {
+      return;
+    }
+    const padPx = 72;
+    const availW = Math.max(120, (renderer.width || 800) - padPx * 2);
+    const availH = Math.max(120, (renderer.height || 600) - padPx * 2);
+    const rawZoom = Math.min(availW / Math.max(1, bounds.width), availH / Math.max(1, bounds.height));
+    const nextZoom = clamp(rawZoom, MIN_ZOOM, 1.5);
+    viewport.zoom = nextZoom;
+    viewport.offsetX = renderer.width / 2 - bounds.cx * nextZoom;
+    viewport.offsetY = renderer.height / 2 - bounds.cy * nextZoom;
+    appState.update({ zoom: viewport.zoom });
+    handleUserViewportChanged();
+    renderer.requestRender();
+  }
+
+  async function pasteFromContextAction() {
+    if (docStore.isReadOnly()) {
+      notifyReadOnlyBlocked();
+      return;
+    }
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.read) {
+      try {
+        const items = await navigator.clipboard.read();
+        for (const item of items) {
+          const imageType = (item.types || []).find((t) => t.startsWith('image/'));
+          if (imageType) {
+            const blob = await item.getType(imageType);
+            await importImageBlob(blob, appState.get('pointerWorld'));
+            return;
+          }
+        }
+        shell.showToast('No image found in clipboard');
+        return;
+      } catch {
+        // Permission denied or unsupported — prompt keyboard paste
+      }
+    }
+    shell.showToast('Press Ctrl+V (or Cmd+V) to paste from clipboard');
+  }
+
   function broadcastLocalViewport({ immediate = false } = {}) {
     if (!collab || !renderer) {
       return;
@@ -849,6 +961,7 @@ function bootstrap() {
   }
 
   function handleUserViewportChanged() {
+    shell?.closeContextMenu();
     followController?.handleUserInteraction();
     positionInlineEditor();
     broadcastLocalViewport();
@@ -938,18 +1051,143 @@ function bootstrap() {
         duplicateSelectedObjects();
       },
       onMoveLayer(direction) {
-        if (docStore.isReadOnly()) {
-          notifyReadOnlyBlocked();
-          return;
-        }
-        const selectedIds = appState.get('selectedIds') || [];
-        if (docStore.moveLayer(selectedIds, direction)) {
-          renderer.requestRender();
-          shell.showToast(direction === 'front' ? 'Brought to front' : 'Sent to back');
-        }
+        moveSelectedLayer(direction);
       },
       onToggleLockSelected() {
         toggleLockSelectedObjects();
+      },
+      onToggleCommandPalette(open) {
+        const next = typeof open === 'boolean' ? open : !appState.get('commandPaletteOpen');
+        if (next && appState.get('editingObjectId')) {
+          commitTextEdit();
+        }
+        shell?.closeContextMenu();
+        appState.update({
+          commandPaletteOpen: next,
+          templatesModalOpen: next ? false : appState.get('templatesModalOpen'),
+          mermaidModalOpen: next ? false : appState.get('mermaidModalOpen'),
+          boardsModalOpen: next ? false : appState.get('boardsModalOpen'),
+          roomModalOpen: next ? false : appState.get('roomModalOpen'),
+          shortcutsModalOpen: next ? false : appState.get('shortcutsModalOpen'),
+          exportMenuOpen: false,
+        });
+      },
+      onExecuteCommand(action) {
+        if (!action || !action.type) {
+          return;
+        }
+        switch (action.type) {
+          case 'select-tool':
+            shell.callbacks.onSelectTool(action.toolId);
+            break;
+          case 'align':
+            alignSelectedObjects(action.alignment);
+            break;
+          case 'distribute':
+            distributeSelectedObjects(action.axis);
+            break;
+          case 'layer':
+            moveSelectedLayer(action.direction);
+            break;
+          case 'group':
+            groupSelectedObjects();
+            break;
+          case 'ungroup':
+            ungroupSelectedObjects();
+            break;
+          case 'duplicate':
+            if (docStore.isReadOnly()) notifyReadOnlyBlocked();
+            else duplicateSelectedObjects();
+            break;
+          case 'toggle-lock':
+            toggleLockSelectedObjects();
+            break;
+          case 'delete':
+            if (docStore.isReadOnly()) notifyReadOnlyBlocked();
+            else deleteSelectedObjects();
+            break;
+          case 'undo':
+            shell.callbacks.onUndo();
+            break;
+          case 'redo':
+            shell.callbacks.onRedo();
+            break;
+          case 'paste':
+            pasteFromContextAction();
+            break;
+          case 'select-all': {
+            const allIds = docStore.getAllObjects().map((obj) => obj.id);
+            appState.update({ selectedIds: allIds, activeTool: TOOLS.SELECT });
+            renderer.setOverlay({ selectedIds: allIds });
+            break;
+          }
+          case 'clear-selection':
+            appState.update({ selectedIds: [] });
+            renderer.setOverlay({ selectedIds: [] });
+            break;
+          case 'zoom-fit':
+            zoomToFitObjects();
+            break;
+          case 'reset-zoom':
+            shell.callbacks.onResetView();
+            break;
+          case 'zoom-step':
+            shell.callbacks.onZoomStep(action.direction || 1);
+            break;
+          case 'toggle-theme':
+            shell.callbacks.onToggleTheme();
+            break;
+          case 'toggle-minimap':
+            shell.callbacks.onToggleMinimap();
+            break;
+          case 'toggle-inspector':
+            shell.callbacks.onToggleInspector();
+            break;
+          case 'start-presentation':
+            shell.callbacks.onStartPresentation();
+            break;
+          case 'open-shortcuts':
+            shell.callbacks.onToggleShortcutsModal(true);
+            break;
+          case 'open-boards':
+            shell.callbacks.onOpenBoardsModal();
+            break;
+          case 'open-room':
+            shell.callbacks.onToggleRoomModal(true);
+            break;
+          case 'open-command-palette':
+            shell.callbacks.onToggleCommandPalette(true);
+            break;
+          case 'copy-png':
+            shell.callbacks.onCopyPng();
+            break;
+          case 'copy-svg':
+            shell.callbacks.onCopySvg();
+            break;
+          case 'export-png':
+            shell.callbacks.onExportPng();
+            break;
+          case 'export-svg':
+            shell.callbacks.onExportSvg();
+            break;
+          case 'export-json':
+            shell.callbacks.onExportJson();
+            break;
+          case 'export-mermaid':
+            shell.callbacks.onExportMermaid();
+            break;
+          case 'open-templates':
+            shell.callbacks.onToggleTemplatesModal(true);
+            break;
+          case 'open-mermaid':
+            shell.callbacks.onOpenMermaidModal(action.tab || 'import');
+            break;
+          case 'insert-template':
+            shell.callbacks.onInsertTemplate(action.templateId);
+            break;
+          default:
+            break;
+        }
       },
       onToggleTemplatesModal(open) {
         if (open && docStore.isReadOnly()) {
@@ -962,6 +1200,7 @@ function bootstrap() {
           boardsModalOpen: open ? false : appState.get('boardsModalOpen'),
           roomModalOpen: open ? false : appState.get('roomModalOpen'),
           shortcutsModalOpen: open ? false : appState.get('shortcutsModalOpen'),
+          commandPaletteOpen: open ? false : appState.get('commandPaletteOpen'),
           exportMenuOpen: false,
         });
       },
@@ -1944,6 +2183,10 @@ function bootstrap() {
         pendingImageWorldPt = worldPt;
         shell.imageImportInput.click();
       },
+      onContextMenu({ clientX, clientY }) {
+        appState.update({ exportMenuOpen: false });
+        shell.openContextMenu({ clientX, clientY });
+      },
     },
   });
 
@@ -2142,9 +2385,12 @@ function bootstrap() {
   shell.canvasStage.addEventListener('dragleave', handleDragLeave);
   shell.canvasStage.addEventListener('drop', handleDrop);
 
-  const handleGlobalClick = () => {
+  const handleGlobalClick = (event) => {
     if (appState.get('exportMenuOpen')) {
       appState.update({ exportMenuOpen: false });
+    }
+    if (shell.contextMenu?.isOpen() && !shell.contextMenu.root.contains(event.target)) {
+      shell.closeContextMenu();
     }
   };
   window.addEventListener('click', handleGlobalClick);
@@ -2334,6 +2580,15 @@ function bootstrap() {
 
   // Keyboard Navigation & Shortcuts
   const handleWindowKeyDown = (event) => {
+    if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'k') {
+      event.preventDefault();
+      if (appState.get('editingObjectId')) {
+        commitTextEdit();
+      }
+      shell.callbacks.onToggleCommandPalette(!appState.get('commandPaletteOpen'));
+      return;
+    }
+
     if (event.key === 'F5') {
       event.preventDefault();
       if (presentation?.isActive()) {
@@ -2366,6 +2621,14 @@ function bootstrap() {
     }
 
     if (event.key === 'Escape') {
+      if (shell.contextMenu?.isOpen()) {
+        shell.closeContextMenu();
+        return;
+      }
+      if (appState.get('commandPaletteOpen')) {
+        appState.update({ commandPaletteOpen: false });
+        return;
+      }
       if (appState.get('exportMenuOpen')) {
         appState.update({ exportMenuOpen: false });
         return;

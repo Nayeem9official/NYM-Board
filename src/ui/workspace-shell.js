@@ -13,6 +13,8 @@ import { el, clearChildren } from '../utils/dom.js';
 import { TEMPLATE_PRESETS } from '../templates/presets.js';
 import { createIcon } from './icons.js';
 import { DialogFocusController } from './dialog-focus.js';
+import { CommandPalette, buildCommandRegistry } from './command-palette.js';
+import { ContextMenu } from './context-menu.js';
 import { formatStorageErrorMessage } from '../storage/indexeddb-service.js';
 import brandMarkUrl from '../../assets/icons/nym-board-mark.svg';
 
@@ -40,6 +42,10 @@ export class WorkspaceShell {
     this._boardsRenderKey = '';
     this._participantsRenderKey = '';
     this._renderedThemeIcon = null;
+    this._lastCommandPaletteOpen = false;
+    this._isMac =
+      typeof navigator !== 'undefined' &&
+      /mac|iphone|ipad|ipod/i.test(navigator.platform || navigator.userAgent || '');
     this._focusController = new DialogFocusController();
 
     this._build();
@@ -418,6 +424,25 @@ export class WorkspaceShell {
       [createIcon('share'), el('span', { text: 'Room' })],
     );
 
+    this.commandPaletteBtn = el(
+      'button',
+      {
+        className: 'command-btn',
+        attrs: {
+          type: 'button',
+          title: `Open Command Palette (${this._isMac ? 'Cmd+K' : 'Ctrl+K'})`,
+          'aria-label': 'Open Command Palette',
+          'aria-keyshortcuts': this._isMac ? 'Meta+k' : 'Control+k',
+        },
+        events: { click: () => this.callbacks.onToggleCommandPalette?.(true) },
+      },
+      [
+        createIcon('search'),
+        el('span', { className: 'command-btn__label', text: 'Commands' }),
+        el('kbd', { className: 'kbd command-btn__kbd', text: this._isMac ? '⌘K' : 'Ctrl+K' }),
+      ],
+    );
+
     this.templatesBtn = el(
       'button',
       {
@@ -476,6 +501,7 @@ export class WorkspaceShell {
         this.saveStatusBtn,
         this.roomBadge,
         this.installAppBtn,
+        this.commandPaletteBtn,
         this.templatesBtn,
         this.presentBtn,
         this.themeToggleBtn,
@@ -596,11 +622,20 @@ export class WorkspaceShell {
       ],
     );
 
+    this.contextMenu = new ContextMenu({
+      isMac: this._isMac,
+      onExecute: (action) => this.callbacks.onExecuteCommand?.(action),
+      onClose: () => {
+        this.canvas?.focus?.();
+      },
+    });
+
     this.canvasStage = el('main', { className: 'canvas-stage' }, [
       this.canvas,
       this.cursorCanvas,
       this.canvasEmpty,
       this.inlineEditor,
+      this.contextMenu.root,
     ]);
 
     // Contextual Dark Selection Bar
@@ -844,6 +879,13 @@ export class WorkspaceShell {
       [createIcon('eye'), this.followBannerLabel, this.followBannerStopBtn],
     );
 
+    this.commandPalette = new CommandPalette({
+      commands: buildCommandRegistry({ isMac: this._isMac }),
+      getContext: () => this.getMenuContext(),
+      onExecute: (cmd) => this.callbacks.onExecuteCommand?.(cmd.action),
+      onClose: () => this.callbacks.onToggleCommandPalette?.(false),
+    });
+
     // Toast Region
     this.toastRegion = el('div', {
       className: 'toast-region',
@@ -866,8 +908,54 @@ export class WorkspaceShell {
       this.templatesModalBackdrop,
       this.mermaidModalBackdrop,
       this.shortcutsModalBackdrop,
+      this.commandPalette.backdrop,
       this.toastRegion,
     );
+  }
+
+  getMenuContext() {
+    const state = this.appState.getSnapshot();
+    const isReadOnly = Boolean(state.isReadOnly);
+    const selectedIds = state.selectedIds || [];
+    const selectedObjects = selectedIds.map((id) => this.docStore.getObject(id)).filter(Boolean);
+    const unlockedCount = selectedObjects.filter((obj) => !obj.locked).length;
+    const allLocked = selectedObjects.length > 0 && unlockedCount === 0;
+    const uniqueGroupIds = new Set(selectedObjects.map((obj) => obj.groupId).filter(Boolean));
+    const hasGroupedSelection = uniqueGroupIds.size > 0;
+    const allShareSingleGroup =
+      selectedObjects.length >= 2 &&
+      uniqueGroupIds.size === 1 &&
+      selectedObjects.every((obj) => Boolean(obj.groupId));
+
+    return {
+      selectedCount: selectedObjects.length,
+      unlockedCount,
+      isReadOnly,
+      allLocked,
+      canGroup: !isReadOnly && unlockedCount >= 2 && !allShareSingleGroup,
+      canUngroup: !isReadOnly && !allLocked && hasGroupedSelection,
+      canUndo: this.docStore.canUndo(),
+      canRedo: this.docStore.canRedo(),
+      objectCount: this.docStore.getObjectCount(),
+      theme: state.theme || 'light',
+    };
+  }
+
+  openContextMenu({ clientX, clientY }) {
+    if (!this.contextMenu || !this.canvasStage) {
+      return;
+    }
+    const stageRect = this.canvasStage.getBoundingClientRect();
+    this.contextMenu.openAt({
+      clientX,
+      clientY,
+      stageRect,
+      context: this.getMenuContext(),
+    });
+  }
+
+  closeContextMenu() {
+    this.contextMenu?.close();
   }
 
   setMermaidInput(text) {
@@ -2077,6 +2165,7 @@ export class WorkspaceShell {
           ['Pen', ['P']],
           ['Eraser', ['E']],
           ['Rectangle', ['R']],
+          ['Diamond', ['D']],
           ['Ellipse', ['O']],
           ['Line / Arrow', ['L', 'A']],
           ['Text / Sticky', ['T', 'S']],
@@ -2086,12 +2175,13 @@ export class WorkspaceShell {
       {
         title: 'Editing & View',
         items: [
+          ['Command Palette', ['Ctrl', 'K']],
           ['Undo', ['Ctrl', 'Z']],
           ['Redo', ['Ctrl', 'Y']],
           ['Group', ['Ctrl', 'G']],
           ['Ungroup', ['Ctrl', 'Shift', 'G']],
           ['Duplicate', ['Ctrl', 'D']],
-          ['Paste Image', ['Ctrl', 'V']],
+          ['Paste', ['Ctrl', 'V']],
           ['Select All', ['Ctrl', 'A']],
           ['Delete', ['Del']],
           ['Temp Pan', ['Space']],
@@ -2725,8 +2815,28 @@ export class WorkspaceShell {
       this._boardsRenderKey = '';
     }
 
+    const commandPaletteOpen = Boolean(state.commandPaletteOpen);
+    if (commandPaletteOpen !== this._lastCommandPaletteOpen) {
+      this._lastCommandPaletteOpen = commandPaletteOpen;
+      this.commandPalette?.setOpen(commandPaletteOpen);
+    }
+
+    if (
+      commandPaletteOpen ||
+      state.boardsModalOpen ||
+      state.templatesModalOpen ||
+      state.mermaidModalOpen ||
+      state.roomModalOpen ||
+      state.shortcutsModalOpen ||
+      Boolean(state.editingObjectId)
+    ) {
+      this.closeContextMenu();
+    }
+
     // Accessible focus trapping for the currently active modal
-    if (state.boardsModalOpen) {
+    if (commandPaletteOpen && this.commandPalette?.backdrop) {
+      this._focusController.activate(this.commandPalette.backdrop);
+    } else if (state.boardsModalOpen) {
       this._focusController.activate(this.boardsModalBackdrop);
     } else if (state.templatesModalOpen) {
       this._focusController.activate(this.templatesModalBackdrop);

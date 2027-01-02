@@ -256,6 +256,65 @@ const ICON_PATHS = Object.freeze({
   moon: [
     ['path', { d: 'M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z' }],
   ],
+  command: [
+    ['path', { d: 'M15 6v12a3 3 0 1 0 3-3H6a3 3 0 1 0 3 3V6a3 3 0 1 0-3 3h12a3 3 0 1 0-3-3' }],
+  ],
+  layerStepUp: [
+    ['polyline', { points: '17 14 12 9 7 14' }],
+  ],
+  layerStepDown: [
+    ['polyline', { points: '7 10 12 15 17 10' }],
+  ],
+  alignLeft: [
+    ['line', { x1: '4', y1: '4', x2: '4', y2: '20' }],
+    ['rect', { x: '8', y: '6', width: '12', height: '4', rx: '1' }],
+    ['rect', { x: '8', y: '14', width: '8', height: '4', rx: '1' }],
+  ],
+  alignCenter: [
+    ['line', { x1: '12', y1: '3', x2: '12', y2: '21' }],
+    ['rect', { x: '5', y: '6', width: '14', height: '4', rx: '1' }],
+    ['rect', { x: '7', y: '14', width: '10', height: '4', rx: '1' }],
+  ],
+  alignRight: [
+    ['line', { x1: '20', y1: '4', x2: '20', y2: '20' }],
+    ['rect', { x: '4', y: '6', width: '12', height: '4', rx: '1' }],
+    ['rect', { x: '8', y: '14', width: '8', height: '4', rx: '1' }],
+  ],
+  alignTop: [
+    ['line', { x1: '4', y1: '4', x2: '20', y2: '4' }],
+    ['rect', { x: '6', y: '8', width: '4', height: '12', rx: '1' }],
+    ['rect', { x: '14', y: '8', width: '4', height: '8', rx: '1' }],
+  ],
+  alignMiddle: [
+    ['line', { x1: '3', y1: '12', x2: '21', y2: '12' }],
+    ['rect', { x: '6', y: '5', width: '4', height: '14', rx: '1' }],
+    ['rect', { x: '14', y: '7', width: '4', height: '10', rx: '1' }],
+  ],
+  alignBottom: [
+    ['line', { x1: '4', y1: '20', x2: '20', y2: '20' }],
+    ['rect', { x: '6', y: '4', width: '4', height: '12', rx: '1' }],
+    ['rect', { x: '14', y: '8', width: '4', height: '8', rx: '1' }],
+  ],
+  distributeHoriz: [
+    ['line', { x1: '4', y1: '4', x2: '4', y2: '20' }],
+    ['line', { x1: '20', y1: '4', x2: '20', y2: '20' }],
+    ['rect', { x: '9', y: '7', width: '6', height: '10', rx: '1' }],
+  ],
+  distributeVert: [
+    ['line', { x1: '4', y1: '4', x2: '20', y2: '4' }],
+    ['line', { x1: '4', y1: '20', x2: '20', y2: '20' }],
+    ['rect', { x: '7', y: '9', width: '10', height: '6', rx: '1' }],
+  ],
+  maximize: [
+    ['polyline', { points: '15 3 21 3 21 9' }],
+    ['polyline', { points: '9 21 3 21 3 15' }],
+    ['line', { x1: '21', y1: '3', x2: '14', y2: '10' }],
+    ['line', { x1: '3', y1: '21', x2: '10', y2: '14' }],
+  ],
+  selectAll: [
+    ['rect', { x: '4', y: '4', width: '16', height: '16', rx: '2', 'stroke-dasharray': '3 2' }],
+    ['rect', { x: '8', y: '8', width: '8', height: '8', rx: '1' }],
+  ],
 });
 
 export function createIcon(name) {

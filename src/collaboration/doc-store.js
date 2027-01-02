@@ -310,17 +310,39 @@ export class DocStore {
     }
 
     const currentOrder = this.order.toArray();
-    const moving = [];
-    const staying = [];
-    for (const id of currentOrder) {
-      if (targetSet.has(id)) {
-        moving.push(id);
-      } else {
-        staying.push(id);
+    let nextOrder = null;
+
+    if (direction === 'forward') {
+      nextOrder = [...currentOrder];
+      for (let i = nextOrder.length - 2; i >= 0; i -= 1) {
+        if (targetSet.has(nextOrder[i]) && !targetSet.has(nextOrder[i + 1])) {
+          const tmp = nextOrder[i];
+          nextOrder[i] = nextOrder[i + 1];
+          nextOrder[i + 1] = tmp;
+        }
       }
+    } else if (direction === 'backward') {
+      nextOrder = [...currentOrder];
+      for (let i = 1; i < nextOrder.length; i += 1) {
+        if (targetSet.has(nextOrder[i]) && !targetSet.has(nextOrder[i - 1])) {
+          const tmp = nextOrder[i];
+          nextOrder[i] = nextOrder[i - 1];
+          nextOrder[i - 1] = tmp;
+        }
+      }
+    } else {
+      const moving = [];
+      const staying = [];
+      for (const id of currentOrder) {
+        if (targetSet.has(id)) {
+          moving.push(id);
+        } else {
+          staying.push(id);
+        }
+      }
+      nextOrder = direction === 'back' ? [...moving, ...staying] : [...staying, ...moving];
     }
 
-    const nextOrder = direction === 'back' ? [...moving, ...staying] : [...staying, ...moving];
     const unchanged =
       nextOrder.length === currentOrder.length &&
       nextOrder.every((id, index) => id === currentOrder[index]);

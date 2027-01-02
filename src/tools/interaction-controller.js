@@ -28,6 +28,7 @@ const TOUCH_DOUBLE_TAP_MS = 320;
 const TOUCH_DOUBLE_TAP_RADIUS_PX = 28;
 const TOUCH_TAP_SLOP_PX = 10;
 const TOUCH_DRAG_SLOP_PX = 5;
+const TOUCH_LONG_PRESS_MS = 480;
 
 /**
  * Builds a matching sibling node `gap` units away from `sourceObj` plus a bound arrow
@@ -125,11 +126,14 @@ export class InteractionController {
     this._lastTouchTap = null;
     this._touchTapStart = null;
     this._lastTouchDoubleTapAt = 0;
+    this._longPressTimer = null;
+    this._lastLongPressAt = 0;
 
     this._onPointerDown = this._handlePointerDown.bind(this);
     this._onPointerMove = this._handlePointerMove.bind(this);
     this._onPointerUp = this._handlePointerUp.bind(this);
     this._onDoubleClick = this._handleDoubleClick.bind(this);
+    this._onContextMenu = this._handleContextMenu.bind(this);
     this._onWheel = this._handleWheel.bind(this);
     this._onTouchMove = (event) => {
       if (event.cancelable) {
@@ -151,12 +155,14 @@ export class InteractionController {
     this.canvas.addEventListener('pointercancel', this._onPointerUp);
     this.canvas.addEventListener('pointerleave', this._onPointerLeave);
     this.canvas.addEventListener('dblclick', this._onDoubleClick);
+    this.canvas.addEventListener('contextmenu', this._onContextMenu);
     this.canvas.addEventListener('wheel', this._onWheel, { passive: false });
     this.canvas.addEventListener('touchmove', this._onTouchMove, { passive: false });
     this.canvas.addEventListener('gesturestart', this._onGestureStart, { passive: false });
   }
 
   setDocStore(nextDocStore) {
+    this._cancelTouchLongPress();
     this._cancelActiveGesture();
     this._hoveredId = null;
     this._hoveredQuickDir = null;
@@ -282,7 +288,9 @@ export class InteractionController {
     if (event.pointerType === 'touch') {
       if (this._activePointers.size === 1) {
         this._touchTapStart = { pointerId: event.pointerId, screenPt, moved: false };
+        this._startTouchLongPress(event, screenPt);
       } else {
+        this._cancelTouchLongPress();
         this._lastTouchTap = null;
         this._touchTapStart = null;
       }
@@ -584,22 +592,22 @@ export class InteractionController {
       this._activePointers.set(event.pointerId, screenPt);
     }
 
-    if (
-      this._touchTapStart &&
-      this._touchTapStart.pointerId === event.pointerId &&
-      !this._touchTapStart.moved
-    ) {
+    if (this._touchTapStart && this._touchTapStart.pointerId === event.pointerId) {
       const tapDist = Math.hypot(
         screenPt.x - this._touchTapStart.screenPt.x,
         screenPt.y - this._touchTapStart.screenPt.y,
       );
-      if (tapDist > TOUCH_TAP_SLOP_PX) {
+      if (tapDist > TOUCH_DRAG_SLOP_PX) {
+        this._cancelTouchLongPress();
+      }
+      if (!this._touchTapStart.moved && tapDist > TOUCH_TAP_SLOP_PX) {
         this._touchTapStart.moved = true;
         this._lastTouchTap = null;
       }
     }
 
     if (this._activePointers.size === 2 && this._pinchState) {
+      this._cancelTouchLongPress();
       this._handlePinchMove();
       this.appState.update({ pointerWorld: worldPt });
       return;
@@ -1058,6 +1066,7 @@ export class InteractionController {
   }
 
   _handlePointerUp(event) {
+    this._cancelTouchLongPress();
     this._activePointers.delete(event.pointerId);
     const tapCandidate =
       this._touchTapStart && this._touchTapStart.pointerId === event.pointerId
@@ -1318,6 +1327,96 @@ export class InteractionController {
     this.callbacks.onViewportChanged();
   }
 
+  _startTouchLongPress(event, startScreenPt) {
+    this._cancelTouchLongPress();
+    const activeTool = this.appState.get('activeTool');
+    if (activeTool !== TOOLS.SELECT && activeTool !== TOOLS.HAND) {
+      return;
+    }
+    const clientX = event.clientX;
+    const clientY = event.clientY;
+    const pointerId = event.pointerId;
+    this._longPressTimer = globalThis.setTimeout(() => {
+      this._longPressTimer = null;
+      if (this._pinchState || this._activePointers.size !== 1 || !this._activePointers.has(pointerId)) {
+        return;
+      }
+      if (this._mode === 'move' && this._gesture?.touchDragConfirmed) {
+        return;
+      }
+      this._touchTapStart = null;
+      this._lastTouchTap = null;
+      this._lastLongPressAt = Date.now();
+      this.callbacks.onSetPanning(false);
+      this._cancelActiveGesture();
+      this._setCursor('');
+      const worldPt = this.viewport.screenToWorld(startScreenPt.x, startScreenPt.y);
+      this._openContextMenuAt(clientX, clientY, worldPt);
+    }, TOUCH_LONG_PRESS_MS);
+  }
+
+  _cancelTouchLongPress() {
+    if (this._longPressTimer !== null) {
+      globalThis.clearTimeout(this._longPressTimer);
+      this._longPressTimer = null;
+    }
+  }
+
+  _handleContextMenu(event) {
+    event.preventDefault();
+    if (Date.now() - this._lastLongPressAt < 650) {
+      return;
+    }
+    if (this.appState.get('editingObjectId')) {
+      this.callbacks.onCommitTextEdit?.();
+    }
+    const screenPt = this._getScreenPoint(event);
+    const worldPt = this.viewport.screenToWorld(screenPt.x, screenPt.y);
+    this._cancelTouchLongPress();
+    this._cancelActiveGesture();
+    this._openContextMenuAt(event.clientX, event.clientY, worldPt);
+  }
+
+  _openContextMenuAt(clientX, clientY, worldPt) {
+    const allObjects = this.docStore.getAllObjects();
+    const currentIds = this.appState.get('selectedIds') || [];
+    const hitObj = hitTestTopObject(worldPt, allObjects, this.viewport.zoom);
+
+    if (hitObj) {
+      if (!currentIds.includes(hitObj.id)) {
+        const groupActive = Boolean(hitObj.groupId) && this._enteredGroupId !== hitObj.groupId;
+        if (!hitObj.groupId || this._enteredGroupId !== hitObj.groupId) {
+          this._enteredGroupId = null;
+        }
+        const targetIds = groupActive
+          ? this.docStore.expandIdsWithGroups([hitObj.id])
+          : [hitObj.id];
+        this.appState.update({ selectedIds: targetIds, activeTool: TOOLS.SELECT });
+        this.syncSelectionOverlay();
+      }
+    } else {
+      const selectedObjs = this._getSelectedObjects();
+      const selectionBounds = selectedObjs.length > 1 ? getSelectionBounds(selectedObjs) : null;
+      const insideSelectionBox =
+        selectionBounds &&
+        worldPt.x >= selectionBounds.minX &&
+        worldPt.x <= selectionBounds.maxX &&
+        worldPt.y >= selectionBounds.minY &&
+        worldPt.y <= selectionBounds.maxY;
+      if (!insideSelectionBox && currentIds.length > 0) {
+        this._enteredGroupId = null;
+        this.appState.update({ selectedIds: [] });
+        this.syncSelectionOverlay();
+      }
+    }
+
+    this.callbacks.onContextMenu?.({
+      clientX,
+      clientY,
+      worldPt,
+    });
+  }
+
   _cancelActiveGesture() {
     this._mode = null;
     this._gesture = null;
@@ -1332,6 +1431,7 @@ export class InteractionController {
   }
 
   destroy() {
+    this._cancelTouchLongPress();
     this._cancelActiveGesture();
     this._activePointers.clear();
     this._pinchState = null;
@@ -1345,6 +1445,7 @@ export class InteractionController {
     this.canvas.removeEventListener('pointercancel', this._onPointerUp);
     this.canvas.removeEventListener('pointerleave', this._onPointerLeave);
     this.canvas.removeEventListener('dblclick', this._onDoubleClick);
+    this.canvas.removeEventListener('contextmenu', this._onContextMenu);
     this.canvas.removeEventListener('wheel', this._onWheel);
     this.canvas.removeEventListener('touchmove', this._onTouchMove);
     this.canvas.removeEventListener('gesturestart', this._onGestureStart);
