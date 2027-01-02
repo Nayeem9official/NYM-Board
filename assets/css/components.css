@@ -1160,13 +1160,26 @@
 }
 
 .room-badge[data-state='connecting'] .room-badge__dot,
-.room-badge[data-state='reconnecting'] .room-badge__dot {
+.room-badge[data-state='reconnecting'] .room-badge__dot,
+.room-badge[data-transport='reconnecting'] .room-badge__dot {
   background: var(--color-warning);
+}
+
+.room-badge[data-state='connected'][data-transport='relay'] .room-badge__dot {
+  background: #0284c7;
 }
 
 .room-badge[data-state='fallback'] .room-badge__dot,
 .room-badge[data-state='local-only'] .room-badge__dot {
   background: var(--color-text-muted);
+}
+
+.room-status-card[data-transport='relay'] .room-status-card__dot {
+  background: #0284c7;
+}
+
+.room-status-card[data-transport='reconnecting'] .room-status-card__dot {
+  background: var(--color-warning);
 }
 
 .room-status-card {

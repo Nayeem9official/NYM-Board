@@ -9,8 +9,9 @@ import {
 import { PeerSecurityManager } from './peer-security.js';
 import { imageCache } from '../canvas/image-cache.js';
 import { BroadcastTransport } from '../networking/broadcast-transport.js';
+import { sharedIceCredentialsManager } from '../networking/ice-config.js';
 import { SignalingClient } from '../networking/signaling-client.js';
-import { getSignalingConfig } from '../networking/signaling-config.js';
+import { getSignalingConfig, getSignalingHttpUrl } from '../networking/signaling-config.js';
 import { WebRTCManager } from '../networking/webrtc-manager.js';
 import { computeAssetHash } from '../storage/persistence-adapter.js';
 import { isValidAssetHash } from '../utils/validation.js';
@@ -34,6 +35,8 @@ export class CollabSession {
     WebSocketImpl = globalThis.WebSocket,
     PeerConnectionImpl = globalThis.RTCPeerConnection,
     BroadcastChannelImpl = globalThis.BroadcastChannel,
+    iceCredentialsManager = sharedIceCredentialsManager,
+    fetchImpl = globalThis.fetch,
     onStatusChange = () => {},
     onAwarenessChange = () => {},
     onRemoteSync = () => {},
@@ -47,6 +50,8 @@ export class CollabSession {
     this._WebSocketImpl = WebSocketImpl;
     this._PeerConnectionImpl = PeerConnectionImpl;
     this._BroadcastChannelImpl = BroadcastChannelImpl;
+    this._iceCredentialsManager = iceCredentialsManager;
+    this._fetchImpl = fetchImpl;
 
     this._onStatusChange = onStatusChange;
     this._onAwarenessChange = onAwarenessChange;
@@ -87,6 +92,10 @@ export class CollabSession {
     this._authRequired = false;
     this._hostKeypair = hostKeypair || null;
     this._webrtcConnectedCount = 0;
+    this._webrtcDiagnostics = null;
+    this._hasRuntimeTurnServer = Boolean(this._signalingConfig.hasTurnServer);
+    this._iceSource = this._signalingConfig.hasTurnServer ? 'env' : 'default-stun';
+    this._iceRefreshPromise = null;
     this._lastError = null;
     this._serverKeyMismatch = false;
     this._serverKeyMismatchCanOverride = false;
@@ -222,6 +231,7 @@ export class CollabSession {
         },
         onStateChange: (state) => {
           this._webrtcConnectedCount = state.connectedCount;
+          this._webrtcDiagnostics = state.diagnostics || null;
           this._emitStatus();
         },
         onError: (err) => {
@@ -233,6 +243,7 @@ export class CollabSession {
 
       if (this._hasSignalingCredential()) {
         this._authRequired = false;
+        this._refreshIceServers();
         this._signaling.connect();
       } else {
         this._authRequired = true;
@@ -241,6 +252,95 @@ export class CollabSession {
     }
 
     this._emitStatus();
+  }
+
+  _refreshIceServers({ forceRefresh = false } = {}) {
+    if (
+      this._destroyed ||
+      !this._signalingConfig?.isWorkerConfigured ||
+      !this._webrtc?.isSupported() ||
+      !this._iceCredentialsManager
+    ) {
+      return Promise.resolve(null);
+    }
+
+    const httpBaseUrl = getSignalingHttpUrl(this._signalingConfig.signalingUrl);
+    if (!httpBaseUrl) {
+      return Promise.resolve(null);
+    }
+
+    if (this._iceRefreshPromise && !forceRefresh) {
+      return this._iceRefreshPromise;
+    }
+
+    const refreshTask = this._iceCredentialsManager
+      .getIceServers({
+        httpBaseUrl,
+        roomId: this.docStore?.roomId || '',
+        baseIceServers: this._signalingConfig.iceServers,
+        fetchImpl: this._fetchImpl,
+        forceRefresh,
+      })
+      .then((result) => {
+        if (this._destroyed || !result) {
+          return null;
+        }
+        this._hasRuntimeTurnServer = Boolean(result.hasTurnServer);
+        this._iceSource = result.source || 'stun-fallback';
+        if (this._webrtc && Array.isArray(result.iceServers) && result.iceServers.length > 0) {
+          this._webrtc.setIceServers(result.iceServers);
+        }
+        this._emitStatus();
+        return result;
+      })
+      .catch(() => null)
+      .finally(() => {
+        if (this._iceRefreshPromise === refreshTask) {
+          this._iceRefreshPromise = null;
+        }
+      });
+
+    this._iceRefreshPromise = refreshTask;
+    return refreshTask;
+  }
+
+  _needsAsyncIceReady() {
+    if (
+      this._destroyed ||
+      !this._signalingConfig?.isWorkerConfigured ||
+      typeof this._webrtc?.isSupported !== 'function' ||
+      !this._webrtc.isSupported()
+    ) {
+      return false;
+    }
+    if (this._iceRefreshPromise) {
+      return true;
+    }
+    const httpBaseUrl = getSignalingHttpUrl(this._signalingConfig.signalingUrl);
+    if (!httpBaseUrl || !this._iceCredentialsManager) {
+      return false;
+    }
+    return !this._hasRuntimeTurnServer && !this._iceCredentialsManager.getCached(httpBaseUrl);
+  }
+
+  async _ensureIceReady() {
+    if (
+      this._destroyed ||
+      typeof this._webrtc?.isSupported !== 'function' ||
+      !this._webrtc.isSupported()
+    ) {
+      return;
+    }
+    if (this._iceRefreshPromise) {
+      await this._iceRefreshPromise;
+      return;
+    }
+    if (!this._hasRuntimeTurnServer && this._signalingConfig?.isWorkerConfigured) {
+      const httpBaseUrl = getSignalingHttpUrl(this._signalingConfig.signalingUrl);
+      if (httpBaseUrl && this._iceCredentialsManager && !this._iceCredentialsManager.getCached(httpBaseUrl)) {
+        await this._refreshIceServers();
+      }
+    }
   }
 
   _hasSignalingCredential() {
@@ -308,6 +408,8 @@ export class CollabSession {
     this.awareness.clearRemote();
     this._syncedPeers.clear();
     this._webrtcConnectedCount = 0;
+    this._webrtcDiagnostics = null;
+    this._iceRefreshPromise = null;
     this._signalingState = 'idle';
     this._signalingAuthenticated = false;
     this._authRequired = false;
@@ -339,7 +441,7 @@ export class CollabSession {
           .catch(() => {});
         break;
       case 'welcome':
-        this.security.processWelcomePayload(event).then((res) => {
+        this.security.processWelcomePayload(event).then(async (res) => {
           if (this._destroyed) return;
           if (!res.valid) {
             this._signalingAuthenticated = false;
@@ -368,8 +470,13 @@ export class CollabSession {
           if (this.security.isLockedDown()) {
             this._onSecurityEvent({ type: 'lockdown', state: this.security.getLockdownInfo() });
           }
-          for (const remotePeerId of event.peers || []) {
-            if (remotePeerId !== this.peerId) {
+          const remotePeers = (event.peers || []).filter((id) => id && id !== this.peerId);
+          if (remotePeers.length > 0 && this._webrtc) {
+            if (this._needsAsyncIceReady()) {
+              await this._ensureIceReady();
+              if (this._destroyed) return;
+            }
+            for (const remotePeerId of remotePeers) {
               const canInitiate = this.security.getLocalRole() !== 'viewer' && !this.security.isLockedDown();
               this._webrtc?.ensurePeer(remotePeerId, { initiator: canInitiate });
             }
@@ -385,7 +492,15 @@ export class CollabSession {
           // Fix viewer-initiator bug: joining viewers cannot send offers (4403), so existing unlocked editors initiate.
           const localCanInitiate = this.security.getLocalRole() !== 'viewer' && !this.security.isLockedDown();
           const shouldInitiate = localCanInitiate && event.role === 'viewer';
-          this._webrtc?.ensurePeer(event.peerId, { initiator: shouldInitiate });
+          if (this._needsAsyncIceReady()) {
+            this._ensureIceReady().then(() => {
+              if (!this._destroyed) {
+                this._webrtc?.ensurePeer(event.peerId, { initiator: shouldInitiate });
+              }
+            });
+          } else {
+            this._webrtc?.ensurePeer(event.peerId, { initiator: shouldInitiate });
+          }
         }
         break;
       case 'peer-left':
@@ -400,7 +515,15 @@ export class CollabSession {
         if (event.fromRole) {
           this.security.setPeerRoleFromSignaling(event.fromId, event.fromRole);
         }
-        this._webrtc?.handleSignal(event.fromId, event.signal);
+        if (this._needsAsyncIceReady()) {
+          this._ensureIceReady().then(() => {
+            if (!this._destroyed) {
+              this._webrtc?.handleSignal(event.fromId, event.signal);
+            }
+          });
+        } else {
+          this._webrtc?.handleSignal(event.fromId, event.signal);
+        }
         break;
       case 'SYSTEM_LOCKDOWN':
         this.security.verifyAndApplyLockdown(event).then((res) => {
@@ -856,6 +979,7 @@ export class CollabSession {
       this._startTransports();
       return true;
     }
+    this._refreshIceServers();
     this._signaling.setSecurityParams(this._securityParams);
     return this._signaling.reconnectNow();
   }
@@ -1023,6 +1147,20 @@ export class CollabSession {
       transport = 'broadcast';
     }
 
+    const iceDiagnostics = this._webrtcDiagnostics || this._webrtc?.getDiagnostics?.() || null;
+    let iceTransportType = 'idle';
+    if (mode === 'reconnecting' || iceDiagnostics?.connectionType === 'reconnecting') {
+      iceTransportType = 'reconnecting';
+    } else if (webrtcPeerCount > 0) {
+      if (iceDiagnostics?.connectionType === 'relay') {
+        iceTransportType = 'relay';
+      } else if (iceDiagnostics?.connectionType === 'direct') {
+        iceTransportType = 'direct';
+      } else {
+        iceTransportType = this._hasRuntimeTurnServer ? 'direct' : 'direct';
+      }
+    }
+
     return {
       roomId: this.docStore.roomId,
       mode,
@@ -1033,7 +1171,10 @@ export class CollabSession {
       signalingConnected,
       signalingAuthenticated: this._signalingAuthenticated,
       authRequired: this._authRequired,
-      hasTurnServer: Boolean(this._signalingConfig.hasTurnServer),
+      hasTurnServer: Boolean(this._signalingConfig.hasTurnServer || this._hasRuntimeTurnServer),
+      iceSource: this._iceSource,
+      iceTransportType,
+      iceDiagnostics,
       webrtcPeerCount,
       broadcastAvailable: broadcastOpen,
       participantCount: participants.length,

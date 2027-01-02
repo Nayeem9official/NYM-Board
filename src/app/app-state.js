@@ -46,6 +46,8 @@ export class AppState extends EventTarget {
       signalingUrl: '',
       authRequired: false,
       hasTurnServer: false,
+      iceTransportType: 'idle',
+      iceDiagnostics: null,
       webrtcPeerCount: 0,
       participantCount: 1,
       participants: [],

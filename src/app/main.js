@@ -1964,6 +1964,8 @@ function bootstrap() {
         signalingUrl: status.signalingUrl,
         authRequired: Boolean(status.authRequired),
         hasTurnServer: status.hasTurnServer,
+        iceTransportType: status.iceTransportType || 'idle',
+        iceDiagnostics: status.iceDiagnostics || null,
         webrtcPeerCount: status.webrtcPeerCount,
         participantCount: status.participantCount,
         participants: status.participants,

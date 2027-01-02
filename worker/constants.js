@@ -26,6 +26,15 @@ export const AI_MAX_TOKENS = 350;
 export const MAX_AI_PROMPT_LENGTH = 600;
 export const MAX_AI_REQUEST_BYTES = 4096;
 export const MAX_AI_RESPONSE_CHARS = 8000;
+export const TURN_RATE_LIMIT_MAX = 10;
+export const TURN_RATE_LIMIT_WINDOW_MS = 60000;
+export const TURN_CREDENTIAL_TTL_SECONDS = 3600;
+export const TURN_API_TIMEOUT_MS = 4000;
+export const MAX_TURN_REQUEST_BYTES = 1024;
+export const DEFAULT_STUN_ICE_SERVERS = Object.freeze([
+  Object.freeze({ urls: 'stun:stun.cloudflare.com:3478' }),
+  Object.freeze({ urls: 'stun:stun.l.google.com:19302' }),
+]);
 export const TOKEN_RESERVATION_TTL_SECONDS = 15;
 export const HOST_ACTION_FRESHNESS_WINDOW_SECONDS = 60;
 export const DEFAULT_INVITE_TTL_SECONDS = 3600;

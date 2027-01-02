@@ -2,8 +2,8 @@ export const RUNTIME_SIGNALING_STORAGE_KEY = 'nym-board:signaling-url';
 export const DEFAULT_SIGNALING_URL = 'wss://nym-board-signaling.nym-tech.workers.dev';
 
 const DEFAULT_ICE_SERVERS = Object.freeze([
+  { urls: 'stun:stun.cloudflare.com:3478' },
   { urls: 'stun:stun.l.google.com:19302' },
-  { urls: 'stun:stun1.l.google.com:19302' },
 ]);
 
 const WS_URL_PATTERN = /^wss?:\/\/[^/\s?#]+(?:\/[^\s?#]*)?$/i;

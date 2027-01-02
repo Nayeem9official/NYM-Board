@@ -2492,14 +2492,35 @@ export class WorkspaceShell {
     this.coordReadout.textContent = `x: ${Math.round(state.pointerWorld.x)}  y: ${Math.round(state.pointerWorld.y)}`;
 
     const connMode = state.connectionMode || 'local-only';
+    const transportType = state.iceTransportType || 'idle';
+    const participantCount = state.participantCount || 1;
     this.roomBadge.dataset.state = connMode;
-    this.roomBadgeLabel.textContent = state.connectionLabel || 'Local only';
+    this.roomBadge.dataset.transport = transportType;
+
+    let badgeLabel = state.connectionLabel || 'Local only';
+    if (transportType === 'reconnecting') {
+      badgeLabel = 'Reconnecting…';
+    } else if (connMode === 'connected' && state.webrtcPeerCount > 0) {
+      badgeLabel =
+        transportType === 'relay'
+          ? `TURN Relay (${participantCount})`
+          : `P2P Direct (${participantCount})`;
+    }
+    this.roomBadgeLabel.textContent = badgeLabel;
     this.roomBadge.title =
-      connMode === 'broadcast-only'
-        ? 'Syncs tabs in this browser only (BroadcastChannel) — not across devices'
-        : connMode === 'connected'
-          ? 'Connected to collaborative room'
-          : state.collabError || 'Room connection details';
+      transportType === 'reconnecting'
+        ? 'Reconnecting WebRTC peer path (ICE restart active)…'
+        : connMode === 'connected' && state.webrtcPeerCount > 0
+          ? transportType === 'relay'
+            ? 'Connected via Ephemeral Cloudflare TURN Relay'
+            : state.hasTurnServer
+              ? 'Connected via P2P Direct (Ephemeral TURN Relay ready)'
+              : 'Connected via P2P Direct (STUN)'
+          : connMode === 'broadcast-only'
+            ? 'Syncs tabs in this browser only (BroadcastChannel) — not across devices'
+            : connMode === 'connected'
+              ? 'Connected to collaborative room'
+              : state.collabError || 'Room connection details';
 
     this.titleInput.readOnly = isReadOnly;
     if (document.activeElement !== this.titleInput) {
@@ -2724,19 +2745,39 @@ export class WorkspaceShell {
 
   _syncRoomModalDetails(state) {
     const mode = state.connectionMode || 'local-only';
+    const transportType = state.iceTransportType || 'idle';
     this.roomStatusCard.dataset.mode = mode;
-    this.roomStatusStateLabel.textContent = state.connectionLabel || 'Local only';
+    this.roomStatusCard.dataset.transport = transportType;
+    this.roomStatusStateLabel.textContent =
+      transportType === 'reconnecting'
+        ? 'Reconnecting…'
+        : mode === 'connected' && state.webrtcPeerCount > 0
+          ? transportType === 'relay'
+            ? `TURN Relay (${state.participantCount || 1})`
+            : `P2P Direct (${state.participantCount || 1})`
+          : state.connectionLabel || 'Local only';
 
     const count = state.participantCount || 1;
     this.roomStatusCount.textContent = `${count} participant${count === 1 ? '' : 's'}`;
 
-    if (mode === 'connected' && state.webrtcPeerCount > 0) {
-      this.roomStatusDetail.textContent = state.hasTurnServer
-        ? 'Live peer-to-peer WebRTC DataChannel active (TURN relay configured).'
-        : 'Live peer-to-peer WebRTC DataChannel active (STUN only — strict firewalls may need TURN).';
-    } else if (mode === 'connected') {
+    if (transportType === 'reconnecting') {
       this.roomStatusDetail.textContent =
-        'Signaling connected. Open a signed invite link on another device to establish a WebRTC DataChannel.';
+        'Connection interrupted — attempting automatic WebRTC ICE restart over STUN/TURN.';
+    } else if (mode === 'connected' && state.webrtcPeerCount > 0) {
+      if (transportType === 'relay') {
+        this.roomStatusDetail.textContent =
+          'Live peer-to-peer WebRTC DataChannel active via Ephemeral TURN Relay.';
+      } else if (state.hasTurnServer) {
+        this.roomStatusDetail.textContent =
+          'Live peer-to-peer WebRTC DataChannel active (P2P Direct; Ephemeral TURN Relay ready).';
+      } else {
+        this.roomStatusDetail.textContent =
+          'Live peer-to-peer WebRTC DataChannel active (P2P Direct STUN — strict NATs may need TURN).';
+      }
+    } else if (mode === 'connected') {
+      this.roomStatusDetail.textContent = state.hasTurnServer
+        ? 'Signaling connected with Ephemeral TURN Relay ready. Share a room link to collaborate live.'
+        : 'Signaling connected. Open a signed invite link on another device to establish a WebRTC DataChannel.';
     } else if (mode === 'connecting' || mode === 'reconnecting') {
       this.roomStatusDetail.textContent =
         'Attempting to connect to signaling server. Same-browser tabs still sync via BroadcastChannel.';

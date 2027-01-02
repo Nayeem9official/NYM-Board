@@ -17,6 +17,8 @@ export const DEFAULT_PEER_RECONNECT_MAX = 3;
 export const DEFAULT_PEER_RECONNECT_BASE_MS = 1500;
 export const DEFAULT_BUFFERED_AMOUNT_HIGH_WATER = 64 * 1024;
 export const DEFAULT_BUFFERED_AMOUNT_LOW_WATER = 16 * 1024;
+export const DEFAULT_ICE_RESTART_MAX = 2;
+export const DEFAULT_ICE_RESTART_DELAY_MS = 1200;
 export const ASSET_RAW_CHUNK_BYTES = MAX_ASSET_CHUNK_RAW_BYTES;
 
 const ALLOWED_ASSET_MIME_SET = new Set(ALLOWED_IMAGE_MIME_TYPES);
@@ -107,6 +109,8 @@ export class WebRTCManager {
     PeerConnectionImpl = globalThis.RTCPeerConnection,
     connectionTimeoutMs = DEFAULT_PEER_TIMEOUT_MS,
     maxReconnectAttempts = DEFAULT_PEER_RECONNECT_MAX,
+    maxIceRestartAttempts = DEFAULT_ICE_RESTART_MAX,
+    iceRestartDelayMs = DEFAULT_ICE_RESTART_DELAY_MS,
     reconnectBaseMs = DEFAULT_PEER_RECONNECT_BASE_MS,
     onMessage = () => {},
     onPeerOpen = () => {},
@@ -120,6 +124,8 @@ export class WebRTCManager {
     this._RTCPeerConnection = PeerConnectionImpl;
     this.connectionTimeoutMs = connectionTimeoutMs;
     this.maxReconnectAttempts = maxReconnectAttempts;
+    this.maxIceRestartAttempts = maxIceRestartAttempts;
+    this.iceRestartDelayMs = iceRestartDelayMs;
     this.reconnectBaseMs = reconnectBaseMs;
     this._onMessage = onMessage;
     this._onPeerOpen = onPeerOpen;
@@ -135,6 +141,19 @@ export class WebRTCManager {
 
   isSupported() {
     return typeof this._RTCPeerConnection === 'function';
+  }
+
+  setIceServers(nextIceServers) {
+    this.iceServers = Array.isArray(nextIceServers) ? nextIceServers : [];
+    for (const entry of this._peers.values()) {
+      if (entry.pc && typeof entry.pc.setConfiguration === 'function') {
+        try {
+          entry.pc.setConfiguration({ iceServers: this.iceServers });
+        } catch {
+          // Some browsers restrict setConfiguration changes while closing; ignore safely.
+        }
+      }
+    }
   }
 
   getConnectedPeerIds() {
@@ -155,6 +174,75 @@ export class WebRTCManager {
     return states;
   }
 
+  getDiagnostics() {
+    const peers = {};
+    let connectedCount = 0;
+    let reconnectingCount = 0;
+    let relayCount = 0;
+    let directCount = 0;
+    let iceConnectionState = 'new';
+    let iceGatheringState = 'new';
+
+    for (const [id, entry] of this._peers.entries()) {
+      const peerIceState = entry.iceConnectionState || entry.pc?.iceConnectionState || 'new';
+      const peerGatherState = entry.iceGatheringState || entry.pc?.iceGatheringState || 'new';
+      const transportType = entry.transportType || 'unknown';
+      peers[id] = {
+        state: entry.state,
+        iceConnectionState: peerIceState,
+        iceGatheringState: peerGatherState,
+        transportType,
+        iceRestartAttempts: entry.iceRestartAttempts || 0,
+      };
+      if (entry.state === 'connected') {
+        connectedCount += 1;
+        if (transportType === 'relay') {
+          relayCount += 1;
+        } else if (transportType === 'direct') {
+          directCount += 1;
+        }
+      } else if (
+        entry.state === 'disconnected' ||
+        peerIceState === 'disconnected' ||
+        entry.iceRestartAttempts > 0
+      ) {
+        reconnectingCount += 1;
+      }
+      if (peerIceState !== 'new') {
+        iceConnectionState = peerIceState;
+      }
+      if (peerGatherState !== 'new') {
+        iceGatheringState = peerGatherState;
+      }
+    }
+
+    let connectionType = 'idle';
+    if (connectedCount > 0) {
+      if (relayCount > 0) {
+        connectionType = 'relay';
+      } else if (directCount > 0) {
+        connectionType = 'direct';
+      } else {
+        connectionType = 'connected';
+      }
+    } else if (reconnectingCount > 0) {
+      connectionType = 'reconnecting';
+    } else if (this._peers.size > 0) {
+      connectionType = 'connecting';
+    }
+
+    return {
+      connectionType,
+      iceConnectionState,
+      iceGatheringState,
+      connectedCount,
+      relayCount,
+      directCount,
+      reconnectingCount,
+      peers,
+    };
+  }
+
   _isPolite(remotePeerId) {
     return this.peerId > remotePeerId;
   }
@@ -164,6 +252,7 @@ export class WebRTCManager {
       connectedCount: this.getConnectedPeerIds().length,
       totalPeers: this._peers.size,
       peers: this.getPeerStates(),
+      diagnostics: this.getDiagnostics(),
     });
   }
 
@@ -190,11 +279,17 @@ export class WebRTCManager {
       pc,
       channel: null,
       state: 'connecting',
+      iceConnectionState: pc.iceConnectionState || 'new',
+      iceGatheringState: pc.iceGatheringState || 'new',
+      transportType: 'unknown',
       makingOffer: false,
       ignoreOffer: false,
       pendingCandidates: [],
       timeoutTimer: null,
       reconnectTimer: null,
+      iceRestartTimer: null,
+      iceRestartAttempts: 0,
+      lastIceRestartAt: 0,
       reconnectAttempts: priorAttempts,
       manualClose: false,
       listeners: [],
@@ -233,6 +328,49 @@ export class WebRTCManager {
       }
     });
 
+    this._bindListener(entry, pc, 'icegatheringstatechange', () => {
+      entry.iceGatheringState = pc.iceGatheringState || 'new';
+      this._emitStateChange();
+    });
+
+    this._bindListener(entry, pc, 'iceconnectionstatechange', () => {
+      const iceState = pc.iceConnectionState || 'new';
+      entry.iceConnectionState = iceState;
+
+      if (iceState === 'connected' || iceState === 'completed') {
+        this._clearIceRestartTimer(entry);
+        entry.iceRestartAttempts = 0;
+        if (entry.channel && entry.channel.readyState === 'open') {
+          this._setPeerState(entry, 'connected');
+        }
+        this._refreshPeerTransportStats(entry);
+        this._emitStateChange();
+        return;
+      }
+
+      if (iceState === 'disconnected') {
+        if (entry.state === 'connected') {
+          entry.state = 'disconnected';
+        }
+        this._scheduleIceRestart(entry);
+        this._emitStateChange();
+        return;
+      }
+
+      if (iceState === 'failed') {
+        this._clearIceRestartTimer(entry);
+        if (entry.iceRestartAttempts < this.maxIceRestartAttempts) {
+          this._attemptIceRestart(entry);
+          this._emitStateChange();
+        } else {
+          this._handlePeerDrop(entry, 'ICE connection failed.');
+        }
+        return;
+      }
+
+      this._emitStateChange();
+    });
+
     this._bindListener(entry, pc, 'datachannel', (event) => {
       if (event.channel && event.channel.label === DATA_CHANNEL_LABEL) {
         this._attachDataChannel(entry, event.channel);
@@ -243,10 +381,13 @@ export class WebRTCManager {
       const connState = pc.connectionState;
       if (connState === 'connected') {
         this._clearTimeout(entry);
+        this._clearIceRestartTimer(entry);
         entry.reconnectAttempts = 0;
+        entry.iceRestartAttempts = 0;
         if (entry.channel && entry.channel.readyState === 'open') {
           this._setPeerState(entry, 'connected');
         }
+        this._refreshPeerTransportStats(entry);
       } else if (connState === 'failed' || connState === 'closed') {
         this._handlePeerDrop(entry, `Peer connection ${connState}.`);
       } else if (connState === 'disconnected') {
@@ -263,8 +404,11 @@ export class WebRTCManager {
 
     const onOpen = () => {
       this._clearTimeout(entry);
+      this._clearIceRestartTimer(entry);
       entry.reconnectAttempts = 0;
+      entry.iceRestartAttempts = 0;
       this._setPeerState(entry, 'connected');
+      this._refreshPeerTransportStats(entry);
       this._onPeerOpen(entry.remotePeerId);
     };
 
@@ -295,11 +439,11 @@ export class WebRTCManager {
     }
   }
 
-  async _initiateOffer(entry) {
+  async _initiateOffer(entry, { iceRestart = false } = {}) {
     const { pc, remotePeerId } = entry;
     try {
       entry.makingOffer = true;
-      const offer = await pc.createOffer();
+      const offer = iceRestart ? await pc.createOffer({ iceRestart: true }) : await pc.createOffer();
       if (this._destroyed || entry.manualClose || this._peers.get(remotePeerId) !== entry) {
         return;
       }
@@ -316,6 +460,123 @@ export class WebRTCManager {
       this._handlePeerDrop(entry, 'Offer negotiation failed.');
     } finally {
       entry.makingOffer = false;
+    }
+  }
+
+  _clearIceRestartTimer(entry) {
+    if (entry.iceRestartTimer !== null) {
+      clearTimeout(entry.iceRestartTimer);
+      entry.iceRestartTimer = null;
+    }
+  }
+
+  _scheduleIceRestart(entry) {
+    if (
+      this._destroyed ||
+      entry.manualClose ||
+      entry.iceRestartTimer !== null ||
+      entry.iceRestartAttempts >= this.maxIceRestartAttempts
+    ) {
+      return;
+    }
+    entry.iceRestartTimer = setTimeout(() => {
+      entry.iceRestartTimer = null;
+      if (this._destroyed || entry.manualClose || this._peers.get(entry.remotePeerId) !== entry) {
+        return;
+      }
+      const iceState = entry.iceConnectionState || entry.pc?.iceConnectionState;
+      if (iceState === 'disconnected' || iceState === 'failed') {
+        this._attemptIceRestart(entry);
+      }
+    }, this.iceRestartDelayMs);
+  }
+
+  async _attemptIceRestart(entry) {
+    const { pc, remotePeerId } = entry;
+    if (
+      this._destroyed ||
+      entry.manualClose ||
+      !pc ||
+      this._peers.get(remotePeerId) !== entry ||
+      entry.iceRestartAttempts >= this.maxIceRestartAttempts
+    ) {
+      return false;
+    }
+
+    entry.iceRestartAttempts += 1;
+    entry.lastIceRestartAt = Date.now();
+
+    if (typeof pc.restartIce === 'function') {
+      try {
+        pc.restartIce();
+      } catch {
+        // Ignore restartIce errors on partially closed connections.
+      }
+    }
+
+    if (!entry.makingOffer && (pc.signalingState === 'stable' || !this._isPolite(remotePeerId))) {
+      await this._initiateOffer(entry, { iceRestart: true });
+    }
+    this._emitStateChange();
+    return true;
+  }
+
+  async _refreshPeerTransportStats(entry) {
+    const { pc } = entry;
+    if (
+      this._destroyed ||
+      entry.manualClose ||
+      !pc ||
+      typeof pc.getStats !== 'function' ||
+      this._peers.get(entry.remotePeerId) !== entry
+    ) {
+      return;
+    }
+
+    try {
+      const report = await pc.getStats();
+      if (!report || this._destroyed || entry.manualClose || this._peers.get(entry.remotePeerId) !== entry) {
+        return;
+      }
+
+      const byId = new Map();
+      const entries = typeof report.values === 'function' ? report.values() : Object.values(report);
+      for (const stat of entries) {
+        if (stat && stat.id) {
+          byId.set(stat.id, stat);
+        }
+      }
+
+      let selectedPair = null;
+      for (const stat of byId.values()) {
+        if (stat.type === 'candidate-pair' && (stat.nominated || stat.state === 'succeeded')) {
+          if (!selectedPair || stat.nominated) {
+            selectedPair = stat;
+          }
+        }
+      }
+      if (!selectedPair) {
+        return;
+      }
+
+      const localCandidate = byId.get(selectedPair.localCandidateId);
+      const remoteCandidate = byId.get(selectedPair.remoteCandidateId);
+      const localType = String(localCandidate?.candidateType || '').toLowerCase();
+      const remoteType = String(remoteCandidate?.candidateType || '').toLowerCase();
+
+      let nextType = entry.transportType || 'unknown';
+      if (localType === 'relay' || remoteType === 'relay') {
+        nextType = 'relay';
+      } else if (localType || remoteType) {
+        nextType = 'direct';
+      }
+
+      if (nextType !== entry.transportType) {
+        entry.transportType = nextType;
+        this._emitStateChange();
+      }
+    } catch {
+      // Ignore getStats errors across browsers or test mocks.
     }
   }
 
@@ -626,11 +887,17 @@ export class WebRTCManager {
         pc: null,
         channel: null,
         state: 'connecting',
+        iceConnectionState: 'new',
+        iceGatheringState: 'new',
+        transportType: 'unknown',
         manualClose: false,
         listeners: [],
         pendingCandidates: [],
         timeoutTimer: null,
         reconnectTimer: timer,
+        iceRestartTimer: null,
+        iceRestartAttempts: 0,
+        lastIceRestartAt: 0,
         reconnectAttempts: nextAttempt,
       });
     } else if (nextAttempt > this.maxReconnectAttempts) {
@@ -642,6 +909,7 @@ export class WebRTCManager {
     entry.manualClose = true;
     this._clearTimeout(entry);
     this._clearReconnectTimer(entry);
+    this._clearIceRestartTimer(entry);
 
     for (const remove of entry.listeners) {
       try {

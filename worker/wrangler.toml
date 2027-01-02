@@ -17,6 +17,10 @@ new_sqlite_classes = ["SignalingRoom"]
 # Production origins (scheme + host only: NO /NYM-Board/ subpath, NO trailing slash).
 # Cloudflare Pages: https://nym-board.pages.dev
 # GitHub Pages:     https://nayeem9official.github.io/NYM-Board/
+#
+# Ephemeral Cloudflare Realtime TURN secrets (configure via `npx wrangler secret put`, NEVER commit):
+# - TURN_TOKEN_ID
+# - TURN_TOKEN_API_TOKEN
 [vars]
 ALLOWED_ORIGINS = "https://nym-board.pages.dev,https://nayeem9official.github.io"
 
