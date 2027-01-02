@@ -762,6 +762,10 @@ export class WebRTCManager {
         this._onError({ remotePeerId, message: assembledCheck.reason });
         return;
       }
+      if (assembledCheck.message.senderId !== remotePeerId) {
+        this._onError({ remotePeerId, message: 'Dropped reassembled DataChannel message with mismatched senderId.' });
+        return;
+      }
       if (this._dedupe.markAndCheck(assembledCheck.message.msgId)) {
         return;
       }
@@ -1035,6 +1039,8 @@ export class WebRTCManager {
       this._cleanupEntry(entry, false);
     }
     this._peers.clear();
+    this._warnedSoftCap = false;
+    this._peerCapHit = false;
     this._reassembler.clear();
     this._dedupe.clear();
   }

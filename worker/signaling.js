@@ -2631,9 +2631,12 @@ export class SignalingRoom {
         return { newEpoch: nextEpoch, unlockId };
       });
 
-      // Restore eligible active & hibernated sockets back to their invitedRole and bump epoch after unlock
+      // Restore eligible active & hibernated (PoP-verified) sockets back to their invitedRole and bump epoch after unlock
       this._rehydrateSessions();
       for (const [peerId, sess] of this._sessions.entries()) {
+        if (!sess.isChallengeSolved) {
+          continue;
+        }
         sess.lockedDown = false;
         sess.epoch = txRes.newEpoch;
         sess.role = sess.invitedRole === 'viewer' ? 'viewer' : 'editor';

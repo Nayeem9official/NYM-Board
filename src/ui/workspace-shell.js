@@ -1049,7 +1049,11 @@ export class WorkspaceShell {
           context: this.getMenuContext(),
         });
       })
-      .catch(() => {});
+      .catch(() => {
+        if (!this._destroyed && seq === this._contextMenuSeq) {
+          this.showToast('Unable to open context menu. Check your connection and try again.');
+        }
+      });
   }
 
   closeContextMenu() {
@@ -1337,6 +1341,9 @@ export class WorkspaceShell {
         this._templatesPopulated = true;
       })
       .catch(() => {
+        if (!this._destroyed) {
+          this.showToast('Unable to load templates. Check your connection and try again.');
+        }
         if (!this.templatesGrid) return;
         clearChildren(this.templatesGrid);
         this.templatesGrid.append(
@@ -2974,7 +2981,13 @@ export class WorkspaceShell {
               palette.setOpen(true);
               this._focusController.activate(palette.backdrop);
             })
-            .catch(() => {});
+            .catch(() => {
+              if (!this._destroyed && this.appState.get('commandPaletteOpen')) {
+                this._lastCommandPaletteOpen = false;
+                this.callbacks.onToggleCommandPalette?.(false);
+                this.showToast('Unable to load Command Palette. Check your connection and try again.');
+              }
+            });
         }
       } else {
         this.commandPalette?.setOpen(false);

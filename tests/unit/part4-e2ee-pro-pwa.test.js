@@ -17,6 +17,8 @@ import { validateBoardObject, sanitizeBoardObject } from '../../src/utils/valida
 import { computeSmartAlignmentGuides, getObjectBounds } from '../../src/objects/object-geometry.js';
 import { computeMinimapTransform } from '../../src/canvas/minimap-renderer.js';
 import { exportDocumentToSvg } from '../../src/canvas/exporter.js';
+import { AppState } from '../../src/app/app-state.js';
+import { TOOLS, TOOL_DEFINITIONS } from '../../src/tools/tool-constants.js';
 
 const ROOT = process.cwd();
 
@@ -368,5 +370,154 @@ describe('Part 4 — E2E Export Selector & Global PWA Compliance', () => {
     expect(mainSrc).toContain("updateViaCache: 'none'");
     expect(mainSrc).toContain("addEventListener('controllerchange'");
     expect(mainSrc).toContain("removeEventListener('controllerchange'");
+  });
+
+  it('bypasses /turn-credentials, registers synchronous waitUntil on SWR fetch, and returns 503 when offline and uncached', async () => {
+    const swSrc = fs.readFileSync(path.join(ROOT, 'public/sw.js'), 'utf8');
+    const listeners = {};
+    const cachedAssets = new Map([
+      ['https://nym-board.pages.dev/assets/app.js', { ok: true, status: 200, cached: true }],
+    ]);
+
+    const mockCaches = {
+      async open() {
+        return {
+          async addAll() {},
+          async put() {
+            throw new Error('QuotaExceededError');
+          },
+        };
+      },
+      async keys() {
+        return [];
+      },
+      async delete() {
+        return false;
+      },
+      async match(req) {
+        const key = typeof req === 'string' ? req : req.url;
+        return cachedAssets.get(key);
+      },
+    };
+
+    const mockSelf = {
+      location: { origin: 'https://nym-board.pages.dev' },
+      addEventListener(type, fn) {
+        listeners[type] = fn;
+      },
+      skipWaiting: () => Promise.resolve(),
+      clients: { claim: () => Promise.resolve() },
+    };
+
+    const offlineFetch = () => Promise.reject(new Error('Network offline'));
+    const fn = new Function('self', 'caches', 'fetch', swSrc);
+    fn(mockSelf, mockCaches, offlineFetch);
+
+    // /turn-credentials must never be intercepted by SW
+    let turnResponded = false;
+    listeners.fetch?.({
+      request: {
+        method: 'GET',
+        mode: 'cors',
+        url: 'https://nym-board.pages.dev/turn-credentials',
+      },
+      waitUntil() {},
+      respondWith() {
+        turnResponded = true;
+      },
+    });
+    expect(turnResponded).toBe(false);
+
+    // Cached static asset returns cached response immediately and passes networkFetch to waitUntil synchronously
+    let cachedWaitUntilCount = 0;
+    let cachedResponsePromise = null;
+    listeners.fetch?.({
+      request: {
+        method: 'GET',
+        mode: 'cors',
+        url: 'https://nym-board.pages.dev/assets/app.js',
+      },
+      waitUntil(p) {
+        cachedWaitUntilCount += 1;
+        expect(typeof p?.then).toBe('function');
+      },
+      respondWith(p) {
+        cachedResponsePromise = p;
+      },
+    });
+    expect(cachedWaitUntilCount).toBe(1);
+    const cachedResult = await cachedResponsePromise;
+    expect(cachedResult?.cached).toBe(true);
+
+    // Uncached static asset when offline returns HTTP 503 Response (never undefined)
+    let offlineAssetPromise = null;
+    listeners.fetch?.({
+      request: {
+        method: 'GET',
+        mode: 'cors',
+        url: 'https://nym-board.pages.dev/assets/missing.js',
+      },
+      waitUntil() {},
+      respondWith(p) {
+        offlineAssetPromise = p;
+      },
+    });
+    const offlineAssetRes = await offlineAssetPromise;
+    expect(offlineAssetRes instanceof Response).toBe(true);
+    expect(offlineAssetRes.status).toBe(503);
+
+    // Uncached navigation request when offline returns HTTP 503 Response (never undefined)
+    let offlineNavPromise = null;
+    listeners.fetch?.({
+      request: {
+        method: 'GET',
+        mode: 'navigate',
+        url: 'https://nym-board.pages.dev/unknown-offline',
+      },
+      waitUntil() {},
+      respondWith(p) {
+        offlineNavPromise = p;
+      },
+    });
+    const offlineNavRes = await offlineNavPromise;
+    expect(offlineNavRes instanceof Response).toBe(true);
+    expect(offlineNavRes.status).toBe(503);
+
+    // Cache quota failure during put must not turn a healthy 200 response into 503
+    const healthyListeners = {};
+    const healthySelf = { ...mockSelf, addEventListener: (t, f) => { healthyListeners[t] = f; } };
+    const healthyFetch = () =>
+      Promise.resolve({ ok: true, status: 200, type: 'basic', clone: () => ({}) });
+    fn(healthySelf, mockCaches, healthyFetch);
+    let quotaResPromise = null;
+    healthyListeners.fetch?.({
+      request: {
+        method: 'GET',
+        mode: 'cors',
+        url: 'https://nym-board.pages.dev/assets/fresh.js',
+      },
+      waitUntil() {},
+      respondWith(p) {
+        quotaResPromise = p;
+      },
+    });
+    const quotaRes = await quotaResPromise;
+    expect(quotaRes.status).toBe(200);
+  });
+
+  it('honors initial theme in AppState, lints public/sw.js, and matches Laser Pointer shortcut in README', () => {
+    const darkState = new AppState({ roomId: 'room-dark', theme: 'dark' });
+    expect(darkState.get('theme')).toBe('dark');
+
+    const fallbackState = new AppState({ roomId: 'room-default', theme: 'invalid' });
+    expect(fallbackState.get('theme')).toBe('light');
+
+    const lintSrc = fs.readFileSync(path.join(ROOT, 'scripts/lint.mjs'), 'utf8');
+    expect(lintSrc).toContain("'public/sw.js'");
+
+    const laserTool = TOOL_DEFINITIONS.find((t) => t.id === TOOLS.LASER);
+    expect(laserTool?.shortcut).toBe('K');
+    const readme = fs.readFileSync(path.join(ROOT, 'README.md'), 'utf8');
+    expect(readme).toContain(`Laser Pointer (\`${laserTool.shortcut}\`)`);
   });
 });

@@ -547,6 +547,9 @@ export class CollabSession {
           if (res.valid) {
             this._syncDocReadOnly();
             this._webrtc?.destroy();
+            this._webrtc = null;
+            this._webrtcConnectedCount = 0;
+            this._webrtcDiagnostics = null;
             this._onSecurityEvent({ type: 'lockdown', state: res.state });
             this._emitStatus();
           }
@@ -619,6 +622,7 @@ export class CollabSession {
     // Mutual Peer Authentication Handshake Messages
     if (message.type === MESSAGE_TYPES.AUTH_HELLO) {
       this.security.handleAuthHello(senderId, message.payload).then((res) => {
+        if (this._destroyed) return;
         if (!res.valid) {
           this._webrtc?.removePeer(senderId);
           this._onSecurityEvent({ type: 'peer-auth-failed', senderId, reason: res.reason });
@@ -639,6 +643,7 @@ export class CollabSession {
       this.security
         .signPeerPopChallenge(chal?.challengeNonce, null, chal?.sessionId)
         .then((proof) => {
+          if (this._destroyed) return;
           if (proof && transport === 'webrtc') {
             this._webrtc?.sendToPeer(
               senderId,
@@ -651,6 +656,7 @@ export class CollabSession {
 
     if (message.type === MESSAGE_TYPES.AUTH_PROOF) {
       this.security.handleAuthProof(senderId, message.payload).then((res) => {
+        if (this._destroyed) return;
         if (!res.valid) {
           this._webrtc?.removePeer(senderId);
           this._onSecurityEvent({ type: 'peer-pop-failed', senderId, reason: res.reason });
@@ -686,6 +692,9 @@ export class CollabSession {
         if (res.valid) {
           this._syncDocReadOnly();
           this._webrtc?.destroy();
+          this._webrtc = null;
+          this._webrtcConnectedCount = 0;
+          this._webrtcDiagnostics = null;
           this._onSecurityEvent({ type: 'lockdown', state: res.state });
           this._emitStatus();
         }
@@ -737,7 +746,13 @@ export class CollabSession {
         this._webrtc?.removePeer(senderId);
         return;
       }
-      const decodedBytes = preDecodedBytes || base64ToUint8(message.payload.data);
+      let decodedBytes;
+      try {
+        decodedBytes = preDecodedBytes || base64ToUint8(message.payload.data);
+      } catch {
+        this._onError('Rejected malformed asset chunk payload from peer.');
+        return;
+      }
       const result = this._assetReassembler.ingestChunk(senderId, message.payload, decodedBytes);
       if (result.error) {
         this._onError(result.error);
@@ -750,6 +765,10 @@ export class CollabSession {
     }
 
     if (message.type === MESSAGE_TYPES.ASSET_NOT_FOUND) {
+      const missingHash = message.payload?.hash;
+      if (isValidAssetHash(missingHash)) {
+        this._pendingAssetRequests.delete(missingHash);
+      }
       return;
     }
 
@@ -1043,6 +1062,7 @@ export class CollabSession {
     };
     if (this._securityParams.role) {
       this.security.setLocalRole(this._securityParams.role);
+      this._syncDocReadOnly();
     }
     if (this._signaling) {
       this._signaling.setSecurityParams(this._securityParams);
@@ -1072,6 +1092,9 @@ export class CollabSession {
           : {}),
       };
     }
+    this._serverKeyMismatch = false;
+    this._serverKeyMismatchCanOverride = false;
+    this._pendingServerPublicKey = '';
     this.security.switchRoom(nextDocStore.roomId);
     if (nextSecurityParams?.role) {
       this.security.setLocalRole(nextSecurityParams.role);

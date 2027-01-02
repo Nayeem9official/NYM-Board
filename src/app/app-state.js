@@ -6,7 +6,7 @@ import { TOOLS } from '../tools/tool-constants.js';
  * Document geometry and undo history live in DocStore (Yjs), not here.
  */
 export class AppState extends EventTarget {
-  constructor({ roomId, signalingConfigured = false }) {
+  constructor({ roomId, signalingConfigured = false, theme = 'light' }) {
     super();
     this._state = {
       roomId,
@@ -24,7 +24,7 @@ export class AppState extends EventTarget {
       exportMenuOpen: false,
       exportBackground: 'solid',
       exportTheme: 'auto',
-      theme: 'light',
+      theme: theme === 'dark' ? 'dark' : 'light',
       roomModalOpen: false,
       boardsModalOpen: false,
       templatesModalOpen: false,

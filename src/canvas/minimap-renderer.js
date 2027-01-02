@@ -149,8 +149,12 @@ export class MinimapRenderer {
     ctx.fillStyle = palette.minimapBg;
     ctx.fillRect(0, 0, width, height);
 
-    // Draw scaled object thumbnails
-    for (const obj of objects) {
+    // Draw scaled object thumbnails (frames behind content to match main canvas)
+    const orderedObjects = [
+      ...objects.filter((obj) => obj && obj.type === 'frame'),
+      ...objects.filter((obj) => obj && obj.type !== 'frame'),
+    ];
+    for (const obj of orderedObjects) {
       const b = getObjectBounds(obj);
       const p1 = tf.worldToMap(b.minX, b.minY);
       const w = Math.max(2, b.width * tf.scale);

@@ -435,6 +435,13 @@ export class PersistenceAdapter {
         if (mem) {
           return { found: true, recovered: false, temporaryMemory: true, record: mem };
         }
+        return {
+          found: false,
+          corrupted: false,
+          unavailable: true,
+          temporaryMemory: true,
+          error: normalized.message,
+        };
       }
       return { found: false, corrupted: false, error: normalized.message };
     }

@@ -885,6 +885,11 @@ export function importJsonIntoDocStore(rawText, docStore) {
 const NYM_SCENE_METADATA_REGEX = /<metadata\b([^>]*\bid\s*=\s*["']nym-board-scene["'][^>]*)>([\s\S]*?)<\/metadata\s*>/i;
 const UNSAFE_SVG_PATTERNS = [
   /<script\b/i,
+  /<style\b/i,
+  /<animate\b/i,
+  /<animateTransform\b/i,
+  /<animateMotion\b/i,
+  /<set\b/i,
   /<foreignObject\b/i,
   /<iframe\b/i,
   /<object\b/i,
@@ -894,9 +899,59 @@ const UNSAFE_SVG_PATTERNS = [
   /data\s*:\s*text\/html/i,
 ];
 
+const SVG_URL_ATTRS = new Set(['href', 'xlink:href', 'src', 'action', 'formaction']);
+const SAFE_DATA_IMAGE_URI_REGEX = /^data:image\/(?:png|jpeg|webp|gif);base64,[a-z0-9+/=]+$/i;
+
+function decodeXmlEntitiesForCheck(value) {
+  const named = {
+    amp: '&',
+    lt: '<',
+    gt: '>',
+    quot: '"',
+    apos: "'",
+    colon: ':',
+    tab: '\t',
+    newline: '\n',
+  };
+  let decoded = String(value || '');
+  for (let pass = 0; pass < 2; pass += 1) {
+    const next = decoded
+      .replace(/&#x([0-9a-f]+);?/gi, (_, hex) => {
+        const code = parseInt(hex, 16);
+        return Number.isFinite(code) && code >= 0 && code <= 0x10ffff ? String.fromCodePoint(code) : '';
+      })
+      .replace(/&#(\d+);?/g, (_, dec) => {
+        const code = parseInt(dec, 10);
+        return Number.isFinite(code) && code >= 0 && code <= 0x10ffff ? String.fromCodePoint(code) : '';
+      })
+      .replace(/&(amp|lt|gt|quot|apos|colon|tab|newline);/gi, (match, name) => named[name.toLowerCase()] ?? match);
+    if (next === decoded) {
+      break;
+    }
+    decoded = next;
+  }
+  return decoded;
+}
+
+function isUnsafeSvgUrlAttributeValue(rawValue) {
+  const compact = decodeXmlEntitiesForCheck(rawValue).replace(/[\u0000-\u0020\u007f]+/g, '');
+  if (!compact) {
+    return false;
+  }
+  const lower = compact.toLowerCase();
+  if (lower.startsWith('javascript:') || lower.startsWith('vbscript:')) {
+    return true;
+  }
+  if (lower.startsWith('data:')) {
+    return !SAFE_DATA_IMAGE_URI_REGEX.test(compact);
+  }
+  return false;
+}
+
 /**
- * Quote-aware tag/attribute scanner rejecting any event handler attribute (on*=)
- * without triggering false positives inside escaped safe text attributes like aria-label.
+ * Quote-aware tag/attribute scanner rejecting event handler attributes (on*=),
+ * inline style attributes, and unsafe entity-encoded URI schemes without triggering
+ * false positives inside escaped safe text attributes like aria-label.
  * Fails closed on malformed tags or unclosed quoted attribute values.
  */
 function hasUnsafeSvgEventAttribute(svgMarkup) {
@@ -958,10 +1013,12 @@ function hasUnsafeSvgEventAttribute(svgMarkup) {
         return true;
       }
       const attrName = svgMarkup.slice(attrStart, pos);
-      if (/^on[a-z]{2,}$/i.test(attrName)) {
+      const attrLower = attrName.toLowerCase();
+      if (/^on[a-z]{2,}$/.test(attrLower) || attrLower === 'style') {
         return true;
       }
 
+      let attrValue = '';
       while (pos < len && /\s/.test(svgMarkup[pos])) pos += 1;
       if (svgMarkup[pos] === '=') {
         pos += 1;
@@ -970,15 +1027,23 @@ function hasUnsafeSvgEventAttribute(svgMarkup) {
         const quote = svgMarkup[pos];
         if (quote === '"' || quote === "'") {
           pos += 1;
+          const valStart = pos;
           const closeQuote = svgMarkup.indexOf(quote, pos);
           if (closeQuote === -1) return true;
+          attrValue = svgMarkup.slice(valStart, closeQuote);
           pos = closeQuote + 1;
         } else {
+          const valStart = pos;
           while (pos < len && !/[\s>]/.test(svgMarkup[pos])) {
             if (svgMarkup[pos] === '/' && svgMarkup[pos + 1] === '>') break;
             pos += 1;
           }
+          attrValue = svgMarkup.slice(valStart, pos);
         }
+      }
+
+      if (SVG_URL_ATTRS.has(attrLower) && isUnsafeSvgUrlAttributeValue(attrValue)) {
+        return true;
       }
     }
 

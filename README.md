@@ -36,7 +36,7 @@ Most collaborative whiteboards force account sign-ups, lock unlimited boards beh
 
 • Command Palette (`Ctrl/Cmd+K`) & Context Menu: Instant fuzzy command search plus right-click / mobile long-press actions for Align, Distribute, Z-Order layering, Grouping, Locking, and Quick Actions.
 • Per-Client Non-Destructive Dark Mode (`Alt+Shift+D`): Independent per-client Light/Dark themes with automatic high-contrast export mapping without mutating shared CRDT document colors.
-• Frame-to-Slide Presentation Mode (`F5`): Present frames like interactive slides with smooth animated camera transitions and a real-time Laser Pointer (`L`).
+• Frame-to-Slide Presentation Mode (`F5`): Present frames like interactive slides with smooth animated camera transitions and a real-time Laser Pointer (`K`).
 • Editable `.nym.svg` & Multi-Format Export/Import: 1-click Copy as PNG / Copy as SVG to Clipboard, Editable `.nym.svg` round-trip export/re-import (`#nym-board-scene` metadata), `.excalidraw` file importer, Mermaid.js flowchart export/import, and Workers AI diagram generation.
 • Installable Offline PWA: Full Progressive Web App support with CSP-safe Service Worker caching for mobile and desktop.
 

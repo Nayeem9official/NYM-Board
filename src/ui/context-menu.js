@@ -32,7 +32,9 @@ export function computeContextMenuPosition(
   const flipX = spaceRight < menuWidth + 8 && relX > spaceRight;
   const flipY = spaceBottom < menuHeight + 8 && relY > spaceBottom;
   const subFlipX =
-    flipX || (relX + menuWidth + DEFAULT_SUBMENU_WIDTH > width - 8 && relX >= DEFAULT_SUBMENU_WIDTH + 12);
+    flipX ||
+    (relX + menuWidth + DEFAULT_SUBMENU_WIDTH > width - 8 &&
+      (relX >= DEFAULT_SUBMENU_WIDTH + 12 || relX > spaceRight - menuWidth));
   const mobile = width <= mobileBreakpointPx;
 
   let clampedRelX = relX;
@@ -557,25 +559,30 @@ export class ContextMenu {
       return;
     }
 
-    const enabledButtons = this._menuButtons.filter((b) => !b.disabled);
-    if (enabledButtons.length === 0) {
+    const inOpenSubmenu = Boolean(
+      this._submenuOpenId && this._submenuElement?.contains(document.activeElement),
+    );
+    const activePool = inOpenSubmenu
+      ? Array.from(this._submenuElement.querySelectorAll('button:not(:disabled)'))
+      : this._menuButtons.filter((b) => !b.disabled);
+    if (activePool.length === 0) {
       return;
     }
-    const activeIdx = enabledButtons.indexOf(document.activeElement);
+    const activeIdx = activePool.indexOf(document.activeElement);
 
     if (event.key === 'ArrowDown') {
       event.preventDefault();
-      const next = activeIdx < 0 ? 0 : (activeIdx + 1) % enabledButtons.length;
-      enabledButtons[next].focus();
+      const next = activeIdx < 0 ? 0 : (activeIdx + 1) % activePool.length;
+      activePool[next].focus();
       return;
     }
     if (event.key === 'ArrowUp') {
       event.preventDefault();
       const prev =
         activeIdx < 0
-          ? enabledButtons.length - 1
-          : (activeIdx - 1 + enabledButtons.length) % enabledButtons.length;
-      enabledButtons[prev].focus();
+          ? activePool.length - 1
+          : (activeIdx - 1 + activePool.length) % activePool.length;
+      activePool[prev].focus();
       return;
     }
     if (event.key === 'ArrowRight' && document.activeElement === this._submenuTrigger && !this._submenuTrigger.disabled) {

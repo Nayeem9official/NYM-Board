@@ -2,7 +2,7 @@ import { readdirSync, statSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 
-const TARGET_PATHS = ['vite.config.js', 'src', 'worker', 'tests', 'scripts'];
+const TARGET_PATHS = ['vite.config.js', 'public/sw.js', 'src', 'worker', 'tests', 'scripts'];
 const JS_EXTENSIONS = new Set(['.js', '.mjs']);
 
 function collectFiles(entryPath, results) {

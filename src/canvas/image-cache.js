@@ -183,7 +183,7 @@ class ImageBitmapCache {
             const record = await this._assetStore.getAsset(obj.assetHash);
             if (!record || !(record.bytes instanceof Uint8Array)) {
               if (obj.imageData) {
-                return await this._decodeBytesIntoCache(key, obj.mimeType, base64ToUint8(obj.imageData));
+                return await this._decodeBytes(key, obj.mimeType, base64ToUint8(obj.imageData));
               }
               this._notifyMissingAsset(obj.assetHash);
               return null;
@@ -195,7 +195,7 @@ class ImageBitmapCache {
               base64: null,
             });
             this._pruneRawAssetsIfNeeded();
-            return await this._decodeBytesIntoCache(key, record.mimeType || obj.mimeType, record.bytes);
+            return await this._decodeBytes(key, record.mimeType || obj.mimeType, record.bytes);
           } catch {
             this._notifyMissingAsset(obj.assetHash);
             return null;
@@ -222,34 +222,36 @@ class ImageBitmapCache {
     }
   }
 
+  async _decodeBytes(key, mimeType, bytes) {
+    if (typeof globalThis.createImageBitmap !== 'function') {
+      this._entries.set(key, { status: 'error', bitmap: null });
+      return null;
+    }
+
+    this._entries.set(key, { status: 'loading', bitmap: null });
+    this._pruneIfNeeded();
+
+    try {
+      const blob = new Blob([bytes], { type: mimeType });
+      const bitmap = await globalThis.createImageBitmap(blob);
+      this._entries.set(key, { status: 'ready', bitmap });
+      this._notifyReady();
+      return bitmap;
+    } catch {
+      this._entries.set(key, { status: 'error', bitmap: null });
+      return null;
+    }
+  }
+
   _decodeBytesIntoCache(key, mimeType, bytes) {
     const existingInFlight = this._inFlight.get(key);
     if (existingInFlight) {
       return existingInFlight;
     }
 
-    if (typeof globalThis.createImageBitmap !== 'function') {
-      this._entries.set(key, { status: 'error', bitmap: null });
-      return Promise.resolve(null);
-    }
-
-    this._entries.set(key, { status: 'loading', bitmap: null });
-    this._pruneIfNeeded();
-
-    const promise = (async () => {
-      try {
-        const blob = new Blob([bytes], { type: mimeType });
-        const bitmap = await globalThis.createImageBitmap(blob);
-        this._entries.set(key, { status: 'ready', bitmap });
-        this._notifyReady();
-        return bitmap;
-      } catch {
-        this._entries.set(key, { status: 'error', bitmap: null });
-        return null;
-      } finally {
-        this._inFlight.delete(key);
-      }
-    })();
+    const promise = this._decodeBytes(key, mimeType, bytes).finally(() => {
+      this._inFlight.delete(key);
+    });
 
     this._inFlight.set(key, promise);
     return promise;

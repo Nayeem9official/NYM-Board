@@ -258,9 +258,6 @@ function detectConnectorRouting(el, points) {
     }
     return 'elbow';
   }
-  if (el.roundness && el.roundness.type && points.length >= 3) {
-    return 'curved';
-  }
   return 'straight';
 }
 

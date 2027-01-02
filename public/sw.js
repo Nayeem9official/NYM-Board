@@ -27,6 +27,7 @@ function isCacheableStaticRequest(request, url) {
   if (url.pathname.endsWith('/sw.js')) return false;
   if (url.pathname.includes('/api/')) return false;
   if (url.pathname.endsWith('/health')) return false;
+  if (url.pathname.endsWith('/turn-credentials')) return false;
   if (url.pathname === '/ws' || url.pathname.endsWith('/ws') || url.pathname.includes('/ws/')) {
     return false;
   }
@@ -82,28 +83,51 @@ self.addEventListener('fetch', (event) => {
         .then((response) => {
           if (response.ok && response.type === 'basic') {
             const copy = response.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put('./index.html', copy));
+            caches
+              .open(CACHE_NAME)
+              .then((cache) => cache.put('./index.html', copy))
+              .catch(() => {});
           }
           return response;
         })
-        .catch(() => caches.match('./index.html').then((cached) => cached || caches.match('./'))),
+        .catch(() =>
+          caches
+            .match('./index.html')
+            .then((cached) => cached || caches.match('./'))
+            .then(
+              (cached) =>
+                cached || new Response('Offline', { status: 503, statusText: 'Offline' }),
+            ),
+        ),
     );
     return;
   }
 
+  const networkFetch = fetch(request)
+    .then((response) => {
+      if (response.ok && response.type === 'basic') {
+        const copy = response.clone();
+        return caches
+          .open(CACHE_NAME)
+          .then((cache) => cache.put(request, copy))
+          .catch(() => {})
+          .then(() => response);
+      }
+      return response;
+    })
+    .catch(() => null);
+
+  event.waitUntil(networkFetch);
   event.respondWith(
     caches.match(request).then((cachedResponse) => {
-      const networkFetch = fetch(request)
-        .then((response) => {
-          if (response.ok && response.type === 'basic') {
-            const copy = response.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
-          }
-          return response;
-        })
-        .catch(() => cachedResponse);
-
-      return cachedResponse || networkFetch;
+      if (cachedResponse) {
+        return cachedResponse;
+      }
+      return networkFetch.then(
+        (networkResponse) =>
+          networkResponse ||
+          new Response('Offline', { status: 503, statusText: 'Offline' }),
+      );
     }),
   );
 });
