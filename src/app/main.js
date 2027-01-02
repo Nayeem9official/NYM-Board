@@ -12,14 +12,15 @@ import { PresentationController } from '../canvas/presentation-controller.js';
 import { FollowController, viewportToWorldCenter } from '../canvas/follow-controller.js';
 import { imageCache } from '../canvas/image-cache.js';
 import {
+  downloadDocumentEditableSvg,
   downloadDocumentJson,
   downloadDocumentPng,
   downloadDocumentSvg,
   copyDocumentPngToClipboard,
   copyDocumentSvgToClipboard,
   exportDocumentToMermaid,
-  importJsonIntoDocStore,
 } from '../canvas/exporter.js';
+import { importBoardFileIntoDocStore } from '../canvas/excalidraw-importer.js';
 import {
   applyThemeToDocument,
   getStoredThemePreference,
@@ -1181,11 +1182,18 @@ function bootstrap() {
           case 'export-svg':
             shell.callbacks.onExportSvg();
             break;
+          case 'export-editable-svg':
+            shell.callbacks.onExportEditableSvg();
+            break;
           case 'export-json':
             shell.callbacks.onExportJson();
             break;
           case 'export-mermaid':
             shell.callbacks.onExportMermaid();
+            break;
+          case 'import-file':
+            if (docStore.isReadOnly()) notifyReadOnlyBlocked();
+            else shell.fileImportInput.click();
             break;
           case 'open-templates':
             shell.callbacks.onToggleTemplatesModal(true);
@@ -1541,6 +1549,21 @@ function bootstrap() {
           shell.showToast('Failed to export SVG');
         }
       },
+      onExportEditableSvg() {
+        appState.update({ exportMenuOpen: false });
+        try {
+          const background = appState.get('exportBackground') || 'solid';
+          const theme = resolveEffectiveExportTheme();
+          const filename = downloadDocumentEditableSvg(docStore, {
+            background,
+            theme,
+            selectionOnly: false,
+          });
+          shell.showToast(`Exported editable ${filename}`);
+        } catch {
+          shell.showToast('Failed to export editable .nym.svg');
+        }
+      },
       onExportJson() {
         appState.update({ exportMenuOpen: false });
         try {
@@ -1614,16 +1637,33 @@ function bootstrap() {
         file
           .text()
           .then((raw) => {
-            const result = importJsonIntoDocStore(raw, docStore);
+            const result = importBoardFileIntoDocStore(raw, docStore, {
+              filename: file.name || '',
+            });
             if (!result.valid) {
               shell.showToast(`Import failed: ${result.error}`);
               return;
             }
-            appState.update({ boardTitle: result.title, selectedIds: [] });
+            appState.update({
+              boardTitle: result.title,
+              selectedIds: [],
+              activeTool: TOOLS.SELECT,
+            });
             renderer.setOverlay({ selectedIds: [], hoveredObject: null });
-            shell.showToast(`Imported ${result.count} object${result.count === 1 ? '' : 's'}`);
+            zoomToFitObjects();
+            if (result.source === 'excalidraw') {
+              shell.showToast(
+                `Imported ${result.count} element${result.count === 1 ? '' : 's'} from Excalidraw`,
+              );
+            } else if (result.source === 'nym-svg') {
+              shell.showToast(
+                `Imported ${result.count} editable object${result.count === 1 ? '' : 's'} from .nym.svg`,
+              );
+            } else {
+              shell.showToast(`Imported ${result.count} object${result.count === 1 ? '' : 's'}`);
+            }
           })
-          .catch(() => shell.showToast('Could not read JSON file'));
+          .catch(() => shell.showToast('Could not read imported file'));
       },
       onToggleRoomModal(open) {
         appState.update({
@@ -2386,10 +2426,31 @@ function bootstrap() {
       delete shell.canvasStage.dataset.dropActive;
     }
   };
+  const isBoardDiagramFile = (file) => {
+    if (!file) return false;
+    const name = String(file.name || '').toLowerCase();
+    const type = String(file.type || '').toLowerCase();
+    return (
+      name.endsWith('.nym.svg') ||
+      name.endsWith('.svg') ||
+      name.endsWith('.excalidraw') ||
+      name.endsWith('.json') ||
+      type === 'image/svg+xml' ||
+      type === 'application/json'
+    );
+  };
   const handleDrop = (event) => {
     delete shell.canvasStage.dataset.dropActive;
     const files = Array.from(event.dataTransfer?.files || []);
-    const imageFile = files.find((f) => f.type.startsWith('image/'));
+    const boardFile = files.find((f) => isBoardDiagramFile(f));
+    if (boardFile) {
+      event.preventDefault();
+      shell.callbacks.onImportJsonFile(boardFile);
+      return;
+    }
+    const imageFile = files.find(
+      (f) => f.type.startsWith('image/') && f.type !== 'image/svg+xml',
+    );
     if (!imageFile) {
       return;
     }

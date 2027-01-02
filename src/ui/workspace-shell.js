@@ -213,7 +213,11 @@ export class WorkspaceShell {
         attrs: { type: 'button', role: 'menuitem' },
         events: { click: () => this.fileImportInput.click() },
       },
-      [createIcon('upload'), el('span', { text: 'Import JSON…' })],
+      [
+        createIcon('upload'),
+        el('span', { text: 'Import Board / Diagram…' }),
+        el('span', { className: 'dropdown-item__meta', text: '.nym.svg / .excalidraw' }),
+      ],
     );
 
     this.importImageMenuBtn = el(
@@ -343,6 +347,19 @@ export class WorkspaceShell {
           {
             className: 'dropdown-item',
             attrs: { type: 'button', role: 'menuitem' },
+            events: { click: () => this.callbacks.onExportEditableSvg?.() },
+          },
+          [
+            createIcon('download'),
+            el('span', { text: 'Export Editable .nym.svg' }),
+            el('span', { className: 'dropdown-item__meta', text: 'Round-trip' }),
+          ],
+        ),
+        el(
+          'button',
+          {
+            className: 'dropdown-item',
+            attrs: { type: 'button', role: 'menuitem' },
             events: { click: () => this.callbacks.onExportJson() },
           },
           [createIcon('fileJson'), el('span', { text: 'Export JSON' })],
@@ -401,8 +418,8 @@ export class WorkspaceShell {
       className: 'sr-only',
       attrs: {
         type: 'file',
-        accept: '.json,application/json',
-        'aria-label': 'Import board JSON file',
+        accept: '.nym.svg,.svg,.excalidraw,.json,image/svg+xml,application/json',
+        'aria-label': 'Import .nym.svg, .excalidraw, or .json file',
       },
       events: {
         change: () => {

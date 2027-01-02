@@ -28,6 +28,7 @@ import {
 import { SCHEMA_VERSION } from '../app/config.js';
 
 const MAX_IMPORT_BYTES = 5 * 1024 * 1024;
+const MAX_SVG_IMPORT_BYTES = 12 * 1024 * 1024;
 const MAX_IMPORT_OBJECTS = 10000;
 const MAX_EXPORT_DIMENSION_PX = 8192;
 const EXPORT_PADDING = 48;
@@ -483,10 +484,73 @@ export function exportDocumentToSvg(docStore, options = {}) {
     .join('\n');
 }
 
+function encodeUtf8Base64(text) {
+  const bytes = new TextEncoder().encode(String(text));
+  let binary = '';
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
+}
+
+function decodeUtf8Base64(base64) {
+  const normalized = String(base64 || '').replace(/\s+/g, '');
+  if (!normalized || normalized.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(normalized)) {
+    throw new Error('Invalid base64 metadata payload.');
+  }
+  const binary = atob(normalized);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+}
+
 export function downloadDocumentSvg(docStore, options = {}) {
   const svg = exportDocumentToSvg(docStore, options);
   const blob = new Blob([svg], { type: 'image/svg+xml;charset=utf-8' });
   const filename = `${sanitizeFilename(docStore.getTitle())}.svg`;
+  triggerDownload(blob, filename);
+  return filename;
+}
+
+export function exportDocumentToEditableSvg(docStore, options = {}) {
+  const { objects } = resolveExportObjects(docStore, options);
+  const portableObjects = objects.map((obj) => {
+    if (obj && obj.type === 'image' && !obj.imageData && obj.assetHash) {
+      const cached = imageCache.getAssetBase64(obj.assetHash);
+      if (isValidImageBase64(cached)) {
+        return { ...obj, imageData: cached };
+      }
+    }
+    return obj;
+  });
+
+  const envelope = createDocumentEnvelope({
+    roomId: docStore.roomId,
+    title: docStore.getTitle(),
+    objects: portableObjects,
+  });
+  const encodedScene = encodeUtf8Base64(JSON.stringify(envelope));
+  const metadataBlock = `  <metadata id="nym-board-scene" data-version="1" data-encoding="base64"><![CDATA[${encodedScene}]]></metadata>`;
+
+  const baseSvg = exportDocumentToSvg(docStore, {
+    ...options,
+    objectsOverride: objects,
+    selectionOnly: false,
+  });
+
+  if (baseSvg.includes('</title>')) {
+    return baseSvg.replace('</title>', `</title>\n${metadataBlock}`);
+  }
+  return baseSvg.replace('</svg>', `${metadataBlock}\n</svg>`);
+}
+
+export function downloadDocumentEditableSvg(docStore, options = {}) {
+  const svg = exportDocumentToEditableSvg(docStore, options);
+  const blob = new Blob([svg], { type: 'image/svg+xml;charset=utf-8' });
+  const filename = `${sanitizeFilename(docStore.getTitle())}.nym.svg`;
   triggerDownload(blob, filename);
   return filename;
 }
@@ -752,6 +816,92 @@ export function importJsonIntoDocStore(rawText, docStore) {
     return result;
   }
 
+  docStore.replaceAll(result.data);
+  return {
+    valid: true,
+    count: result.data.objects.length,
+    title: result.data.title,
+  };
+}
+
+const NYM_SCENE_METADATA_REGEX = /<metadata\b([^>]*\bid\s*=\s*["']nym-board-scene["'][^>]*)>([\s\S]*?)<\/metadata\s*>/i;
+const UNSAFE_SVG_PATTERNS = [
+  /<script\b/i,
+  /<foreignObject\b/i,
+  /<iframe\b/i,
+  /<object\b/i,
+  /<embed\b/i,
+  /<[^>]*\son[a-z]{2,}\s*=/i,
+  /javascript\s*:/i,
+  /vbscript\s*:/i,
+  /data\s*:\s*text\/html/i,
+];
+
+export function parseAndValidateNymSvg(rawText) {
+  if (typeof rawText !== 'string' || rawText.trim().length === 0) {
+    return { valid: false, error: 'SVG file is empty.' };
+  }
+  if (rawText.length > MAX_SVG_IMPORT_BYTES) {
+    return { valid: false, error: 'SVG file exceeds the 12 MB safety limit.' };
+  }
+  if (!/<svg\b[\s\S]*<\/svg\s*>/i.test(rawText)) {
+    return { valid: false, error: 'File is not a valid SVG document.' };
+  }
+
+  const metaMatch = NYM_SCENE_METADATA_REGEX.exec(rawText);
+  if (!metaMatch) {
+    return {
+      valid: false,
+      error: 'SVG does not contain NYM-Board editable scene metadata (#nym-board-scene).',
+    };
+  }
+
+  const outerSvg = rawText.replace(NYM_SCENE_METADATA_REGEX, '');
+  for (const pattern of UNSAFE_SVG_PATTERNS) {
+    if (pattern.test(outerSvg)) {
+      return { valid: false, error: 'Rejected SVG containing unsafe script or event handler markup.' };
+    }
+  }
+
+  const attrs = metaMatch[1] || '';
+  const versionMatch = /\bdata-version\s*=\s*["'](\d+)["']/i.exec(attrs);
+  if (versionMatch && Number(versionMatch[1]) > 1) {
+    return {
+      valid: false,
+      error: `Unsupported .nym.svg metadata version (${versionMatch[1]}).`,
+    };
+  }
+
+  const encodingMatch = /\bdata-encoding\s*=\s*["']([a-z0-9_-]+)["']/i.exec(attrs);
+  const encoding = encodingMatch ? encodingMatch[1].toLowerCase() : 'auto';
+
+  let payload = (metaMatch[2] || '').trim();
+  if (payload.startsWith('<![CDATA[') && payload.endsWith(']]>')) {
+    payload = payload.slice(9, -3).trim();
+  }
+  if (!payload) {
+    return { valid: false, error: 'Embedded #nym-board-scene metadata is empty.' };
+  }
+
+  let rawJson = '';
+  if (encoding === 'base64' || !payload.startsWith('{')) {
+    try {
+      rawJson = decodeUtf8Base64(payload);
+    } catch {
+      return { valid: false, error: 'Embedded #nym-board-scene base64 payload is malformed.' };
+    }
+  } else {
+    rawJson = payload;
+  }
+
+  return parseAndValidateImportJson(rawJson);
+}
+
+export function importNymSvgIntoDocStore(rawText, docStore) {
+  const result = parseAndValidateNymSvg(rawText);
+  if (!result.valid) {
+    return result;
+  }
   docStore.replaceAll(result.data);
   return {
     valid: true,

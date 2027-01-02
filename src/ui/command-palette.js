@@ -591,6 +591,14 @@ export function buildCommandRegistry({ isMac = false } = {}) {
       action: { type: 'export-svg' },
     },
     {
+      id: 'export:download-editable-svg',
+      title: 'Export Editable .nym.svg',
+      category: 'Export',
+      icon: 'download',
+      keywords: ['download', 'export', 'svg', 'nym', 'editable', 'roundtrip', 'scene'],
+      action: { type: 'export-editable-svg' },
+    },
+    {
       id: 'export:download-json',
       title: 'Export Board JSON Backup',
       category: 'Export',
@@ -605,6 +613,15 @@ export function buildCommandRegistry({ isMac = false } = {}) {
       icon: 'mermaid',
       keywords: ['mermaid', 'flowchart', 'markdown', 'export', 'copy'],
       action: { type: 'export-mermaid' },
+    },
+    {
+      id: 'import:board-file',
+      title: 'Import File (.nym.svg, .excalidraw, .json)',
+      category: 'Export',
+      icon: 'upload',
+      keywords: ['import', 'open', 'load', 'excalidraw', 'nym.svg', 'svg', 'json'],
+      isAvailable: (ctx) => (ctx.isReadOnly ? { enabled: false, reason: 'View-only mode' } : { enabled: true }),
+      action: { type: 'import-file' },
     },
   ];
 
